@@ -219,6 +219,11 @@ static void phase_small_arenas(void) {
     memset(m, 0, 1 << 20);
     if (sbo_init(m, 1 << 20, 8) == 0) g_err++;
     free(m);
+    if (sbo_meta_size(2097152, SIZE_MAX) != 0 ||
+        sbo_meta_size(DATA_SIZE, SIZE_MAX / SBO_MAX_SHARDS + 1) != 0) {
+        fprintf(stderr, "metadata size must reject overflow for both shard counts\n");
+        g_err++;
+    }
     printf("E small arenas done (errors so far=%ld)\n", (long)g_err);
 }
 

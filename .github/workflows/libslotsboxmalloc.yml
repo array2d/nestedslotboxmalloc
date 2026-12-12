@@ -22,7 +22,6 @@ jobs:
       #
       # 要添加更多构建类型（Release、Debug、RelWithDebInfo 等），请自定义 build_type 列表。
       matrix:
-        # 仅 Linux：blockmalloc ABI 产物只有 linux-x86_64，macOS 无法使用预编译 .so
         os: [ubuntu-latest]
         build_type: [Release]
         c_compiler: [gcc, clang]

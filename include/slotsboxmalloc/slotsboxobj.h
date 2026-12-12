@@ -1,6 +1,3 @@
-/* N=64 buddy allocator, meta format v3. Meta memory must be trusted;
- * a process killed while holding a shard lock leaves that shard locked. */
-
 #ifndef SLOTSBOXOBJ_H
 #define SLOTSBOXOBJ_H
 
@@ -20,8 +17,6 @@
 #define SBO_MIN_SHARD_BYTES (8ULL * 64 * 64 * 64)
 #endif
 #define SBO_MAX_SHARDS 64
-
-/* Capacity: 8 * 64^(level-1) * multiple bytes. */
 
 typedef struct {
     uint8_t level;
@@ -88,7 +83,6 @@ static inline void sbo_unlock(sbo_lock_t *lk) {
     atomic_store_explicit(&lk->lock, 0, memory_order_release);
 }
 
-/* Slot state: 0=free, 1=box, 0x40|(len-1)=object start. */
 #define SBO_FREE 0
 #define SBO_BOX  1
 #define SBO_START(len)   ((uint8_t)(0x40 | ((len) - 1)))
@@ -123,14 +117,10 @@ typedef struct {
     uint8_t  slot_shift;
     uint8_t  box_off;
     uint32_t max_blocks;
-    uint8_t  layout;     /* SBO_LAYOUT_LOCK64 when root_slots > 1, else 0 */
+    uint8_t  layout;
     uint8_t  _pad[1];
 } sbo_meta_t;
 
-/* Multi-shard metas place the lock array on a 64-byte boundary relative to
- * meta (pass a 64-byte aligned meta, e.g. from mmap) so each shard's lock and
- * hot cache own one cache line. Multi-shard metas from v0.1.7 (layout 0) are
- * rejected rather than misread; the single-shard layout is unchanged. */
 #define SBO_LAYOUT_LOCK64 1
 
 int      sbo_init(void *metaptr, size_t head_size, size_t data_size);
@@ -140,7 +130,7 @@ uint64_t sbo_allocated_size(void *metaptr, uint64_t obj_offset);
 void    *sbo_data_ptr(void *metaptr, void *data_base, uint64_t obj_offset);
 size_t   sbo_meta_size(size_t data_size, size_t per_slot_pool);
 
-#endif /* SLOTSBOXOBJ_H */
+#endif
 
 #ifdef SLOTSBOXMALLOC_IMPLEMENTATION
 
@@ -170,7 +160,7 @@ typedef struct {
     blocks_meta_t *pool_meta;
     sbo_lock_t *lk;
     uint8_t *pool;
-    uint32_t stride;
+    size_t stride;
     uint32_t head;
     uint32_t max_blocks;
     int32_t last_id;
@@ -188,7 +178,7 @@ static inline sbo_ctx_t sbo_ctx_for(sbo_meta_t *meta, uint8_t si, sbo_lock_t *lk
     return c;
 }
 static inline sbo_box_t *sbo_box_at(const sbo_ctx_t *c, int32_t id) {
-    return (sbo_box_t *)(c->pool + (uint32_t)id * c->stride + c->head);
+    return (sbo_box_t *)(c->pool + (size_t)id * c->stride + c->head);
 }
 
 static inline uint8_t sbo_mask_contmax(uint64_t m) {
@@ -536,7 +526,17 @@ int sbo_init(void *metaptr, size_t head_size, size_t data_size) {
     }
     if (per_slot_meta < sizeof(sbo_box_t) + 16) return -1;
 
+    const size_t node_offset = sizeof(uint64_t);
+    const size_t node_stride = node_offset + sizeof(sbo_box_t);
+    _Static_assert(sizeof(sbo_box_t) % sizeof(uint64_t) == 0, "unaligned node stride");
+    _Static_assert(sizeof(uint64_t) + sizeof(sbo_box_t) <= UINT16_MAX, "node stride out of range");
+    const size_t node_capacity = per_slot_meta / node_stride;
+    if (node_capacity > (uint64_t)INT32_MAX + 1) return -1;
+
     memset(meta, 0, sizeof(*meta));
+    meta->box_off = (uint8_t)node_offset;
+    meta->block_stride = (uint16_t)node_stride;
+    meta->max_blocks = (uint32_t)node_capacity;
     meta->data_size = data_size;
     meta->root_slots = shards;
     meta->shard_mask = (uint8_t)(shards - 1);
@@ -550,23 +550,9 @@ int sbo_init(void *metaptr, size_t head_size, size_t data_size) {
     for (uint8_t si = 0; si < shards; si++) {
         blocks_meta_t *pm = sbo_pool_meta(meta, si);
         uint8_t *pool = sbo_pool_mem(meta, si);
-        uint64_t bs = sizeof(sbo_box_t);
-        uint8_t head = 0, pad = 0;
-        for (int it = 0; it < 4; it++) {
-            blocks_init(pm, per_slot_meta, bs);
-            head = (uint8_t)pm->sizeof_block_head;
-            pad = (uint8_t)((8 - (head & 7)) & 7);
-            uint64_t nbs = pad + ((sizeof(sbo_box_t) + 7) & ~(uint64_t)7);
-            if (nbs == bs) break;
-            bs = nbs;
-        }
-        if (si == 0) {
-            meta->box_off = (uint8_t)(head + pad);
-            meta->block_stride = (uint16_t)(head + bs);
-            if ((meta->block_stride & 7) != 0 || (meta->box_off & 7) != 0)
-                return -1;
-            meta->max_blocks = (uint32_t)(per_slot_meta / meta->block_stride);
-        }
+        if (blocks_init(pm, per_slot_meta, node_stride - sizeof(uint16_t)) != 0)
+            return -1;
+        pm->block_size = node_stride - pm->sizeof_block_head;
         if (blocks_alloc(pm, pool) != 0) return -1;
         sbo_box_format((sbo_box_t *)(pool + meta->box_off), root_level, -1, 255, 0);
     }
@@ -743,7 +729,9 @@ void *sbo_data_ptr(void *metaptr, void *data_base, uint64_t obj_offset) {
 
 size_t sbo_meta_size(size_t data_size, size_t per_slot_pool) {
     uint8_t shards = sbo_shards_for_data(data_size);
-    return sbo_header_size(shards) + (size_t)shards * per_slot_pool;
+    const size_t header_size = sbo_header_size(shards);
+    if (per_slot_pool > (SIZE_MAX - header_size) / shards) return 0;
+    return header_size + (size_t)shards * per_slot_pool;
 }
 
-#endif /* SLOTSBOXMALLOC_IMPLEMENTATION */
+#endif

@@ -7,7 +7,6 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 include(GNUInstallDirs)
 
-# shared library (for FFI) + header-only (with SLOTSBOXMALLOC_IMPLEMENTATION)
 add_library(slotsboxmalloc SHARED
     src/slotsboxmalloc.c
 )
@@ -19,9 +18,6 @@ target_include_directories(slotsboxmalloc
 target_compile_definitions(slotsboxmalloc PRIVATE
     $<$<CONFIG:Debug>:ENABLE_LOG>
 )
-
-# 依赖 blockmalloc 走 header-only（src/slotsboxmalloc.c 里 #define *_IMPLEMENTATION），
-# 故不链接它的 .so；头的搜索路径由系统 include 提供。
 
 enable_testing()
 add_subdirectory(tutorial)

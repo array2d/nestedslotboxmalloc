@@ -29,18 +29,18 @@ def obj_level(N, size_bytes):
     if size_bytes <= 8:
         return 0
     L0_need = math.ceil(size_bytes / 8)
-    for k in range(1, 64):  # safe upper bound
+    for k in range(1, 64):
         slot_units = N ** (k - 1)
         max_units = (N - 1) * slot_units
         if L0_need <= max_units:
             return k
-    return 64  # fallback
+    return 64
 
 def obj_slots(N, size_bytes):
     """返回对象需要的连续 slot 数和所在 level。"""
     k = obj_level(N, size_bytes)
     if k == 0:
-        return 1, 0  # L0: 特殊，1 个 8B 单元
+        return 1, 0
     slot_units = N ** (k - 1)
     L0_need = math.ceil(size_bytes / 8)
     m = math.ceil(L0_need / slot_units)
@@ -50,15 +50,12 @@ def freebitmap_scan_ops(N):
     """估算在 N-bit bitmap 中找连续 m 个 0 的操作数。
     保守估计：需要遍历 bitmap 找到足够长的连续 0 段。"""
     if N <= 64:
-        # tzcnt on each 64-bit word, plus check for consecutive across words
         words = math.ceil(N / 64)
         return f"tzcnt×{words}"
     elif N <= 256:
-        # AVX2: load 256-bit, compare, movemask, leading-zero count
         chunks = math.ceil(N / 256)
         return f"AVX2×{chunks}"
     else:
-        # AVX-512: 512-bit chunks
         chunks = math.ceil(N / 512)
         return f"AVX512×{chunks}"
 
@@ -67,12 +64,10 @@ def analyze(N, mem_bytes, label):
     if L0_units < 1:
         return None
 
-    # max_level: 最大 k 满足 N^k ≤ L0_units
     if N == 1:
         max_level = 0
     else:
         max_level = int(math.floor(math.log(L0_units, N)))
-    # clamp
     while (N ** max_level) > L0_units and max_level > 0:
         max_level -= 1
     while max_level < 60 and (N ** (max_level + 1)) <= L0_units:
@@ -82,24 +77,18 @@ def analyze(N, mem_bytes, label):
     root_level = max_level
     root_slots = L0_units // (N ** max_level) if max_level >= 0 else L0_units
 
-    # ---- freebitmap ----
     bitmap_bits = N
     bitmap_bytes = math.ceil(N / 8)
     bitmap_cl = math.ceil(bitmap_bytes / 64)
     scan_method = freebitmap_scan_ops(N)
 
-    # ---- 小对象 (8B–256B) ----
     SMALL_SIZES = [8, 16, 24, 32, 48, 64, 96, 128, 192, 256]
     small_levels = sorted(set(obj_level(N, s) for s in SMALL_SIZES))
     small_min_L, small_max_L = small_levels[0], small_levels[-1]
-    # 从 root 降到小对象最高层的步数
     descent_small = max(0, root_level - small_max_L)
-    # 小对象典型 alloc 操作: descent + freebitmap 扫描
-    # 小对象典型 free 操作: descent (find_obj_node) + bitmap bit-clear
     alloc_ops_small = descent_small + math.ceil(N / 64)
-    free_ops_small = descent_small + 1  # find + 1 bit clear
+    free_ops_small = descent_small + 1
 
-    # ---- 大对象 (1MB–100MB) ----
     LARGE_SIZES = [1024*1024, 2*1024*1024, 4*1024*1024,
                    8*1024*1024, 16*1024*1024, 32*1024*1024,
                    64*1024*1024, 100*1024*1024]
@@ -111,44 +100,35 @@ def analyze(N, mem_bytes, label):
         large_min_L = large_max_L = -1
         descent_large = -1
 
-    # ---- GC 搬运量（最坏：搬 N-1 个 slot 的数据）----
     def gc_worst(level):
         """移动 level k box 的全部 N-1 slot 的数据量（bytes）。"""
         if level == 0:
-            return 8  # L0: 仅 8B
+            return 8
         slot_bytes = 8 * (N ** (level - 1))
         return slot_bytes * (N - 1)
 
-    # 小对象 GC 安全：小对象最高层 GC 是否 ≤10MB
     small_gc_safe = gc_worst(small_max_L) <= 10 * 1024 * 1024
-    # 大对象 GC 安全
     large_gc_safe = large_max_L >= 0 and gc_worst(large_max_L) <= 10 * 1024 * 1024
 
-    # ---- box_head_t 推算（仅 freebitmap + childs_blockid，不含 v2p/p2v 等 GC 字段）----
-    base_fields = 20  # state, level, parent, slot_id, boundary fields...
-    arrays_no_gc = bitmap_bytes + N * 4  # freebitmap + childs_blockid (int32_t × N)
+    base_fields = 20
+    arrays_no_gc = bitmap_bytes + N * 4
     box_head_no_gc = base_fields + arrays_no_gc
-    # 含 GC 字段（v2p + p2v）
-    box_head_with_gc = box_head_no_gc + 2 * N  # +virtual_to_phys[N] + phys_to_virtual[N]
+    box_head_with_gc = box_head_no_gc + 2 * N
 
     return {
-        # 基础参数
         "N": N,
         "N_bits": int(math.log2(N)) if N & (N-1) == 0 else f"~{math.log2(N):.1f}",
         "L0": "8B (无slot)",
         "L1_slot": "8B",
         "L1_box": fmt_bytes(N * 8),
         "L2_slot": fmt_bytes(8 * N),
-        # freebitmap
         "freebitmap_bits": N,
         "freebitmap_B": bitmap_bytes,
         "freebitmap_CL": bitmap_cl,
         "freebitmap_scan": scan_method,
-        # 树结构
         f"{label}_max_level": max_level,
         f"{label}_depth": depth,
         f"{label}_root_slots": root_slots,
-        # 小对象
         "small_range": "8B-256B",
         "small_levels": f"L{small_min_L}-L{small_max_L}",
         "small_level_count": len(small_levels),
@@ -157,19 +137,16 @@ def analyze(N, mem_bytes, label):
         f"small_free_ops_{label}": free_ops_small,
         "small_gc_worst": fmt_bytes(gc_worst(small_max_L)),
         "small_gc_safe": "Y" if small_gc_safe else "N",
-        # 大对象
         "large_range": "1MB-100MB",
         "large_levels": f"L{large_min_L}-L{large_max_L}" if large_min_L >= 0 else "-",
         "large_level_count": len(large_levels) if large_levels else 0,
         f"large_descent_{label}": descent_large,
         "large_gc_worst": fmt_bytes(gc_worst(large_max_L)) if large_max_L >= 0 else "-",
         "large_gc_safe": "Y" if large_gc_safe else "N",
-        # GC 代价详表
         "GC_L0": fmt_bytes(gc_worst(0)),
         "GC_L1": fmt_bytes(gc_worst(1)),
         "GC_L2": fmt_bytes(gc_worst(2)),
         "GC_L3": fmt_bytes(gc_worst(3)),
-        # box_head_t
         "box_head_no_gc_B": box_head_no_gc,
         "box_head_with_gc_B": box_head_with_gc,
         "box_head_no_gc_CL": math.ceil(box_head_no_gc / 64),
@@ -190,7 +167,6 @@ def main():
                 row.update(r)
         results.append(row)
 
-    # ---- 终端摘要表 ----
     header = (
         f"{'N':<5} {'1G深':<5} {'32G深':<5} "
         f"{'位图':<6} {'小obj层':<8} {'小降(1G)':<8} {'小降(32G)':<8} "
@@ -227,7 +203,6 @@ def main():
     print(f"  boxH(B)   = box_head_t 大小 (无 GC 字段)")
     print(f"  boxH+GC   = box_head_t 大小 (含 v2p+p2v)")
 
-    # ---- 输出 CSV ----
     script_dir = os.path.dirname(os.path.abspath(__file__))
     csv_path = os.path.join(script_dir, "n_analysis.csv")
     fieldnames = [
