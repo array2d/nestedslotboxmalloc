@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
 
     meta = malloc(META_SIZE); data = malloc(DATA_SIZE);
     memset(meta, 0, META_SIZE); memset(data, 0, DATA_SIZE);
-    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) { printf("init failed\n"); return 1; }
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("init failed\n"); return 1; }
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);

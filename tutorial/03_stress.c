@@ -17,7 +17,7 @@ int main() {
         return 1;
     }
 
-    if (nestedslotboxmalloc_initialize(metadata, 4 * 1024 * 1024, DATA_SIZE) != 0) {
+    if (nestedslotboxmalloc_initialize(metadata, 4 * 1024 * 1024, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) {
         printf("Failed to initialize nestedslotboxmalloc\n");
         free(metadata);
         free(data);

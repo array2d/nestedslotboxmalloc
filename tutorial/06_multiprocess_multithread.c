@@ -50,7 +50,7 @@ int main() {
     if (meta == MAP_FAILED || data == MAP_FAILED) { perror("mmap"); return 1; }
     memset(meta, 0, META_SIZE); memset(data, 0, DATA_SIZE);
 
-    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) { printf("[ERROR] nestedslotboxmalloc_initialize failed\n"); return 1; }
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("[ERROR] nestedslotboxmalloc_initialize failed\n"); return 1; }
 
     for (int p = 0; p < NUM_PROCESSES; p++) {
         pid_t pid = fork();

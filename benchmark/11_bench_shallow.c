@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
 
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     memset(mem, 0, META_SIZE);
-    if (!nestedslotboxmalloc_initialize_contiguous(mem, META_SIZE + DATA_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (nestedslotboxmalloc_initialize(mem, META_SIZE + DATA_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_CONTIGUOUS)) exit(EXIT_FAILURE);
 
     struct timespec t0, t1;
     pthread_t *tids = malloc(n * sizeof(pthread_t));

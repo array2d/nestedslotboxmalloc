@@ -151,7 +151,7 @@ static void measure(const workload *scenario, const char *allocator, unsigned ro
     if (!strcmp(allocator, "nestedslotboxmalloc")) {
         head = shared_memory(head_size);
         body = shared_memory(body_size);
-        if (nestedslotboxmalloc_initialize(head, head_size, body_size)) abort();
+        if (nestedslotboxmalloc_initialize(head, head_size, body_size, NESTEDSLOTBOXMALLOC_SEPARATE)) abort();
     }
     pthread_t threads[maximum_workers];
     pid_t children[maximum_workers];

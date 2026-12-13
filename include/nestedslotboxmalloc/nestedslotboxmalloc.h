@@ -10,8 +10,13 @@
 #define NESTEDSLOTBOXMALLOC_MAXIMUM_OBJECT_SLOTS  63
 #define NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE UINT64_MAX
 
-int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t body_size);
-void *nestedslotboxmalloc_initialize_contiguous(void *region, size_t region_size, size_t body_size);
+typedef enum {
+    NESTEDSLOTBOXMALLOC_SEPARATE,
+    NESTEDSLOTBOXMALLOC_CONTIGUOUS
+} nestedslotboxmalloc_layout;
+
+int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body_size,
+                                   nestedslotboxmalloc_layout layout);
 void nestedslotboxmalloc_destroy(void *head_memory);
 uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size);
 void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset);
@@ -169,7 +174,7 @@ static inline uint8_t nestedslotboxmalloc_longest_free_run(uint64_t free_mask) {
     uint64_t thirty_twos = sixteens & (sixteens >> 16);
     uint8_t best = 1;
     uint64_t candidates = free_mask, extended;
-    if (thirty_twos) { candidates = thirty_twos; best += 32; }
+    if (thirty_twos) { candidates = thirty_twos; best = 32; }
     extended = (candidates >> 16) & sixteens; if (extended) { candidates = extended; best += 16; }
     extended = (candidates >> 8)  & eights;  if (extended) { candidates = extended; best += 8;  }
     extended = (candidates >> 4)  & fours;  if (extended) { candidates = extended; best += 4;  }
@@ -284,13 +289,12 @@ static bool nestedslotboxmalloc_reclaim_empty_nodes(const nestedslotboxmalloc_co
 }
 
 static inline int nestedslotboxmalloc_allocate_object_slots(nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box, uint8_t length) {
+    if (box->longest_run < length) return -1;
     uint64_t free_mask = box->free_mask;
-    if (!free_mask) return -1;
     uint64_t upper_boundary = free_mask + (free_mask & (~free_mask + 1ULL));
     if (__builtin_expect((upper_boundary & (upper_boundary - 1ULL)) == 0, 1)) {
         int end = 64 - __builtin_clzll(free_mask);
         int run_length = end - __builtin_ctzll(free_mask);
-        if (run_length < (int)length) return -1;
         int start = end - (int)length;
         box->free_mask = free_mask & ~(((1ULL << length) - 1ULL) << start);
         box->states[start] = NESTEDSLOTBOXMALLOC_OBJECT_START(length);
@@ -430,13 +434,19 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size) {
     return sizeof(nestedslotboxmalloc_head) + node_pool_size;
 }
 
-int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t body_size) {
-    if (!head_memory || ((uintptr_t)head_memory & 7) || head_size < sizeof(nestedslotboxmalloc_head)) return -1;
+int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body_size,
+                                   nestedslotboxmalloc_layout layout) {
+    size_t head_size = memory_size;
+    if (layout == NESTEDSLOTBOXMALLOC_CONTIGUOUS) {
+        if (memory_size < body_size || (memory_size & 7)) return -1;
+        head_size -= body_size;
+    } else if (layout != NESTEDSLOTBOXMALLOC_SEPARATE) return -1;
+    if (!memory || ((uintptr_t)memory & 7) || head_size < sizeof(nestedslotboxmalloc_head)) return -1;
     if (body_size < 8 * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE || (body_size & (body_size - 1))) return -1;
     unsigned exponent = __builtin_ctzll(body_size) - 3;
     if (exponent % NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX) return -1;
 
-    nestedslotboxmalloc_head *head = head_memory;
+    nestedslotboxmalloc_head *head = memory;
     if (memcmp(head->signature, (uint8_t[sizeof(head->signature)]){0}, sizeof(head->signature))) return -1;
     size_t pool_size = (head_size - sizeof(*head)) & ~(size_t)7;
     blocks_meta_t node_pool;
@@ -452,13 +462,6 @@ int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t b
     if (nestedslotboxmalloc_initialize_lock(&head->lock)) return -1;
     memcpy(head->signature, NESTEDSLOTBOXMALLOC_SIGNATURE, sizeof(head->signature));
     return 0;
-}
-
-void *nestedslotboxmalloc_initialize_contiguous(void *region, size_t region_size, size_t body_size) {
-    if (region_size < body_size || (region_size & 7)) return NULL;
-    size_t head_size = region_size - body_size;
-    if (nestedslotboxmalloc_initialize(region, head_size, body_size)) return NULL;
-    return (uint8_t *)region + head_size;
 }
 
 void nestedslotboxmalloc_destroy(void *head_memory) {

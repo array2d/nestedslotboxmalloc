@@ -31,7 +31,7 @@ int main(void) {
     uint8_t body[32768];
     const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
     void *head = calloc(1, head_size);
-    if (nestedslotboxmalloc_initialize(head, head_size, sizeof(body))) return EXIT_FAILURE;
+    if (nestedslotboxmalloc_initialize(head, head_size, sizeof(body), NESTEDSLOTBOXMALLOC_SEPARATE)) return EXIT_FAILURE;
     printf("separate    ");
     int result = exercise(head, body);
     nestedslotboxmalloc_destroy(head);
@@ -40,10 +40,10 @@ int main(void) {
 
     const size_t region_size = head_size + sizeof(body);
     uint8_t *region = calloc(1, region_size);
-    uint8_t *contiguous_body = nestedslotboxmalloc_initialize_contiguous(region, region_size, sizeof(body));
-    if (!contiguous_body || contiguous_body != region + head_size) return EXIT_FAILURE;
+    if (nestedslotboxmalloc_initialize(region, region_size, sizeof(body), NESTEDSLOTBOXMALLOC_CONTIGUOUS))
+        return EXIT_FAILURE;
     printf("contiguous  ");
-    result = exercise(region, contiguous_body);
+    result = exercise(region, region + head_size);
     nestedslotboxmalloc_destroy(region);
     free(region);
     return result;

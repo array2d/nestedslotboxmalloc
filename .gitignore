@@ -21,3 +21,5 @@ debian/libnestedslotboxmalloc1-dev
 debian/files*
 # test artifact
 tutorial/test_failures.csv
+
+/workspace/
