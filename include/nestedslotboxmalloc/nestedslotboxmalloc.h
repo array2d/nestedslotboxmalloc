@@ -11,6 +11,7 @@
 #define NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE UINT64_MAX
 
 int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t body_size);
+void nestedslotboxmalloc_destroy(void *head_memory);
 uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size);
 void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset);
 uint64_t nestedslotboxmalloc_allocated_size(void *head_memory, uint64_t object_offset);
@@ -21,7 +22,10 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 
 #include <blockmalloc/blockmalloc.h>
 #include <stdbool.h>
-#include <stdatomic.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NESTEDSLOTBOXMALLOC_SIGNATURE "nestedslotboxmalloc"
@@ -79,14 +83,13 @@ typedef struct {
 
 typedef struct {
     uint8_t signature[sizeof(NESTEDSLOTBOXMALLOC_SIGNATURE)];
-    atomic_int lock;
+    pthread_mutex_t lock;
     uint64_t body_size;
     blocks_meta_t node_pool;
     uint32_t cached_node_plus_one[3];
     uint64_t cached_base[3];
 } nestedslotboxmalloc_head;
 
-_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "atomic_int must be lock-free");
 _Static_assert(sizeof(nestedslotboxmalloc_node) % 8 == 0, "node array must preserve alignment");
 
 typedef struct {
@@ -114,19 +117,41 @@ static inline void nestedslotboxmalloc_processor_pause(void) {
 #endif
 }
 
-static inline void nestedslotboxmalloc_lock(nestedslotboxmalloc_head *head) {
-    for (;;) {
-        if (atomic_load_explicit(&head->lock, memory_order_relaxed) == 0) {
-            int expected = 0;
-            if (atomic_compare_exchange_weak_explicit(&head->lock, &expected, 1,
-                    memory_order_acquire, memory_order_relaxed))
-                return;
-        }
-        nestedslotboxmalloc_processor_pause();
-    }
+static int nestedslotboxmalloc_initialize_lock(pthread_mutex_t *lock) {
+    pthread_mutexattr_t attributes;
+    if (pthread_mutexattr_init(&attributes)) return -1;
+    int error = pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED);
+#ifdef __linux__
+    if (!error) error = pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST);
+#endif
+    if (!error) error = pthread_mutex_init(lock, &attributes);
+    pthread_mutexattr_destroy(&attributes);
+    return error;
 }
+
+static _Noreturn void nestedslotboxmalloc_lock_failure(int error) {
+    fprintf(stderr, "nestedslotboxmalloc: cannot trust shared Head (%s). Stop users and rebuild from a consistent source.\n",
+            strerror(error));
+    abort();
+}
+
+static inline void nestedslotboxmalloc_lock(nestedslotboxmalloc_head *head) {
+    int error = pthread_mutex_trylock(&head->lock);
+    if (!error) return;
+    for (unsigned delay = 16; error == EBUSY && delay <= 4096; delay *= 2) {
+        for (unsigned step = 0; step < delay; ++step) nestedslotboxmalloc_processor_pause();
+        error = pthread_mutex_trylock(&head->lock);
+    }
+    if (error == EBUSY) error = pthread_mutex_lock(&head->lock);
+#ifdef __linux__
+    if (error == EOWNERDEAD) pthread_mutex_unlock(&head->lock);
+#endif
+    if (error) nestedslotboxmalloc_lock_failure(error);
+}
+
 static inline void nestedslotboxmalloc_unlock(nestedslotboxmalloc_head *head) {
-    atomic_store_explicit(&head->lock, 0, memory_order_release);
+    int error = pthread_mutex_unlock(&head->lock);
+    if (error) nestedslotboxmalloc_lock_failure(error);
 }
 
 static inline uint8_t nestedslotboxmalloc_longest_free_run(uint64_t free_mask) {
@@ -364,6 +389,19 @@ static uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_context 
 
 static inline nestedslotboxmalloc_node *nestedslotboxmalloc_find_object_node(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *root,
                                            uint64_t object_offset, uint8_t *result_slot) {
+    for (unsigned level = 1; level <= 3; ++level) {
+        uint32_t cached = context->head->cached_node_plus_one[level - 1];
+        if (!cached) continue;
+        uint64_t relative = object_offset - context->head->cached_base[level - 1];
+        unsigned shift = (level - 1) * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 3;
+        if (relative & ~((uint64_t)NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK << shift)) continue;
+        nestedslotboxmalloc_node *box = &context->nodes[cached - 1];
+        uint8_t slot = relative >> shift;
+        if (NESTEDSLOTBOXMALLOC_IS_OBJECT_START(box->states[slot])) {
+            *result_slot = slot;
+            return box;
+        }
+    }
     uint64_t unit = object_offset >> 3;
     nestedslotboxmalloc_node *node = root;
     int level = node->level;
@@ -405,18 +443,33 @@ int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t b
         !node_pool.capacity || node_pool.capacity > (uint64_t)INT32_MAX + 1) return -1;
 
     memset(head, 0, sizeof(*head));
-    atomic_init(&head->lock, 0);
     head->body_size = body_size;
     head->node_pool = node_pool;
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     if (blocks_alloc(&head->node_pool, context.pool) != 0) return -1;
     nestedslotboxmalloc_initialize_node(context.nodes, exponent / NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX, -1, 0, 0);
+    if (nestedslotboxmalloc_initialize_lock(&head->lock)) return -1;
     memcpy(head->signature, NESTEDSLOTBOXMALLOC_SIGNATURE, sizeof(head->signature));
     return 0;
 }
 
+void nestedslotboxmalloc_destroy(void *head_memory) {
+    nestedslotboxmalloc_head *head = head_memory;
+    int error = pthread_mutex_destroy(&head->lock);
+    if (error) nestedslotboxmalloc_lock_failure(error);
+    memset(head->signature, 0, sizeof(head->signature));
+}
+
 static inline bool nestedslotboxmalloc_initialized(const nestedslotboxmalloc_head *head) {
     return head && memcmp(head->signature, NESTEDSLOTBOXMALLOC_SIGNATURE, sizeof(head->signature)) == 0;
+}
+
+static inline void nestedslotboxmalloc_remember_box(nestedslotboxmalloc_head *head, unsigned level,
+                                                   int32_t node_index, uint64_t offset) {
+    if (level > 3) return;
+    unsigned shift = level * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 3;
+    head->cached_node_plus_one[level - 1] = (uint32_t)node_index + 1;
+    head->cached_base[level - 1] = offset & ~((1ULL << shift) - 1);
 }
 
 static uint64_t nestedslotboxmalloc_place_object(nestedslotboxmalloc_context *context, nestedslotboxmalloc_usage usage) {
@@ -439,11 +492,8 @@ static uint64_t nestedslotboxmalloc_place_object(nestedslotboxmalloc_context *co
     if (offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE && root->child_mask &&
         nestedslotboxmalloc_reclaim_empty_nodes(context, root))
         offset = nestedslotboxmalloc_find_allocation(context, root, usage, required_capacity);
-    if (offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE && usage.level <= 3) {
-        unsigned shift = usage.level * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 3;
-        head->cached_node_plus_one[usage.level - 1] = (uint32_t)context->last_node_index + 1;
-        head->cached_base[usage.level - 1] = offset & ~((1ULL << shift) - 1);
-    }
+    if (offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+        nestedslotboxmalloc_remember_box(head, usage.level, context->last_node_index, offset);
     return offset;
 }
 
@@ -470,7 +520,10 @@ void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset) {
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     uint8_t slot;
     nestedslotboxmalloc_node *node = nestedslotboxmalloc_find_object_node(&context, context.nodes, object_offset, &slot);
-    if (node) nestedslotboxmalloc_free_object_slots(&context, node, slot);
+    if (node) {
+        nestedslotboxmalloc_free_object_slots(&context, node, slot);
+        nestedslotboxmalloc_remember_box(head, node->level, node->node_index, object_offset);
+    }
     nestedslotboxmalloc_unlock(head);
 }
 

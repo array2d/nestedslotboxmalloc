@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
 
     printf("thr=%d  ops=%ld  time=%.3fs  rate=%.0f ops/s\n",
            n, (long)total_ops, e, total_ops / e);
+    nestedslotboxmalloc_destroy(mem);
     free(tids); free(mem);
     return 0;
 }

@@ -33,7 +33,7 @@ void* thread_func(void *arg) {
         } else {
             size_t sz = kSizes[i % 8];
             uint64_t off = nestedslotboxmalloc_allocate(meta, sz);
-            if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) continue;
+            if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) return (void*)1;
             if (off + sizeof(uint64_t) > DATA_SIZE) return (void*)1;
             uint64_t marker = ((uint64_t)getpid() << 32) | ((uint64_t)tid << 16) | (uint64_t)i;
             *(uint64_t*)(data + off) = marker;
@@ -59,7 +59,7 @@ int main() {
             int tids[NUM_THREADS], errors = 0;
             for (int t = 0; t < NUM_THREADS; t++) {
                 tids[t] = t;
-                pthread_create(&threads[t], NULL, thread_func, &tids[t]);
+                if (pthread_create(&threads[t], NULL, thread_func, &tids[t])) _exit(1);
             }
             for (int t = 0; t < NUM_THREADS; t++) {
                 void *ret; pthread_join(threads[t], &ret);
@@ -70,8 +70,12 @@ int main() {
     }
 
     int ok = 1;
-    for (int i = 0; i < NUM_PROCESSES; i++) { int status; wait(&status); if (WEXITSTATUS(status) != 0) ok = 0; }
+    for (int i = 0; i < NUM_PROCESSES; i++) {
+        int status;
+        if (wait(&status) < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) ok = 0;
+    }
     printf("multiprocess+multithread: %s\n", ok ? "ok" : "FAIL");
+    nestedslotboxmalloc_destroy(meta);
     munmap(meta, META_SIZE); munmap(data, DATA_SIZE);
     return ok ? 0 : 1;
 }

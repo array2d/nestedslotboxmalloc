@@ -189,6 +189,7 @@ static void measure(const workload *scenario, const char *allocator, unsigned ro
            pairs * 1000.0 / (end - start), requested, usable);
     munmap(run, sizeof(*run));
     if (head) {
+        nestedslotboxmalloc_destroy(head);
         munmap(head, head_size);
         munmap(body, body_size);
     }

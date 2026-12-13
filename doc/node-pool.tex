@@ -6,8 +6,8 @@
 \definecolor{mist}{HTML}{E2EAF0}
 \fill[white] (0,0) rectangle (560,218);
 \node[anchor=west,font=\sffamily\bfseries] at (20,198) {Head: one node pool for the entire Body};
-\node[anchor=east,text=slate] at (540,198) {4232 bytes};
-\foreach \left/\width/\label/\amount in {20/93/Control/32,115/104/Node allocator/64,221/91/Node cache/40}{
+\node[anchor=east,text=slate] at (540,198) {4272 bytes};
+\foreach \left/\width/\label/\amount in {20/93/Control/72,115/104/Node allocator/64,221/91/Node cache/40}{
   \fill[mist] (\left,150) rectangle +(\width,31);
   \node at (\left+\width/2,165.5) {\label};
   \node[text=slate] at (\left+\width/2,137) {\amount\ bytes};

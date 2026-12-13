@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
     if (n_threads == 1)
         printf("efficiency=1.00 (baseline)\n");
 
+    nestedslotboxmalloc_destroy(meta);
     free(threads); free(meta); free(data);
     return 0;
 }

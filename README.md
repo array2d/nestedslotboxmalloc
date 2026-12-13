@@ -59,9 +59,9 @@ At 504 bytes the object fills 63 small slots. At 505 bytes it moves up a level a
 
 A single blockmalloc pool in the Head supplies fixed-size nodes. Each node describes one box using two 64-bit masks, slot states, child indices and capacity summaries. A child index identifies another node in the Head. An object offset identifies bytes in the Body.
 
-![The 4232-byte Head contains 32 bytes of control state, a 64-byte blockmalloc record, a 40-byte cache and a 4096-byte node pool.](doc/node-pool.svg)
+![On Ubuntu the 4272-byte Head contains 72 bytes of control state, a 64-byte blockmalloc record, a 40-byte cache and a 4096-byte node pool.](doc/node-pool.svg)
 
-**Figure 3. Metadata for the example on 64-bit macOS and Ubuntu.** The lower row expands the pool. Widths are schematic. The numbered blocks hold tree nodes, and application data lives outside this drawing. [Figure source](doc/node-pool.tex)
+**Figure 3. Head layout on Ubuntu 22.04, x86-64.** The process-shared mutex has a platform-dependent size. On macOS arm64 the same example uses 4296 bytes. Use `nestedslotboxmalloc_metadata_size` on the target system. The lower row expands the pool. Widths are schematic. The numbered blocks hold tree nodes, and application data lives outside this drawing. [Figure source](doc/node-pool.tex)
 
 [blockmalloc v0.2.0](https://github.com/array2d/blockmalloc/releases/tag/v0.2.0) fits eight 480-byte nodes and eight 2-byte headers in 4096 bytes. The headers occupy bytes 0–15. The node array begins at $4096 - 8 \times 480 = 256$, leaving a 240-byte gap. The implementation asks `block_payload_offset` for the start of the array when opening the tree. Each child index then selects an ordinary array element.
 
@@ -73,11 +73,27 @@ The root occupies node 0. Figure 1 uses one more node to subdivide root slot 0, 
 
 **Skipping subtrees.** Each parent records the largest capacity advertised by each child as a level and a slot count. One slot at the next level is larger than 63 at the current level, so comparing the packed integers preserves capacity order. Attaching a child consumes a parent slot and can shorten the parent's longest free run. The allocator propagates a changed capacity up the tree until an ancestor's summary stays the same.
 
-**Reusing a path.** The Head remembers a recent node at each of the first three levels. Freeing an object restores its slots and can leave the empty child available for reuse. After an unsuccessful search, the allocator can reclaim empty boxes from the root and retry if it recovered space. A lookup follows at most one path. An allocation may visit several subtrees or reclaim an entire tree.
+**Reusing a path.** The Head stores a recently used box index and its Body offset at each of the first three levels. A release updates this hint so that any process can reuse the newly available space. Freeing an object restores its slots and can leave the empty child available for reuse. After an unsuccessful search, the allocator can reclaim empty boxes from the root and retry if it recovered space. A lookup follows at most one path. An allocation may visit several subtrees or reclaim an entire tree.
 
 **The root follows the same rule.** A 128 MiB Body has 64 root slots of 2 MiB each. An 8-byte object fits inside nested boxes in slot 0. A second object can use all 63 remaining slots, or 126 MiB. Free the small object and request 2 MiB. The allocator recovers the empty boxes and returns offset zero while the 126 MiB object stays in place. The [root test](tutorial/18_model_check.c) exercises this sequence without allocating a Body buffer.
 
-**Concurrent access.** One lock in the Head protects the entire tree. Callers synchronize access to object contents and lifetime. The [allocator comparison](benchmark/README.md) measures the cost of sharing one Head across workers.
+### How processes share a Head
+
+**The allocator handles contention in the Head. The application handles all concurrent reads and writes in the Body.** A size query is a snapshot. It gives the caller no lease on the object. The same byte offset can refer to a different object after a release.
+
+| Operation | Who synchronizes it? |
+| --- | --- |
+| Initialize the Head once, then make it available to other processes | The application, before any workers start |
+| Allocate, look up a capacity or release an offset | The allocator, under one process-shared mutex in the Head |
+| Write object bytes, publish the offset and coordinate readers | The application, using its own synchronization protocol |
+| Wait for the last reader before freeing an object | The application |
+| Destroy the Head after every user has stopped | The application calls `nestedslotboxmalloc_destroy(head)` once |
+
+A producer allocates an offset, writes the object and publishes the offset through a synchronized channel. A consumer obtains the offset, adds it to its own Body base and reads the bytes. Only after the final reader has finished may the owner free the offset. In the [handoff test](tutorial/05_multiprocess.c), the parent publishes objects before creating the children and waits for them before reading their replacements. Each child remaps both regions at different addresses.
+
+**Contention.** Each operation holds the mutex for its metadata work, including any updates to parent capacities. A busy caller briefly retries with exponentially increasing pauses, then waits in `pthread_mutex_lock`. All participants share the same tree, available slots and box hints. There is no process-local reserve. The lock serializes mutations and gives no strict ordering guarantee. In the [shared-memory measurements](benchmark/README.md), eight processes completed 6.94 million replacement pairs per second, up from 3.30 million with the previous spin lock and lookup path. Single-thread mixed-size throughput fell from 12.01 to 9.74 million.
+
+**Interrupted updates.** Linux uses a robust process-shared mutex. If its owner dies, the next locker cannot know which tree updates completed. It leaves the mutex permanently unusable and aborts with a diagnostic. Stop all users and reconstruct a fresh Head from consistent application state. The Body contains no allocation records for recovery. On macOS the process-shared mutex lacks owner-death detection. A process killed while holding it can leave waiters blocked. The application must supervise workers and replace the affected arena. Share a Head only between processes with matching library and platform layouts.
 
 ## 5. Choosing the number of slots
 
@@ -95,11 +111,11 @@ Among these candidates, 64 minimizes this estimate for both sizes and fits a bit
 
 ## 6. Reproducing the results
 
-From the repository root, use a C11 compiler, `jq` and an authenticated GitHub CLI. The [dependency script](ci/deps.sh) extracts only the header pinned in [deps.json](deps.json). Define both implementation macros in exactly one translation unit. No separate blockmalloc library is needed.
+From the repository root, use a C11 compiler, `jq` and an authenticated GitHub CLI. The [dependency script](ci/deps.sh) extracts only the header pinned in [deps.json](deps.json). Define both implementation macros in exactly one translation unit. No separate blockmalloc library is needed. On Linux expose the POSIX.1-2008 declarations before including any system header in the implementation file.
 
 ```sh
 ./ci/deps.sh
-cc -std=c11 -Iinclude -Ibuild/dependencies/include \
+cc -std=c11 -D_POSIX_C_SOURCE=200809L -pthread -Iinclude -Ibuild/dependencies/include \
   -DBLOCKMALLOC_IMPLEMENTATION -DNESTEDSLOTBOXMALLOC_IMPLEMENTATION \
   tutorial/01_basic.c -o build/nestedslotboxmalloc-example
 ./build/nestedslotboxmalloc-example
@@ -113,7 +129,7 @@ Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the length of
 
 Check `nestedslotboxmalloc_allocate` against `NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE` before calling `nestedslotboxmalloc_data_pointer(body, offset)`. Offset zero is valid. The pointer helper adds the offset to the supplied base without checking ownership. Pass the original live offset to `nestedslotboxmalloc_free`.
 
-**Migration.** Include `<nestedslotboxmalloc/nestedslotboxmalloc.h>` and rebuild callers with the full `nestedslotboxmalloc_` names. The new node array changes the metadata format. Initialization rejects an old signature. Migrate live objects using the original reader before switching to a fresh arena.
+**Migration.** Include `<nestedslotboxmalloc/nestedslotboxmalloc.h>` and rebuild callers with the full `nestedslotboxmalloc_` names. The new node array and process-shared mutex change the metadata format. Initialization rejects an old signature. Migrate live objects using the original reader before switching to a fresh arena.
 
 ### Checking the implementation
 
@@ -127,7 +143,7 @@ ctest --test-dir build --output-on-failure
 | Question | Reproducible check |
 | --- | --- |
 | Does rounding agree with the model? | [Request boundaries](tutorial/18_model_check.c) allocates and frees every size from 1 through 32,256 in a 32 KiB region, then checks that 32,257 fails. |
-| Do node indices stay inside the pool? | [Node pools](tutorial/18_model_check.c) checks alignment, the last array boundary, and 2- and 4-byte headers. |
+| Do node indices stay inside the pool? | [Node pools](tutorial/18_model_check.c) checks alignment, the last array boundary, and both 2-byte and 4-byte block headers. |
 | Can the tree report stale capacity? | [Capacity propagation](tutorial/18_model_check.c) fills a leaf with 64 small objects, then checks the parent's remaining run after the 65th allocation opens a second leaf. |
 | Can live objects overlap? | The [concurrent model](tutorial/18_model_check.c) claims each 8-byte unit independently and verifies ownership. The [integrity test](tutorial/17_data_integrity.c) checks stored patterns. |
 

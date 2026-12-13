@@ -94,6 +94,7 @@ int main() {
         nestedslotboxmalloc_free(metadata, offset);
     }
     free(ptrs);
+    nestedslotboxmalloc_destroy(metadata);
     free(metadata);
     free(data);
     printf("Stress test completed after %lld loops.\n", loop_count);

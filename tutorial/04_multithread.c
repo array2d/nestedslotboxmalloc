@@ -76,6 +76,7 @@ int main() {
     }
 
     printf("multithread: errors=%d\n", error_count);
+    nestedslotboxmalloc_destroy(meta);
     free(meta);
     free(data);
     return error_count > 0 ? 1 : 0;

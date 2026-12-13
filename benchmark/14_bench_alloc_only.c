@@ -50,6 +50,7 @@ void run(const char *label, void*(*fn)(void*), uint8_t *mem, int nthr) {
     double e = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
     printf("%-18s thr=%d  ops=%ld  time=%.3fs  rate=%.0f ops/s\n",
            label, nthr, (long)total, e, total / e);
+    nestedslotboxmalloc_destroy(mem);
     free(tids);
 }
 

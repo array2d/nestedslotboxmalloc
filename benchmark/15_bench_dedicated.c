@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
     double per = total / e / n;
     double s1 = (n==1) ? 1.0 : per / (total / e) * n;  (void)s1;
     printf("per-thread=%.0f ops/s\n", per);
+    nestedslotboxmalloc_destroy(mem);
     free(tids); free(mem);
     return 0;
 }

@@ -132,6 +132,7 @@ int main() {
         nestedslotboxmalloc_free(meta, live[i].off);
     }
 
+    nestedslotboxmalloc_destroy(meta);
     free(meta); free(data);
     printf("PASS allocs=%d rounds=20000 max_live=%d\n", n_allocs, nlive);
     return 0;

@@ -1,4 +1,10 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#ifdef __linux__
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <pthread.h>
 #include <stdio.h>
@@ -153,6 +159,7 @@ static void run_phase(const char *name, void *(*fn)(void *), int nthr, int iters
     for (uint64_t u = 0; u < UNITS; u++)
         if (atomic_load_explicit(&g_claim[u], memory_order_relaxed)) leaked++;
     if (leaked) { printf("%s: leaked_units=%ld\n", name, leaked); g_err++; }
+    nestedslotboxmalloc_destroy(g_meta);
     printf("%s done (errors so far=%ld)\n", name, (long)g_err);
 }
 
@@ -184,6 +191,8 @@ static void phase_edges(void) {
     if (nestedslotboxmalloc_allocate(g_meta, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
     if (nestedslotboxmalloc_allocated_size(g_meta, off) != 0) g_err++;
     nestedslotboxmalloc_free(g_meta, off);
+    g_meta[0] ^= 1;
+    nestedslotboxmalloc_destroy(g_meta);
     uint8_t *tiny = calloc(1, 8);
     if (!tiny || nestedslotboxmalloc_initialize(tiny, 8, DATA_SIZE) == 0) g_err++;
     free(tiny);
@@ -205,6 +214,7 @@ static void phase_small_arenas(void) {
         uint64_t off = nestedslotboxmalloc_allocate(m, maxsz);
         if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || nestedslotboxmalloc_allocated_size(m, off) != expect_cap(maxsz)) g_err++;
         if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) nestedslotboxmalloc_free(m, off);
+        nestedslotboxmalloc_destroy(m);
         free(m);
     }
     uint8_t *m = calloc(1, 1 << 20);
@@ -253,6 +263,7 @@ static void check_root_slots(void) {
     nestedslotboxmalloc_free(head, large);
     if (root->free_mask != UINT64_MAX || nestedslotboxmalloc_allocate(head, maximum + 1) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
         g_err++;
+    nestedslotboxmalloc_destroy(head);
     free(head);
 }
 
@@ -276,6 +287,7 @@ static void check_request_boundaries(void) {
     }
     if (nestedslotboxmalloc_allocate(metadata, 63 * 512 + 1) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
         g_err++;
+    nestedslotboxmalloc_destroy(metadata);
     free(metadata);
 }
 
@@ -300,6 +312,7 @@ static void check_node_pools(void) {
             (uint8_t *)(context.nodes + pool->capacity) != (uint8_t *)head + bytes ||
             context.nodes[0].node_index != 0 || context.nodes[0].parent != -1)
             g_err++;
+        nestedslotboxmalloc_destroy(head);
         free(head);
     }
 }
@@ -321,6 +334,7 @@ static void check_node_exhaustion(void) {
     nestedslotboxmalloc_free(metadata, reused);
     for (int allocation = 0; allocation < 2; ++allocation)
         if (nestedslotboxmalloc_allocate(metadata, 1048576) == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    nestedslotboxmalloc_destroy(metadata);
     free(metadata);
 }
 
@@ -338,8 +352,37 @@ static void check_capacity_propagation(void) {
     const nestedslotboxmalloc_node *root = context.nodes;
     if (root->child_mask != 1 || root->child_capacity[0] != nestedslotboxmalloc_encode_capacity(2, 62))
         g_err++;
+    nestedslotboxmalloc_destroy(metadata);
     free(metadata);
 }
+
+#ifdef __linux__
+static void check_owner_death(void) {
+    size_t size = nestedslotboxmalloc_metadata_size(4096);
+    nestedslotboxmalloc_head *head = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (head == MAP_FAILED || nestedslotboxmalloc_initialize(head, size, 32768)) abort();
+    pid_t owner = fork();
+    if (owner < 0) abort();
+    if (!owner) {
+        nestedslotboxmalloc_lock(head);
+        _exit(0);
+    }
+    int status;
+    if (waitpid(owner, &status, 0) != owner || !WIFEXITED(status) || WEXITSTATUS(status)) abort();
+    pid_t reader = fork();
+    if (reader < 0) abort();
+    if (!reader) {
+        setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
+        alarm(5);
+        nestedslotboxmalloc_allocate(head, 8);
+        _exit(1);
+    }
+    if (waitpid(reader, &status, 0) != reader || !WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT ||
+        pthread_mutex_trylock(&head->lock) != ENOTRECOVERABLE) g_err++;
+    munmap(head, size);
+}
+#endif
 
 int main(int argc, char **argv) {
     if (argc > 3) { printf("usage: %s [threads 1..254] [iters>=1]\n", argv[0]); return 2; }
@@ -363,6 +406,9 @@ int main(int argc, char **argv) {
     phase_edges();
     phase_small_arenas();
     check_root_slots();
+#ifdef __linux__
+    check_owner_death();
+#endif
     printf("18_model_check: %s\n", g_err == 0 ? "PASS" : "FAIL");
     free(g_meta); free(g_data); free(g_claim);
     return g_err == 0 ? 0 : 1;

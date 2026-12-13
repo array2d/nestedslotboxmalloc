@@ -29,6 +29,7 @@ int main(void) {
         return EXIT_FAILURE;
     nestedslotboxmalloc_free(head, replacement);
     nestedslotboxmalloc_free(head, second);
+    nestedslotboxmalloc_destroy(head);
     free(head);
     return EXIT_SUCCESS;
 }

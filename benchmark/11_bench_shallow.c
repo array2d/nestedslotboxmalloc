@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
            n, (long)total, e, total / e);
     double tput_per_thr = total / e / n;
     printf("  per-thread=%.0f  (1-thr baseline ~%.0f)\n", tput_per_thr, tput_per_thr);
+    nestedslotboxmalloc_destroy(mem);
     free(tids); free(mem);
     return 0;
 }

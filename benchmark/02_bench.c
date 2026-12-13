@@ -36,6 +36,7 @@ int main() {
 
     clock_t end = clock();
     printf("Time taken: %f seconds\n", (double)(end - start) / CLOCKS_PER_SEC);
+    nestedslotboxmalloc_destroy(metadata);
     free(metadata); free(data);
     return 0;
 }

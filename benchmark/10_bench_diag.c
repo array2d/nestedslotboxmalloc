@@ -59,12 +59,14 @@ int main() {
         char buf[32]; snprintf(buf, sizeof(buf), "1size(%zuB)", k4[si]);
         for (int n = 1; n <= 8; n *= 2)
             run(buf, bench_1size, &a, n);
+        nestedslotboxmalloc_destroy(mem);
     }
 
     memset(mem, 0, META_SIZE);
     if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
     for (int n = 1; n <= 8; n *= 2)
         run("4size(8-4096B)", bench_4size, mem, n);
+    nestedslotboxmalloc_destroy(mem);
     free(mem);
     return 0;
 }

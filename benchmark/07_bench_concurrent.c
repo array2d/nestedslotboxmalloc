@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
 
     printf("threads=%d  ops=%ld  time=%.3fs  throughput=%.0f ops/s\n",
            n_threads, (long)total_ops, elapsed, total_ops / elapsed);
+    nestedslotboxmalloc_destroy(meta);
     free(threads); free(meta); free(data);
     return 0;
 }
