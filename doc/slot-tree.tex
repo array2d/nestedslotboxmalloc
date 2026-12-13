@@ -1,0 +1,39 @@
+\begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
+\definecolor{ink}{HTML}{17324A}
+\definecolor{slate}{HTML}{49647A}
+\definecolor{teal}{HTML}{007668}
+\definecolor{copper}{HTML}{A8431A}
+\definecolor{mist}{HTML}{E2EAF0}
+\fill[white] (0,0) rectangle (560,242);
+\node[anchor=west,font=\sffamily\bfseries] at (20,221) {Root node};
+\node[anchor=east,text=slate] at (540,221) {64 slots of 512 bytes};
+\foreach \left/\number in {66/1,112/2,358/60,404/61}{
+  \fill[mist] (\left,174) rectangle +(44,27);
+  \node at (\left+22,187.5) {\number};
+}
+\node at (257,187.5) {$\cdots$};
+\fill[ink] (20,174) rectangle (64,201);
+\node[text=white] at (42,187.5) {0};
+\foreach \left/\number in {450/62,496/63}{
+  \fill[copper] (\left,174) rectangle +(44,27);
+  \node[text=white] at (\left+22,187.5) {\number};
+}
+\draw[copper] (450,170) -- (450,164) -- (540,164) -- (540,170) (495,164) -- (495,156);
+\node[text=copper,anchor=east,font=\sffamily\bfseries] at (540,146) {600 bytes at offset 31744};
+\node[text=slate,anchor=east] at (540,131) {1024 bytes reserved};
+\draw[ink,line width=1pt,->] (42,174) -- (42,120) -- (70,120);
+\node[anchor=west,font=\sffamily\bfseries] at (78,120) {Child of slot 0};
+\node[anchor=west,text=slate] at (78,105) {64 slots of 8 bytes};
+\foreach \left/\number in {78/0,124/1,312/59,358/60}{
+  \fill[mist] (\left,59) rectangle +(44,27);
+  \node at (\left+22,72.5) {\number};
+}
+\node at (240,72.5) {$\cdots$};
+\foreach \left/\number in {404/61,450/62,496/63}{
+  \fill[teal] (\left,59) rectangle +(44,27);
+  \node[text=white] at (\left+22,72.5) {\number};
+}
+\draw[teal] (404,55) -- (404,49) -- (540,49) -- (540,55) (472,49) -- (472,41);
+\node[anchor=east,text=teal,font=\sffamily\bfseries] at (540,30) {23 bytes at offset 488};
+\node[anchor=east,text=slate] at (540,15) {24 bytes reserved};
+\end{tikzpicture}

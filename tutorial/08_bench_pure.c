@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define OPS_PER_THREAD 50000
 #define META_SIZE (1024 * 1024)
@@ -19,9 +19,9 @@ void* bench_thread(void *arg) {
     long ops = 0;
     for (int i = 0; i < OPS_PER_THREAD; i++) {
         size_t sz = kSizes[i & 3];
-        uint64_t off = sbo_alloc(meta, sz);
-        if (off == (uint64_t)-1) continue;
-        sbo_free(meta, off);
+        uint64_t off = slotsboxmalloc_allocate(meta, sz);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) continue;
+        slotsboxmalloc_free(meta, off);
         ops++;
     }
     total_ops += ops;
@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
 
     meta = malloc(META_SIZE); data = malloc(DATA_SIZE);
     memset(meta, 0, META_SIZE);
-    if (sbo_init(meta, META_SIZE, DATA_SIZE) != 0) { printf("init failed\n"); return 1; }
+    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) { printf("init failed\n"); return 1; }
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -52,7 +52,6 @@ int main(int argc, char **argv) {
     printf("threads=%d  ops=%ld  time=%.3fs  throughput=%.0f ops/s\n",
            n_threads, (long)total_ops, elapsed, total_ops / elapsed);
 
-    // efficiency = throughput_n / (throughput_1 * n)
     if (n_threads == 1)
         printf("efficiency=1.00 (baseline)\n");
 

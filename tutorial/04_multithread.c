@@ -3,12 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define NUM_THREADS 8
-#define OPS_PER_THREAD 500       // each op is alloc-or-free
-#define META_SIZE (1024 * 1024)  // 1MB meta
-#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)  // 120MB → 15 root slots
+#define OPS_PER_THREAD 500
+#define META_SIZE (1024 * 1024)
+#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
 
 static uint8_t *meta;
 static uint8_t *data;
@@ -24,12 +24,12 @@ void* thread_func(void *arg) {
     for (int i = 0; i < OPS_PER_THREAD; i++) {
         if (live_count >= 16 && (i & 1)) {
             int idx = (int)(((uint64_t)i * 1103515245 + 12345) % (uint64_t)live_count);
-            sbo_free(meta, live[idx]);
+            slotsboxmalloc_free(meta, live[idx]);
             live[idx] = live[--live_count];
         } else {
             size_t sz = kSizes[i % 8];
-            uint64_t off = sbo_alloc(meta, sz);
-            if (off == (uint64_t)-1) {
+            uint64_t off = slotsboxmalloc_allocate(meta, sz);
+            if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
                 printf("[WARN] thread %d alloc(%zu) failed at i=%d\n", tid, sz, i);
                 continue;
             }
@@ -46,9 +46,8 @@ void* thread_func(void *arg) {
         }
     }
 
-    // free remaining
     for (int i = 0; i < live_count; i++) {
-        sbo_free(meta, live[i]);
+        slotsboxmalloc_free(meta, live[i]);
     }
 
     return NULL;
@@ -60,8 +59,8 @@ int main() {
     memset(meta, 0, META_SIZE);
     memset(data, 0, DATA_SIZE);
 
-    if (sbo_init(meta, META_SIZE, DATA_SIZE) != 0) {
-        printf("[ERROR] box_init failed\n");
+    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
+        printf("[ERROR] slotsboxmalloc_initialize failed\n");
         return 1;
     }
 

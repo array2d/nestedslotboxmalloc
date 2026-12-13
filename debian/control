@@ -2,21 +2,19 @@ Source: slotsboxmalloc
 Section: libs
 Priority: optional
 Maintainer: miaobyte <peng.li24@nio.com>
-Build-Depends: debhelper (>= 12), cmake, build-essential,libblockmalloc1-dev
+Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev
 Standards-Version: 4.5.0
-Homepage: https://github.com/miaobyte/slotsboxmalloc
+Homepage: https://github.com/array2d/slotsboxmalloc
 
 Package: libslotsboxmalloc1
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends},libblockmalloc1
-Description: 16-way buddy-style fixed-block allocator library
- A compact shared library implementing a 16-ary buddy allocator for
- allocating fixed/aligned objects. The runtime package contains the
- shared library(s) needed by programs.
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: 64-way variable-size allocator library
+ A variable-size allocator with a separate metadata region and stable byte offsets.
 
 Package: libslotsboxmalloc1-dev
 Section: libdevel
 Architecture: any
-Depends: libslotsboxmalloc1 (= ${binary:Version}), libblockmalloc1-dev, ${misc:Depends}
+Depends: libslotsboxmalloc1 (= ${binary:Version}), libblockmalloc2-dev, ${misc:Depends}
 Description: development files for libslotsboxmalloc1
- Header files and pkg-config metadata for developing against libslotsboxmalloc1.
+ Header files and CMake configuration for developing against libslotsboxmalloc1.

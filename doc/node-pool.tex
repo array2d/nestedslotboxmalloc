@@ -1,0 +1,33 @@
+\begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
+\definecolor{ink}{HTML}{17324A}
+\definecolor{slate}{HTML}{49647A}
+\definecolor{teal}{HTML}{007668}
+\definecolor{copper}{HTML}{A8431A}
+\definecolor{mist}{HTML}{E2EAF0}
+\fill[white] (0,0) rectangle (560,218);
+\node[anchor=west,font=\sffamily\bfseries] at (20,198) {Metadata for one shard};
+\node[anchor=east,text=slate] at (540,198) {4264 bytes};
+\foreach \left/\width/\label/\amount in {20/93/Pool settings/40,115/104/Node allocator/64,221/91/Shard lock/64}{
+  \fill[mist] (\left,150) rectangle +(\width,31);
+  \node at (\left+\width/2,165.5) {\label};
+  \node[text=slate] at (\left+\width/2,137) {\amount\ bytes};
+}
+\fill[ink] (314,150) rectangle (540,181);
+\node[text=white,font=\sffamily\bfseries] at (427,165.5) {Node pool (4096 bytes)};
+\draw[slate,dashed] (314,148) -- (314,129) -- (20,96) (540,148) -- (540,96);
+\node[anchor=east,text=slate] at (528,114) {Offsets relative to the node pool};
+\fill[copper] (20,59) rectangle (83,91);
+\node[text=white] at (51.5,75) {Headers};
+\fill[mist] (83,59) rectangle (138,91);
+\node at (110.5,75) {Gap};
+\foreach \index in {0,...,7}{
+  \fill[teal] (138+50.25*\index,59) rectangle +(49,32);
+  \node[text=white] at (162.5+50.25*\index,75) {\index};
+}
+\foreach \position/\offset in {20/0,83/16,138/256,540/4096}{
+  \draw[ink] (\position,59) -- (\position,53);
+  \node[text=slate] at (\position,43) {\offset};
+}
+\node[anchor=west,text=copper] at (20,19) {8 headers of 2 bytes};
+\node[anchor=east,text=teal,font=\sffamily\bfseries] at (540,19) {8 nodes of 480 bytes};
+\end{tikzpicture}

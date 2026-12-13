@@ -5,28 +5,25 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define OPS 50000
 #define META_SIZE (256 * 1024)
-#define DATA_SIZE (15 * 8 * 16)
+#define DATA_SIZE 32768
 
-static _Atomic long total_ops = 0, total_tries = 0, total_spins = 0;
+static _Atomic long total_ops = 0;
 
 void* worker(void *a) {
     uint8_t *meta = (uint8_t *)a;
-    long ops = 0, tries = 0;
+    long ops = 0;
     for (int i = 0; i < OPS; i++) {
-        uint64_t off = sbo_alloc(meta, 8);
-        if (off != (uint64_t)-1) {
-            sbo_free(meta, off);
+        uint64_t off = slotsboxmalloc_allocate(meta, 8);
+        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
+            slotsboxmalloc_free(meta, off);
             ops++;
         }
-        tries++;
-        // trylock failures measured inside box_alloc — add counter
     }
     total_ops += ops;
-    total_tries += tries;
     return NULL;
 }
 
@@ -34,8 +31,7 @@ int main(int argc, char **argv) {
     const int n = (argc > 1) ? atoi(argv[1]) : 8;
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     memset(mem, 0, META_SIZE);
-    sbo_init(mem, META_SIZE, DATA_SIZE);
-    sbo_meta_t *meta = (sbo_meta_t *)mem;
+    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
 
     struct timespec t0, t1;
     pthread_t *tids = malloc(n * sizeof(pthread_t));
@@ -47,8 +43,6 @@ int main(int argc, char **argv) {
 
     printf("thr=%d  ops=%ld  time=%.3fs  rate=%.0f ops/s\n",
            n, (long)total_ops, e, total_ops / e);
-    printf("alloc_seq=%lu (slot distribution)\n",
-           (unsigned long)atomic_load(&meta->alloc_seq));
     free(tids); free(mem);
     return 0;
 }

@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define OPS 200000
 #define META_SIZE (1024 * 1024)
@@ -19,8 +19,8 @@ void* worker(void *arg) {
     long n = 0;
     for (int i = 0; i < OPS; i++) {
         size_t sz = kSz[i & 3];
-        uint64_t off = sbo_alloc(meta, sz);
-        if (off != (uint64_t)-1) { sbo_free(meta, off); n++; }
+        uint64_t off = slotsboxmalloc_allocate(meta, sz);
+        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(meta, off); n++; }
     }
     total += n; return NULL;
 }
@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
     int n = (argc > 1) ? atoi(argv[1]) : 8;
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     memset(mem, 0, META_SIZE);
-    if (sbo_init(mem, META_SIZE, DATA_SIZE) != 0) { printf("init fail\n"); return 1; }
+    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE) != 0) { printf("init fail\n"); return 1; }
 
     struct timespec t0, t1;
     pthread_t *tids = malloc(n * sizeof(pthread_t));

@@ -2,17 +2,17 @@
 #include <stdio.h>
 #include <time.h>
 #include <stdint.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define LOOPS 10000
 
 int main() {
-    // 120MB = 15 * 8MB → root level=5 avliable_slot=15
-    size_t meta_sz = 16 * 1024 * 1024;
-    size_t data_sz = 8ULL * 64 * 64 * 64 * 64;
-    uint8_t *buddy = malloc(meta_sz);
-    uint8_t *data = malloc(data_sz);
-    if (sbo_init(buddy, meta_sz, data_sz) != 0) { printf("init failed\n"); return 1; }
+
+    size_t metadata_size = 16 * 1024 * 1024;
+    size_t data_size = 8ULL * 64 * 64 * 64 * 64;
+    uint8_t *metadata = calloc(1, metadata_size);
+    uint8_t *data = malloc(data_size);
+    if (slotsboxmalloc_initialize(metadata, metadata_size, data_size) != 0) { printf("init failed\n"); return 1; }
 
     size_t sizes[] = {8, 64, 512, 4096};
     uint64_t live[4] = {0};
@@ -23,19 +23,19 @@ int main() {
     for (int i = 0; i < LOOPS; i++) {
         if (live_n >= 2) {
             int idx = i % live_n;
-            sbo_free(buddy, live[idx]);
+            slotsboxmalloc_free(metadata, live[idx]);
             live[idx] = live[--live_n];
         }
         size_t sz = sizes[i % n_sizes];
-        uint64_t off = sbo_alloc(buddy, sz);
-        if (off == (uint64_t)-1) { printf("alloc failed at %d\n", i); return 1; }
+        uint64_t off = slotsboxmalloc_allocate(metadata, sz);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) { printf("alloc failed at %d\n", i); return 1; }
         *(uint64_t *)(data + off) = i;
         if (live_n < 4) live[live_n++] = off;
     }
-    for (int i = 0; i < live_n; i++) sbo_free(buddy, live[i]);
+    for (int i = 0; i < live_n; i++) slotsboxmalloc_free(metadata, live[i]);
 
     clock_t end = clock();
     printf("Time taken: %f seconds\n", (double)(end - start) / CLOCKS_PER_SEC);
-    free(buddy); free(data);
+    free(metadata); free(data);
     return 0;
 }

@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define OPS 200000
 #define META_SIZE (1024 * 1024)
@@ -14,7 +14,6 @@ static const size_t kSz[] = {8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
 
 static _Atomic long total = 0;
 
-// ─── malloc/free ───
 void* bench_malloc(void *arg) {
     long n = 0;
     for (int i = 0; i < OPS; i++) {
@@ -25,14 +24,13 @@ void* bench_malloc(void *arg) {
     total += n; return NULL;
 }
 
-// ─── box_alloc/box_free ───
 void* bench_box(void *arg) {
     uint8_t *meta = (uint8_t *)arg;
     long n = 0;
     for (int i = 0; i < OPS; i++) {
         size_t sz = kSz[i % 10];
-        uint64_t off = sbo_alloc(meta, sz);
-        if (off != (uint64_t)-1) { sbo_free(meta, off); n++; }
+        uint64_t off = slotsboxmalloc_allocate(meta, sz);
+        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(meta, off); n++; }
     }
     total += n; return NULL;
 }
@@ -52,10 +50,10 @@ static void run(const char *label, void*(*fn)(void*), void *arg, int nthr) {
 }
 
 int main() {
-    // box init
+
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     memset(mem, 0, META_SIZE);
-    sbo_init(mem, META_SIZE, DATA_SIZE);
+    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
 
     printf("%-14s %6s %8s %8s %12s\n", "allocator", "thr", "ops", "time", "rate");
     printf("-------------- ------ -------- -------- ------------\n");

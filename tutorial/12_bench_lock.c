@@ -12,7 +12,6 @@
 static atomic_int locks[NLOCKS];
 static _Atomic long total = 0;
 
-// Test A: trylock on 16 locks (mimics box_alloc path)
 void* bench_trylock(void *arg) {
     long n = 0;
     for (int i = 0; i < OPS; i++) {
@@ -25,7 +24,6 @@ void* bench_trylock(void *arg) {
     total += n; return NULL;
 }
 
-// Test B: lock+unlock on assigned lock (mimics box_free path)
 void* bench_lock(void *arg) {
     int mylock = (int)(uintptr_t)arg % NLOCKS;
     long n = 0;
@@ -33,7 +31,7 @@ void* bench_lock(void *arg) {
         int expected = 0;
         while (!atomic_compare_exchange_weak(&locks[mylock], &expected, 1))
             expected = 0;
-        // tiny work
+
         for (volatile int j = 0; j < 20; j++) ;
         atomic_store(&locks[mylock], 0);
         n++;

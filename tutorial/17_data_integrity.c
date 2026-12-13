@@ -1,8 +1,8 @@
-#include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define META_SIZE (16 * 1024 * 1024)
 #define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
@@ -27,7 +27,7 @@ int main() {
     uint8_t *meta = malloc(META_SIZE);
     uint8_t *data = malloc(DATA_SIZE);
     memset(meta, 0, META_SIZE);
-    if (sbo_init(meta, META_SIZE, DATA_SIZE) != 0) {
+    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
         printf("FAIL: init\n"); return 1;
     }
 
@@ -41,65 +41,61 @@ int main() {
     int n_allocs = 0;
 
     for (int round = 0; round < 20000; round++) {
-        // ── free ──
+
         int n_to_free = (nlive > 10) ? (round % 3 + 1) : 0;
         for (int f = 0; f < n_to_free && nlive > 0; f++) {
             int idx = (round * 7 + f * 13) % nlive;
 
-            // verify start
             uint64_t want = mkpat(live[idx].off, live[idx].seed);
             if (rd64(data, live[idx].off) != want) {
-                printf("FAIL: [r%d] off=%lu req_sz=%lu alloc_sz=%lu corrupt\n",
+                printf("FAIL: [r%d] off=%" PRIu64 " req_sz=%" PRIu64 " alloc_sz=%" PRIu64 " corrupt\n",
                        round, live[idx].off, live[idx].req_sz, live[idx].alloc_sz);
                 return 1;
             }
-            // verify tail (only for req_sz >= 16, which is always true with our sizes)
+
             if (live[idx].req_sz >= 16) {
                 uint64_t toff = live[idx].off + live[idx].req_sz - 8;
                 uint64_t twant = mkpat(toff, live[idx].seed);
                 if (rd64(data, toff) != twant) {
-                    printf("FAIL: [r%d] tail-corrupt off=%lu req_sz=%lu alloc_sz=%lu tail_off=%lu\n",
+                    printf("FAIL: [r%d] tail-corrupt off=%" PRIu64 " req_sz=%" PRIu64 " alloc_sz=%" PRIu64 " tail_off=%" PRIu64 "\n",
                            round, live[idx].off, live[idx].req_sz, live[idx].alloc_sz, toff);
                     return 1;
                 }
             }
 
-            sbo_free(meta, live[idx].off);
+            slotsboxmalloc_free(meta, live[idx].off);
             live[idx] = live[--nlive];
         }
 
-        // ── alloc ──
         int n_to_alloc = (round % 3) + 1;
         for (int a = 0; a < n_to_alloc && nlive < MAX_LIVE; a++) {
             size_t req_sz = sizes[(round * 3 + a * 7) % ns];
-            uint64_t off = sbo_alloc(meta, req_sz);
-            if (off == (uint64_t)-1) {
+            uint64_t off = slotsboxmalloc_allocate(meta, req_sz);
+            if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
                 if (nlive > MAX_LIVE / 2) continue;
-                printf("FAIL: [r%d] alloc(%zu)=\n", round, req_sz);
+                printf("FAIL: [r%d] allocation of %zu bytes failed\n", round, req_sz);
                 return 1;
             }
             n_allocs++;
 
-            uint64_t alloc_sz = sbo_allocated_size(meta, off);
+            uint64_t alloc_sz = slotsboxmalloc_allocated_size(meta, off);
             if (alloc_sz < req_sz) {
-                printf("FAIL: [r%d] allocated_size=%lu < req=%zu\n", round, alloc_sz, req_sz);
+                printf("FAIL: [r%d] allocated_size=%" PRIu64 " < req=%zu\n", round, alloc_sz, req_sz);
                 return 1;
             }
 
-            // ── overlap check ──
             uint64_t end = off + alloc_sz;
             for (int i = 0; i < nlive; i++) {
                 uint64_t le = live[i].off + live[i].alloc_sz;
                 if (!(end <= live[i].off || off >= le)) {
-                    printf("FAIL: [r%d] OVERLAP [%lu,%lu) vs live[%d][%lu,%lu)\n",
+                    printf("FAIL: [r%d] OVERLAP [%" PRIu64 ",%" PRIu64 ") vs live[%d][%" PRIu64 ",%" PRIu64 ")\n",
                            round, off, end, i, live[i].off, le);
                     return 1;
                 }
             }
 
-            // ── write patterns ──
             if (off + req_sz > DATA_SIZE) {
-                printf("FAIL: [r%d] off=%lu req=%zu > DATA\n", round, off, req_sz);
+                printf("FAIL: [r%d] off=%" PRIu64 " req=%zu > DATA\n", round, off, req_sz);
                 return 1;
             }
             uint64_t pat_seed = ++seed;
@@ -108,10 +104,9 @@ int main() {
                 wr64(data, off + req_sz - 8, mkpat(off + req_sz - 8, pat_seed));
             }
 
-            // ── don't corrupt neighbors ──
             for (int i = 0; i < nlive; i++) {
                 if (rd64(data, live[i].off) != mkpat(live[i].off, live[i].seed)) {
-                    printf("FAIL: [r%d] neighbor[%d] off=%lu corrupted\n", round, i, live[i].off);
+                    printf("FAIL: [r%d] neighbor[%d] off=%" PRIu64 " corrupted\n", round, i, live[i].off);
                     return 1;
                 }
             }
@@ -119,24 +114,22 @@ int main() {
             live[nlive++] = (live_t){off, req_sz, alloc_sz, pat_seed};
         }
 
-        // ── periodic full scan ──
         if (round % 500 == 0) {
             for (int i = 0; i < nlive; i++) {
                 if (rd64(data, live[i].off) != mkpat(live[i].off, live[i].seed)) {
-                    printf("FAIL: periodic[%d] off=%lu\n", i, live[i].off);
+                    printf("FAIL: periodic[%d] off=%" PRIu64 "\n", i, live[i].off);
                     return 1;
                 }
             }
         }
     }
 
-    // ── final free ──
     for (int i = 0; i < nlive; i++) {
         if (rd64(data, live[i].off) != mkpat(live[i].off, live[i].seed)) {
-            printf("FAIL: final[%d] off=%lu\n", i, live[i].off);
+            printf("FAIL: final[%d] off=%" PRIu64 "\n", i, live[i].off);
             return 1;
         }
-        sbo_free(meta, live[i].off);
+        slotsboxmalloc_free(meta, live[i].off);
     }
 
     free(meta); free(data);

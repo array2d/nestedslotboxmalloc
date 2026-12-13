@@ -11,6 +11,7 @@ add_library(slotsboxmalloc SHARED
     src/slotsboxmalloc.c
 )
 target_include_directories(slotsboxmalloc
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/build/dependencies/include
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>

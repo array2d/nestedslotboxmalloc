@@ -1,7 +1,5 @@
 # slotsboxmalloc
 
-[![CI](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml)
+slotsboxmalloc 将数据和元数据分开存放，以字节偏移量标识对象。每个节点把一段数据划分为 64 个等宽槽位。
 
-N=64 left-box / right-obj 内存分配器（header-only）。
-
-分配器 API 见 [`include/slotsboxmalloc/slotsboxobj.h`](include/slotsboxmalloc/slotsboxobj.h)，模型伪代码见 [`include/slotsboxmalloc/doc.h`](include/slotsboxmalloc/doc.h)。
+[英文论文与示意图](README.md) · [实现头文件](include/slotsboxmalloc/slotsboxmalloc.h) · [可运行示例](tutorial/01_basic.c)

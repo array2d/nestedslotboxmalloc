@@ -1,42 +1,34 @@
-#include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 int main(void) {
-    size_t data_size = 8ULL * 64 * 64 * 64 * 64;
-    size_t head_size = sbo_meta_size(data_size, 256 * 1024);
+    const size_t data_size = 32768;
+    const size_t metadata_size = slotsboxmalloc_metadata_size(data_size, 4096);
+    void *metadata = calloc(1, metadata_size);
+    uint8_t data[32768];
+    if (slotsboxmalloc_initialize(metadata, metadata_size, data_size) != 0)
+        return EXIT_FAILURE;
 
-    uint8_t *meta = (uint8_t *)malloc(head_size);
-    uint8_t *data = (uint8_t *)malloc(data_size);
-    if (!meta || !data) { printf("malloc fail\n"); return 1; }
+    uint64_t first = slotsboxmalloc_allocate(metadata, 23);
+    uint64_t second = slotsboxmalloc_allocate(metadata, 600);
+    if (first != 488 || second != 31744 ||
+        slotsboxmalloc_allocated_size(metadata, first) != 24 ||
+        slotsboxmalloc_allocated_size(metadata, first + 8) != 0 ||
+        slotsboxmalloc_allocated_size(metadata, second) != 1024)
+        return EXIT_FAILURE;
 
-    if (sbo_init(meta, head_size, data_size) != 0) {
-        printf("sbo_init fail\n"); return 1;
-    }
-    printf("sbo_init ok\n");
-
-    uint64_t p5  = sbo_alloc(meta, 5);
-    uint64_t p23 = sbo_alloc(meta, 23);
-    printf("alloc 5B→+%lu  23B→+%lu\n", p5, p23);
-
-    sbo_free(meta, p23);
-    uint64_t p7 = sbo_alloc(meta, 7);
-    printf("free 23, alloc 7B→+%lu\n", p7);
-
-    printf("+%lu size=%lu  +%lu size=%lu\n",
-           p5, sbo_allocated_size(meta, p5),
-           p7, sbo_allocated_size(meta, p7));
-
-    void *d5 = sbo_data_ptr(meta, data, p5);
-    void *d7 = sbo_data_ptr(meta, data, p7);
-    memset(d5, 0xAB, 5); memset(d7, 0xCD, 7);
-    printf("data write: %02x %02x\n", *(uint8_t*)d5, *(uint8_t*)d7);
-
-    sbo_free(meta, p5);
-    sbo_free(meta, p7);
-    free(meta); free(data);
-    printf("done\n");
-    return 0;
+    memset(slotsboxmalloc_data_pointer(metadata, data, second), 0x5a, 600);
+    slotsboxmalloc_free(metadata, first);
+    uint64_t replacement = slotsboxmalloc_allocate(metadata, 8);
+    printf("first=%" PRIu64 " second=%" PRIu64 " replacement=%" PRIu64 "\n",
+           first, second, replacement);
+    if (replacement != 504 || data[second] != 0x5a || data[second + 599] != 0x5a)
+        return EXIT_FAILURE;
+    slotsboxmalloc_free(metadata, replacement);
+    slotsboxmalloc_free(metadata, second);
+    free(metadata);
+    return EXIT_SUCCESS;
 }

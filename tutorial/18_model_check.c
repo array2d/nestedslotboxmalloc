@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-/* Randomized model check: no overlap, exact capacity, no false OOM. */
+
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,12 +7,13 @@
 #include <stdint.h>
 #include <limits.h>
 #include <stdatomic.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#define BLOCKMALLOC_IMPLEMENTATION
+#define SLOTSBOXMALLOC_IMPLEMENTATION
+#include <slotsboxmalloc/slotsboxmalloc.h>
 
 #define META_SIZE (16 * 1024 * 1024)
-#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64) /* 128MB */
+#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
 #define UNITS (DATA_SIZE / 8)
-#define FAIL64 ((uint64_t)-1)
 #define LIVE 1024
 
 static const size_t SZS[] = {1, 5, 8, 9, 16, 64, 100, 512, 1000, 4096, 8192, 16384, 65536, 200000, 1000000};
@@ -27,7 +28,6 @@ static uint64_t rng(uint64_t *s) {
     return x * 2685821657736338717ULL;
 }
 
-/* canonical capacity: 8 * 64^(l-1) * m with m in [1,63] */
 static uint64_t expect_cap(size_t sz) {
     uint64_t n = (sz + 7) / 8;
     if (n <= 63) return n * 8;
@@ -39,7 +39,7 @@ static uint64_t expect_cap(size_t sz) {
 typedef struct { uint64_t off, cap, tag; } ent_t;
 
 static void verify_and_free(ent_t *e, uint8_t owner) {
-    if (sbo_allocated_size(g_meta, e->off) != e->cap) g_err++;
+    if (slotsboxmalloc_allocated_size(g_meta, e->off) != e->cap) g_err++;
     uint64_t u0 = e->off / 8, un = e->cap / 8;
     for (uint64_t u = u0; u < u0 + un; u++)
         if (atomic_load_explicit(&g_claim[u], memory_order_relaxed) != owner) { g_err++; return; }
@@ -49,7 +49,7 @@ static void verify_and_free(ent_t *e, uint8_t owner) {
     if (v0 != e->tag || v1 != e->tag) g_err++;
     for (uint64_t u = u0; u < u0 + un; u++)
         atomic_store_explicit(&g_claim[u], 0, memory_order_relaxed);
-    sbo_free(g_meta, e->off);
+    slotsboxmalloc_free(g_meta, e->off);
 }
 
 typedef struct { int tid, iters; } targ_t;
@@ -70,15 +70,15 @@ static void *churn_worker(void *a) {
             continue;
         }
         size_t req = SZS[rng(&rs) % NSZS];
-        uint64_t off = sbo_alloc(g_meta, req);
-        if (off == FAIL64) continue;
+        uint64_t off = slotsboxmalloc_allocate(g_meta, req);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) continue;
         ok++;
-        uint64_t cap = sbo_allocated_size(g_meta, off);
+        uint64_t cap = slotsboxmalloc_allocated_size(g_meta, off);
         uint64_t exp = expect_cap(req);
         if (cap != exp || off + cap > DATA_SIZE || (off & 7)) {
             printf("BAD cap req=%zu off=%lu cap=%lu exp=%lu\n",
                    req, (unsigned long)off, (unsigned long)cap, (unsigned long)exp);
-            g_err++; sbo_free(g_meta, off); continue;
+            g_err++; slotsboxmalloc_free(g_meta, off); continue;
         }
         uint64_t u0 = off / 8, un = cap / 8;
         for (uint64_t u = u0; u < u0 + un; u++) {
@@ -105,9 +105,9 @@ static void *allocfree_worker(void *a) {
     static const size_t szs[] = {8, 64, 512, 4096};
     long fail = 0;
     for (int i = 0; i < t->iters; i++) {
-        uint64_t off = sbo_alloc(g_meta, szs[i & 3]);
-        if (off == FAIL64) { fail++; continue; }
-        sbo_free(g_meta, off);
+        uint64_t off = slotsboxmalloc_allocate(g_meta, szs[i & 3]);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) { fail++; continue; }
+        slotsboxmalloc_free(g_meta, off);
     }
     g_phaseb_fail += fail;
     return NULL;
@@ -130,16 +130,16 @@ static void spawn_threads(void *(*fn)(void *), int nthr, int iters) {
 
 static void preflight(void) {
     for (size_t i = 0; i < NSZS; i++) {
-        uint64_t off = sbo_alloc(g_meta, SZS[i]);
-        if (off == FAIL64) { printf("preflight alloc %zu failed\n", SZS[i]); g_err++; continue; }
-        if (sbo_allocated_size(g_meta, off) != expect_cap(SZS[i])) g_err++;
-        sbo_free(g_meta, off);
+        uint64_t off = slotsboxmalloc_allocate(g_meta, SZS[i]);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) { printf("preflight alloc %zu failed\n", SZS[i]); g_err++; continue; }
+        if (slotsboxmalloc_allocated_size(g_meta, off) != expect_cap(SZS[i])) g_err++;
+        slotsboxmalloc_free(g_meta, off);
     }
 }
 
 static void run_phase(const char *name, void *(*fn)(void *), int nthr, int iters) {
     memset(g_meta, 0, META_SIZE);
-    if (sbo_init(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("%s: init fail\n", name); g_err++; return; }
+    if (slotsboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("%s: init fail\n", name); g_err++; return; }
     if (fn == churn_worker) preflight();
     for (uint64_t u = 0; u < UNITS; u++)
         atomic_store_explicit(&g_claim[u], 0, memory_order_relaxed);
@@ -158,32 +158,34 @@ static void run_phase(const char *name, void *(*fn)(void *), int nthr, int iters
 
 static void phase_edges(void) {
     memset(g_meta, 0, META_SIZE);
-    if (sbo_init(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("edges: init fail\n"); g_err++; return; }
+    if (slotsboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("edges: init fail\n"); g_err++; return; }
     const size_t bad[] = {0, SIZE_MAX, SIZE_MAX - 3, 2064385};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
-        if (sbo_alloc(g_meta, bad[i]) != FAIL64) { printf("edges: alloc %zu must fail\n", bad[i]); g_err++; }
-    uint64_t off = sbo_alloc(g_meta, 2064384);
-    if (off == FAIL64 || sbo_allocated_size(g_meta, off) != 2064384) g_err++;
-    if (off != FAIL64) sbo_free(g_meta, off);
-    off = sbo_alloc(g_meta, 512);
-    if (off == FAIL64) { g_err++; return; }
-    if (sbo_allocated_size(g_meta, off + 8) != 0) g_err++;
-    sbo_free(g_meta, off + 8);
-    if (sbo_allocated_size(g_meta, off) != 512) g_err++;
-    sbo_free(g_meta, off);
-    off = sbo_alloc(g_meta, 8);
-    if (off == FAIL64) { g_err++; return; }
-    sbo_free(g_meta, off + 3);
-    if (sbo_allocated_size(g_meta, off) != 8) g_err++;
-    sbo_free(g_meta, off);
-    if (sbo_allocated_size(g_meta, off) != 0) g_err++;
-    sbo_free(g_meta, off);
-    g_meta[14] = '2';
-    if (sbo_alloc(g_meta, 8) != FAIL64) g_err++;
-    if (sbo_allocated_size(g_meta, off) != 0) g_err++;
-    sbo_free(g_meta, off);
+        if (slotsboxmalloc_allocate(g_meta, bad[i]) != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { printf("edges: alloc %zu must fail\n", bad[i]); g_err++; }
+    uint64_t off = slotsboxmalloc_allocate(g_meta, 2064384);
+    if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE || slotsboxmalloc_allocated_size(g_meta, off) != 2064384) g_err++;
+    if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) slotsboxmalloc_free(g_meta, off);
+    off = slotsboxmalloc_allocate(g_meta, 512);
+    if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) { g_err++; return; }
+    if (slotsboxmalloc_allocated_size(g_meta, off + 8) != 0) g_err++;
+    slotsboxmalloc_free(g_meta, off + 8);
+    if (slotsboxmalloc_allocated_size(g_meta, off) != 512) g_err++;
+    slotsboxmalloc_free(g_meta, off);
+    off = slotsboxmalloc_allocate(g_meta, 8);
+    if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) { g_err++; return; }
+    slotsboxmalloc_free(g_meta, off + 3);
+    if (slotsboxmalloc_allocated_size(g_meta, off) != 8) g_err++;
+    slotsboxmalloc_free(g_meta, off);
+    if (slotsboxmalloc_allocated_size(g_meta, off) != 0) g_err++;
+    slotsboxmalloc_free(g_meta, off);
+    if (slotsboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE) == 0) g_err++;
+    g_meta[0] ^= 1;
+    if (slotsboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE) == 0) g_err++;
+    if (slotsboxmalloc_allocate(g_meta, 8) != SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    if (slotsboxmalloc_allocated_size(g_meta, off) != 0) g_err++;
+    slotsboxmalloc_free(g_meta, off);
     uint8_t *tiny = calloc(1, 8);
-    if (!tiny || sbo_init(tiny, 8, DATA_SIZE) == 0) g_err++;
+    if (!tiny || slotsboxmalloc_initialize(tiny, 8, DATA_SIZE) == 0) g_err++;
     free(tiny);
     printf("D edges done (errors so far=%ld)\n", (long)g_err);
 }
@@ -191,36 +193,28 @@ static void phase_edges(void) {
 static void phase_small_arenas(void) {
     static const size_t datas[] = {512, 32768, 2097152};
     for (size_t d = 0; d < sizeof(datas) / sizeof(datas[0]); d++) {
-        size_t ms = sbo_meta_size(datas[d], 256 * 1024);
+        size_t ms = slotsboxmalloc_metadata_size(datas[d], 256 * 1024);
         uint8_t *m = calloc(1, ms);
         if (!m) { g_err++; continue; }
-        if (sbo_init(m, ms, datas[d]) != 0) { printf("small %zu: init fail\n", datas[d]); g_err++; free(m); continue; }
+        if (slotsboxmalloc_initialize(m, ms, datas[d]) != 0) { printf("small %zu: init fail\n", datas[d]); g_err++; free(m); continue; }
         size_t maxsz = datas[d] / 64 * 63;
-        uint64_t o1 = sbo_alloc(m, 504), o2 = (datas[d] > 512) ? sbo_alloc(m, 504) : 0;
-        if (o1 == FAIL64 || o2 == FAIL64) g_err++;
-        if (o1 != FAIL64) sbo_free(m, o1);
-        if (datas[d] > 512 && o2 != FAIL64) sbo_free(m, o2);
-        uint64_t off = sbo_alloc(m, maxsz);
-        if (off == FAIL64 || sbo_allocated_size(m, off) != expect_cap(maxsz)) g_err++;
-        if (off != FAIL64) sbo_free(m, off);
+        uint64_t o1 = slotsboxmalloc_allocate(m, 504), o2 = (datas[d] > 512) ? slotsboxmalloc_allocate(m, 504) : 0;
+        if (o1 == SLOTSBOXMALLOC_ALLOCATION_FAILURE || o2 == SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+        if (o1 != SLOTSBOXMALLOC_ALLOCATION_FAILURE) slotsboxmalloc_free(m, o1);
+        if (datas[d] > 512 && o2 != SLOTSBOXMALLOC_ALLOCATION_FAILURE) slotsboxmalloc_free(m, o2);
+        uint64_t off = slotsboxmalloc_allocate(m, maxsz);
+        if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE || slotsboxmalloc_allocated_size(m, off) != expect_cap(maxsz)) g_err++;
+        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) slotsboxmalloc_free(m, off);
         free(m);
     }
-    uint8_t *m2 = calloc(1, 1136);
-    if (!m2 || sbo_init(m2, 1136, 2097152) != 0) { g_err++; free(m2); return; }
-    if (sbo_alloc(m2, 8) != FAIL64) g_err++;
-    uint64_t b1 = sbo_alloc(m2, 1048576), b2 = sbo_alloc(m2, 1048576);
-    if (b1 == FAIL64 || b2 == FAIL64) g_err++;
-    if (b1 != FAIL64) sbo_free(m2, b1);
-    if (b2 != FAIL64) sbo_free(m2, b2);
-    free(m2);
     uint8_t *m = calloc(1, 1 << 20);
     if (!m) { g_err++; return; }
-    if (sbo_init(m, 1 << 20, 1000) == 0) g_err++;
+    if (slotsboxmalloc_initialize(m, 1 << 20, 1000) == 0) g_err++;
     memset(m, 0, 1 << 20);
-    if (sbo_init(m, 1 << 20, 8) == 0) g_err++;
+    if (slotsboxmalloc_initialize(m, 1 << 20, 8) == 0) g_err++;
     free(m);
-    if (sbo_meta_size(2097152, SIZE_MAX) != 0 ||
-        sbo_meta_size(DATA_SIZE, SIZE_MAX / SBO_MAX_SHARDS + 1) != 0) {
+    if (slotsboxmalloc_metadata_size(2097152, SIZE_MAX) != 0 ||
+        slotsboxmalloc_metadata_size(DATA_SIZE, SIZE_MAX / SLOTSBOXMALLOC_MAXIMUM_SHARDS + 1) != 0) {
         fprintf(stderr, "metadata size must reject overflow for both shard counts\n");
         g_err++;
     }
@@ -228,10 +222,10 @@ static void phase_small_arenas(void) {
 }
 
 static void phase_single_shard_mt(int nthr, int iters) {
-    size_t ms = sbo_meta_size(2097152, 256 * 1024);
+    size_t ms = slotsboxmalloc_metadata_size(2097152, 256 * 1024);
     uint8_t *saved = g_meta;
     g_meta = calloc(1, ms);
-    if (!g_meta || sbo_init(g_meta, ms, 2097152) != 0) {
+    if (!g_meta || slotsboxmalloc_initialize(g_meta, ms, 2097152) != 0) {
         printf("single-shard: init fail\n");
         g_err++;
         free(g_meta);
@@ -244,6 +238,100 @@ static void phase_single_shard_mt(int nthr, int iters) {
     free(g_meta);
     g_meta = saved;
     printf("F single-shard MT done (errors so far=%ld)\n", (long)g_err);
+}
+
+static void check_request_boundaries(void) {
+    const size_t bytes = slotsboxmalloc_metadata_size(32768, 4096);
+    void *metadata = calloc(1, bytes);
+    if (slotsboxmalloc_initialize(metadata, bytes, 32768)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    for (size_t requested = 1; requested <= 63 * 512; ++requested) {
+        uint64_t offset = slotsboxmalloc_allocate(metadata, requested);
+        if (offset == SLOTSBOXMALLOC_ALLOCATION_FAILURE ||
+            slotsboxmalloc_allocated_size(metadata, offset) != expect_cap(requested)) {
+            fprintf(stderr, "unexpected capacity for %zu bytes\n", requested);
+            g_err++;
+            break;
+        }
+        slotsboxmalloc_free(metadata, offset);
+    }
+    if (slotsboxmalloc_allocate(metadata, 63 * 512 + 1) != SLOTSBOXMALLOC_ALLOCATION_FAILURE)
+        g_err++;
+    free(metadata);
+}
+
+static void check_node_pools(void) {
+    const struct {
+        size_t data_size, metadata_size;
+        uint8_t shards, header_width;
+    } cases[] = {
+        {DATA_SIZE, 2048, 1, 2},
+        {DATA_SIZE, slotsboxmalloc_metadata_size(DATA_SIZE, 32768), 64, 2},
+        {DATA_SIZE, slotsboxmalloc_metadata_size(DATA_SIZE, 256 * 1024), 64, 2},
+        {32768, slotsboxmalloc_metadata_size(32768, 4 * 1024 * 1024), 1, 4}
+    };
+    for (size_t test = 0; test < sizeof(cases) / sizeof(*cases); ++test) {
+        const size_t bytes = cases[test].metadata_size;
+        slotsboxmalloc_metadata *metadata = calloc(1, bytes);
+        if (slotsboxmalloc_initialize(metadata, bytes, cases[test].data_size) != 0) {
+            g_err++;
+            free(metadata);
+            continue;
+        }
+        if (metadata->shard_count != cases[test].shards) g_err++;
+        for (uint8_t shard = 0; shard < metadata->shard_count; ++shard) {
+            slotsboxmalloc_shard_lock *lock = slotsboxmalloc_pool_lock(metadata, shard);
+            slotsboxmalloc_context context = slotsboxmalloc_shard_context(metadata, shard, lock);
+            blocks_meta_t *pool = context.pool_metadata;
+            if (pool->sizeof_block_head != cases[test].header_width ||
+                pool->block_size != sizeof(slotsboxmalloc_node) || pool->used_blocks != 1 ||
+                (uintptr_t)context.nodes % _Alignof(slotsboxmalloc_node) ||
+                (uint8_t *)(context.nodes + pool->capacity) != context.pool + pool->total_size ||
+                context.nodes[0].node_index != 0 || context.nodes[0].parent != -1)
+                g_err++;
+        }
+        free(metadata);
+    }
+}
+
+static void check_node_exhaustion(void) {
+    const size_t bytes = slotsboxmalloc_metadata_size(2097152, 968);
+    slotsboxmalloc_metadata *metadata = calloc(1, bytes);
+    if (slotsboxmalloc_initialize(metadata, bytes, 2097152)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    uint64_t offset = slotsboxmalloc_allocate(metadata, 512);
+    if (offset == SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    slotsboxmalloc_free(metadata, offset);
+    if (slotsboxmalloc_allocate(metadata, 8) != SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    uint64_t reused = slotsboxmalloc_allocate(metadata, 512);
+    if (reused != offset) g_err++;
+    slotsboxmalloc_free(metadata, reused);
+    for (int allocation = 0; allocation < 2; ++allocation)
+        if (slotsboxmalloc_allocate(metadata, 1048576) == SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    free(metadata);
+}
+
+static void check_capacity_propagation(void) {
+    const size_t bytes = slotsboxmalloc_metadata_size(2097152, 256 * 1024);
+    slotsboxmalloc_metadata *metadata = calloc(1, bytes);
+    if (slotsboxmalloc_initialize(metadata, bytes, 2097152)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    slotsboxmalloc_context context = slotsboxmalloc_shard_context(metadata, 0, slotsboxmalloc_pool_lock(metadata, 0));
+    for (int allocation = 0; allocation < 65; ++allocation)
+        if (slotsboxmalloc_allocate(metadata, 8) == SLOTSBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    const slotsboxmalloc_node *root = context.nodes;
+    if (root->child_mask != 1 || root->child_capacity[0] != slotsboxmalloc_encode_capacity(2, 62))
+        g_err++;
+    free(metadata);
 }
 
 int main(int argc, char **argv) {
@@ -261,6 +349,10 @@ int main(int argc, char **argv) {
     run_phase("B allocfree MT (no false OOM)", allocfree_worker, nthr, iters);
     if (g_phaseb_fail) { printf("B: %ld allocations falsely failed under contention\n", (long)g_phaseb_fail); g_err++; }
     run_phase("C churn MT", churn_worker, nthr, iters);
+    check_request_boundaries();
+    check_node_pools();
+    check_node_exhaustion();
+    check_capacity_propagation();
     phase_edges();
     phase_small_arenas();
     phase_single_shard_mt(nthr, iters);
