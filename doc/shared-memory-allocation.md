@@ -32,43 +32,47 @@ This paper makes three contributions.
 
 A **box** describes a contiguous Body interval. It partitions that interval into equal **slots**. Each slot is free, belongs to an object, or describes a smaller box that spans the full slot. A **nodehead** is the record for a box in the Head. Its **nodebody** is the interval it describes. Creating a child adds one record and reinterprets the parent slot at finer granularity. It adds no bytes to the Body.
 
-**Table 1a. A path specifies an interval using only slot indices and widths.** [Source] The [original model](n-slots-box-obj-model.md) defines the nesting rule. The [C implementation](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) fixes the following parameters.
+**Table 1a. A path specifies an interval using only slot indices and widths.** [Source] The notation below follows the [C implementation](../include/nestedslotboxmalloc/nestedslotboxmalloc.h).
 
 | Symbol | Meaning |
 | --- | --- |
 | $N$ | Slots per box, fixed at 64 |
 | $u$ | Minimum allocation unit, 8 bytes |
 | $K$ | Root level, a positive integer |
-| $B_k$, $w_k$ | Span of a level-$k$ box and width of one of its slots, in bytes |
+| $B_k$, $w_k$ | Span of a box at level $k$ and width of one of its slots, in bytes |
 | $r$, $m$, $C(r)$ | Requested bytes, number of occupied slots and reserved bytes |
 | $s_j$ | Slot index at level $j$, counted from zero |
 | $o$, $a_p$ | Body-relative byte offset and local Body base in process $p$ |
 
-[Derived] Define level zero as a unit. For a box at level $k\geq 1$,
+[Derived] Level zero spans one allocation unit, $B_0=u$. For a box at level $k\geq 1$,
 
 $$
-B_0=u,\qquad B_k=uN^k,\qquad w_k=B_{k-1}. \tag{1}
+B_k=uN^k,\qquad w_k=B_{k-1}. \tag{1}
 $$
 
 The Body must span one complete root box. A child in slot $s_j$ contributes $s_j w_j$ bytes to the path. The last index $s_k$ selects the first slot of the object. For a live object, process $p$ computes
 
 $$
-o=\sum_{j=k}^{K} s_j w_j,\qquad
-\operatorname{address}_p(o)=a_p+o. \tag{2}
+\begin{aligned}
+o&=\sum_{j=k}^{K} s_j w_j,\\
+\operatorname{address}_p(o)&=a_p+o.
+\end{aligned} \tag{2}
 $$
 
-Only $a_p$ changes when a process remaps the Body. The application must identify the correct arena and ensure the object is still live. Two successive allocations can return the same offset.
+The allocator never moves a live object. Its offset stays fixed until release. Only $a_p$ changes when a process remaps the Body. The application must identify the correct arena and ensure the object is still live. Two successive allocations can return the same offset.
 
 ![Blue records in the Head correspond to orange intervals in the Body. Root slot zero expands into a child, while slots 62 and 63 hold B.](slot-tree.svg)
 
 **Figure 1. Two records describe nested intervals in one Body.** [Derived, equations 1–2] Blue denotes nodeheads and orange denotes nodebodies. The lower row magnifies the first root slot. Parentheses give the occupied length including padding. [Figure source](slot-tree.tex) · [Executable example](../tutorial/01_basic.c)
 
-[Derived] In Figure 1, a 32 KiB Body has 64 root slots of 512 bytes. In the notation *requested (occupied)*, **A 23 (24) bytes** creates a child in slot 0 and takes child slots 61–63. **B 600 (1,024) bytes** takes root slots 62–63. The two paths give
+[Derived] In Figure 1, a 32 KiB Body has 64 root slots of 512 bytes. In the notation *requested (occupied)*, **A 23 (24) bytes** creates a child in slot 0 and takes child slots 61–63. **B 600 (1,024) bytes** takes root slots 62–63. Each path gives a starting offset and a half-open interval of reserved bytes.
 
 $$
 \begin{aligned}
-o_A &= 0\cdot512+61\cdot8=488, & I_A&=[488,512),\\
-o_B &= 62\cdot512=31744, & I_B&=[31744,32768).
+o_A &= 0\cdot512+61\cdot8=488,\\
+I_A &= [488,512),\\
+o_B &= 62\cdot512=31744,\\
+I_B &= [31744,32768).
 \end{aligned} \tag{3}
 $$
 
@@ -81,7 +85,11 @@ $$
 [Derived] Let $L$ be the low address of a contiguous region of $T$ bytes, $R=L+T$ its exclusive end and $H$ the Head length. Figure 2 labels the root span $B_K$ as $B$. Then
 
 $$
-H=T-B_K,\qquad \mathrm{Head}=[L,L+H),\qquad \mathrm{Body}=[R-B_K,R). \tag{4}
+\begin{aligned}
+H&=T-B_K,\\
+\mathrm{Head}&=[L,L+H),\\
+\mathrm{Body}&=[R-B_K,R).
+\end{aligned} \tag{4}
 $$
 
 ![A contiguous mapping reserves a blue prefix for the Head and an orange suffix for the Body. The magnified Head shows control fields and the node pool.](node-pool.svg)
@@ -94,13 +102,14 @@ $$
 
 ### 2.3 Rounding and the cost of a level change
 
-[Derived] An object can occupy at most $N-1$ consecutive slots of one box. A run of $N$ slots would occupy exactly one slot of the next level. Choose the smallest level that can represent a positive request and round up to its slot width.
+[Derived] An object can occupy at most $N-1$ consecutive slots of one box. A run of $N$ slots would occupy exactly one slot of the next level. For a positive request, consider integer levels $j$ from 1 through $K$. Choose the smallest level $k$ that can hold the request and round up to a multiple of its slot width.
 
 $$
 \begin{aligned}
-k(r)&=\min\{k\in[1,K]\cap\mathbb{Z}:r\leq(N-1)w_k\},\\
-m&=\left\lceil r/w_{k(r)}\right\rceil,\qquad C(r)=m w_{k(r)},\\
-0&\leq C(r)-r<w_{k(r)}.
+k&=\min\lbrace j:r\leq(N-1)w_j\rbrace,\\
+m&=\left\lceil r/w_k\right\rceil,\\
+C(r)&=m w_k,\\
+0&\leq C(r)-r<w_k.
 \end{aligned} \tag{5}
 $$
 
@@ -120,11 +129,13 @@ If the set is empty the request fails, even in an empty Body. The largest repres
 
 [Source] A node records a free-slot bitmap, a child bitmap, object-start markers, child indices and capacity summaries. Each object-start marker encodes a run length. A free bit alone tells the allocator whether it can reuse a slot. A lookup needs the start marker to distinguish an object base from an interior address.
 
-[Derived] Write $F$ for the free bitmap, with bit $i$ corresponding to slot $i$. Let $R_m$ mark the legal starts of a run of length $m$. Right shifts insert zeros, so no bit can describe a run that crosses the box boundary.
+[Derived] Write $F$ for the free bitmap, with bit $i$ corresponding to slot $i$. Let $R_m$ mark the legal starts of a run of length $m$. The operator $\wedge$ denotes bitwise AND. Right shifts insert zeros, so no bit can describe a run that crosses the box boundary.
 
 $$
-R_m=\bigwedge_{i=0}^{m-1}(F\gg i),\qquad
-R_{2m}=R_m\mathbin{\&}(R_m\gg m). \tag{6}
+\begin{aligned}
+R_m&=\bigwedge_{i=0}^{m-1}(F\gg i),\\
+R_{2m}&=R_m\wedge(R_m\gg m).
+\end{aligned} \tag{6}
 $$
 
 The highest set bit gives the chosen start. The implementation doubles the tested length and intersects overlapping runs for the remainder. A single contiguous interval has a shorter path based on its two boundaries. For subdivision, the allocator chooses the lowest free slot in the parent.
@@ -206,20 +217,26 @@ Each worker fills its live set and runs one trace for warm-up. It then cycles th
 
 ### 4.3 Workloads and estimators
 
-[Source] Write $p$ for the worker count. All replacement runs split 1,048,576 replacements evenly among $p\in\{1,2,4,8,16\}$ workers. The two policies set the number of live positions per worker, $\ell(p)$, as follows.
+[Source] Each run divides 1,048,576 replacements evenly among $p$ workers, where $p\in\lbrace 1,2,4,8,16\rbrace$. The two policies set the number of live positions per worker, $\ell(p)$, as follows.
 
 $$
-\ell_{\mathrm{per\ worker}}(p)=1024,\qquad
-\ell_{\mathrm{fixed\ total}}(p)=1024/p. \tag{7}
+\begin{aligned}
+\ell_{\text{per worker}}(p)&=1024,\\
+\ell_{\text{fixed total}}(p)&=1024/p.
+\end{aligned} \tag{7}
 $$
 
 The live set here means the number of allocated positions between groups. The number of bytes varies with the trace. The fixed-total experiment also shortens the time between visits to the same position as $p$ increases.
 
-[Derived] For run $j$, let $Q_j$ be completed operations and $t_j$ the elapsed nanoseconds. The rate $x_j$ is in millions of operations per second. Sort the seven rates within each configuration. We report the median and the lower and upper quartiles obtained by excluding the median from the two halves.
+[Derived] For run $j$, let $n_j$ count completed operations and $t_j$ denote elapsed nanoseconds. The rate $x_j$ is in millions of operations per second. Sort the seven rates within each configuration in ascending order. We report the median and the lower and upper quartiles obtained by excluding the median from the two halves.
 
 $$
-x_j=1000\,Q_j/t_j,\qquad
-(Q_{25},Q_{50},Q_{75})=(x_{(2)},x_{(4)},x_{(6)}). \tag{8}
+\begin{aligned}
+x_j&=\frac{1000 n_j}{t_j},\\
+Q_{25}&=x_{(2)},\\
+Q_{50}&=x_{(4)},\\
+Q_{75}&=x_{(6)}.
+\end{aligned} \tag{8}
 $$
 
 We use ratios of medians. The numerator and denominator always refer to the same worker count and live-set policy unless explicitly comparing policies. Quartiles describe run-to-run variation. We make no statistical significance claim.
