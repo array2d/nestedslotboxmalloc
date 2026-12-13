@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define OPS 200000
 #define META_SIZE (1024 * 1024)
@@ -20,8 +20,8 @@ void* bench_1size(void *a) {
     long n = 0;
     size_t sz = k4[aa->sz_idx];
     for (int i = 0; i < OPS; i++) {
-        uint64_t off = slotsboxmalloc_allocate(aa->meta, sz);
-        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(aa->meta, off); n++; }
+        uint64_t off = nestedslotboxmalloc_allocate(aa->meta, sz);
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { nestedslotboxmalloc_free(aa->meta, off); n++; }
     }
     total += n; return NULL;
 }
@@ -31,8 +31,8 @@ void* bench_4size(void *a) {
     long n = 0;
     for (int i = 0; i < OPS; i++) {
         size_t sz = k4[i & 3];
-        uint64_t off = slotsboxmalloc_allocate(meta, sz);
-        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(meta, off); n++; }
+        uint64_t off = nestedslotboxmalloc_allocate(meta, sz);
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { nestedslotboxmalloc_free(meta, off); n++; }
     }
     total += n; return NULL;
 }
@@ -54,7 +54,7 @@ int main() {
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     for (int si = 0; si <= 3; si++) {
         memset(mem, 0, META_SIZE);
-        if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+        if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
         arg_t a = {mem, si};
         char buf[32]; snprintf(buf, sizeof(buf), "1size(%zuB)", k4[si]);
         for (int n = 1; n <= 8; n *= 2)
@@ -62,7 +62,7 @@ int main() {
     }
 
     memset(mem, 0, META_SIZE);
-    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
     for (int n = 1; n <= 8; n *= 2)
         run("4size(8-4096B)", bench_4size, mem, n);
     free(mem);

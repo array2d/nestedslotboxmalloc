@@ -1,18 +1,32 @@
-# slotsboxmalloc
+# nestedslotboxmalloc
 
-[![Build and test](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml) · [C11 implementation](include/slotsboxmalloc/slotsboxmalloc.h) · [Worked example](tutorial/01_basic.c) · [Model checks](tutorial/18_model_check.c) · [License](LICENSE)
+[![Build and test](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml) · [C11 implementation](include/nestedslotboxmalloc/nestedslotboxmalloc.h) · [Worked example](tutorial/01_basic.c) · [Model checks](tutorial/18_model_check.c) · [Benchmarks](benchmark/README.md) · [License](LICENSE)
 
-**Variable-size allocation with stable byte offsets in a 64-way tree**
+**The Nested Slot Box Model**
 
-**Abstract.** How can two processes find the same object when they map its storage at different addresses? slotsboxmalloc gives each object a byte offset into a caller-owned data region. A separate tree records which ranges are occupied. Each node divides a range into 64 equal slots, so six bits of an offset select the next slot. We trace two allocations through this tree and show where the design spends space. A 513-byte request reserves 1024 bytes, and even an empty data region can reject an 8-byte request if the tree runs out of nodes.
+**Abstract.** Treat the entire data region as one box. Divide it into equal slots. A slot may hold a smaller box governed by the same rule, and an object may occupy several consecutive slots. The allocator records these choices in a separate region. For a 128 MiB box this lets one 8-byte object and one 126 MiB object coexist without placing any allocator metadata next to either object.
 
-## 1. Two objects in 32 KiB
+## 1. One Head and one Body
 
-Start with 32,768 bytes of data. The root divides them into 64 slots of 512 bytes each. A node can give a slot to a child, which subdivides it again, or give consecutive slots to an object. New children take the lowest free slot. Objects take the highest starting position where their entire run fits.
+**Concurrency boundary.** nestedslotboxmalloc synchronizes access to the Head across processes and threads. The caller owns every read and write in the Body, including publication, synchronization and object lifetime.
+
+The **Body** stores only application bytes. The **Head** stores the allocation state, including the root box and a description of every nested box. The [original model](doc/n-slots-box-obj-model.md) makes this separation explicit. Creating a nested box changes the Head. The bytes it describes stay exactly where they were in the Body.
+
+Let $N$ be the number of slots per box. The smallest unit is eight bytes. Each level groups $N$ units of the previous level into a box.
+
+$$
+B_0 = 8, \qquad B_k = N B_{k-1} = 8 N^k.
+$$
+
+The implementation uses $N=64$. A Body must have size $B_k$ for an integer $k \ge 1$. Initialization takes the Head address and both lengths. Allocation, size queries and release need only the Head and a size or offset. Only the caller needs a Body address to access an object. This lets processes map the same Body at different addresses.
+
+### Two objects in 32 KiB
+
+The root box has 64 slots of 512 bytes. A slot can be free, belong to an object or contain a nested box of 64 smaller slots. New boxes take the lowest free slot. Objects take the highest starting position where the entire run fits.
 
 ![Root slot 0 expands into 64 smaller slots. The first object occupies child slots 61 through 63. The second occupies root slots 62 and 63.](doc/slot-tree.svg)
 
-**Figure 1. The tree after requests for 23 and 600 bytes.** Each row numbers its own slots from zero. The lower row magnifies just the first 512 bytes of the upper row. [Figure source](doc/slot-tree.tex)
+**Figure 1. The nested boxes after requests for 23 and 600 bytes.** Each row numbers its own slots from zero. The lower row magnifies just the first 512 bytes of the upper row. [Figure source](doc/slot-tree.tex)
 
 | Operation | Placement | Byte offset | Reserved bytes |
 | --- | --- | ---: | ---: |
@@ -23,7 +37,7 @@ Start with 32,768 bytes of data. The root divides them into 64 slots of 512 byte
 
 The [example](tutorial/01_basic.c) writes a pattern to the second object and checks both ends after reuse. The second object stays at offset 31744. Each process adds that offset to its own data base address. The offset is valid only for the lifetime of that allocation.
 
-**Reading the tree backwards.** Drop the three alignment bits of 488 to obtain 61. In two groups of six bits this is `000000 111101`. The first group selects root slot 0. The second selects child slot 61. The start marker there records a length of three, so `slotsboxmalloc_allocated_size` returns 24. Offset 496 reaches the next slot, which has no start marker, and the size query returns zero.
+**Reading the tree backwards.** Drop the three alignment bits of 488 to obtain 61. In two groups of six bits this is `000000 111101`. The first group selects root slot 0. The second selects child slot 61. The start marker in the Head records a length of three, so `nestedslotboxmalloc_allocated_size` returns 24. Offset 496 reaches the next slot, which has no start marker, and the size query returns zero.
 
 ## 2. Why one more byte can double the reservation
 
@@ -41,15 +55,15 @@ $$
 
 At 504 bytes the object fills 63 small slots. At 505 bytes it moves up a level and occupies one 512-byte slot, wasting seven bytes. At 513 bytes it needs two such slots, leaving **511 bytes** unused inside the allocation. For the 600-byte object in Figure 1 the unused portion is 424 bytes. The allocator retains the rounded capacity, so callers that need the original length must store it themselves.
 
-## 3. How much metadata buys a tree?
+## 3. How the Head describes the Body
 
-The caller supplies two disjoint regions. The data region holds application bytes. The metadata region holds the allocator settings, a block allocator record and lock for each shard, and a pool of tree nodes per shard. A node contains two 64-bit masks, slot states, child indices and capacity summaries. All nodes have the same size regardless of the data range they describe.
+A single blockmalloc pool in the Head supplies fixed-size nodes. Each node describes one box using two 64-bit masks, slot states, child indices and capacity summaries. A child index identifies another node in the Head. An object offset identifies bytes in the Body.
 
-![A 4264-byte metadata region contains 40 bytes of settings, two 64-byte records and a 4096-byte pool. Headers start at zero and the eight nodes start at offset 256 within that pool.](doc/node-pool.svg)
+![The 4232-byte Head contains 32 bytes of control state, a 64-byte blockmalloc record, a 40-byte cache and a 4096-byte node pool.](doc/node-pool.svg)
 
 **Figure 3. Metadata for the example on 64-bit macOS and Ubuntu.** The lower row expands the pool. Widths are schematic. The numbered blocks hold tree nodes, and application data lives outside this drawing. [Figure source](doc/node-pool.tex)
 
-[blockmalloc v0.2.0](https://github.com/array2d/blockmalloc/releases/tag/v0.2.0) fits eight 480-byte nodes and eight 2-byte headers in 4096 bytes. The headers occupy bytes 0–15. The node array begins at $4096 - 8 \times 480 = 256$, leaving a 240-byte gap. The implementation asks `block_payload_offset` for the start of the array once per shard context. Each child index then selects an ordinary array element.
+[blockmalloc v0.2.0](https://github.com/array2d/blockmalloc/releases/tag/v0.2.0) fits eight 480-byte nodes and eight 2-byte headers in 4096 bytes. The headers occupy bytes 0–15. The node array begins at $4096 - 8 \times 480 = 256$, leaving a 240-byte gap. The implementation asks `block_payload_offset` for the start of the array when opening the tree. Each child index then selects an ordinary array element.
 
 The root occupies node 0. Figure 1 uses one more node to subdivide root slot 0, leaving six nodes for further subdivisions. This budget limits which requests can succeed. In a **2 MiB** data region an 8-byte allocation needs a root, an intermediate node and a leaf. A pool with room for only two nodes can still allocate 512 bytes, but it cannot represent that 8-byte object.
 
@@ -59,33 +73,47 @@ The root occupies node 0. Figure 1 uses one more node to subdivide root slot 0, 
 
 **Skipping subtrees.** Each parent records the largest capacity advertised by each child as a level and a slot count. One slot at the next level is larger than 63 at the current level, so comparing the packed integers preserves capacity order. Attaching a child consumes a parent slot and can shorten the parent's longest free run. The allocator propagates a changed capacity up the tree until an ancestor's summary stays the same.
 
-**Reusing a path.** Each shard remembers a recent node at each of the first three levels. Freeing an object restores its slots and can leave the empty child available for reuse. Under pressure, the allocator can reclaim empty descendants. It performs whole-tree reclamation before descending so a recursive search cannot detach its own node. A lookup follows at most one path. An allocation may visit several subtrees or reclaim an entire tree.
+**Reusing a path.** The Head remembers a recent node at each of the first three levels. Freeing an object restores its slots and can leave the empty child available for reuse. After an unsuccessful search, the allocator can reclaim empty boxes from the root and retry if it recovered space. A lookup follows at most one path. An allocation may visit several subtrees or reclaim an entire tree.
 
-**Sharing the region.** With default settings, initialization selects 64 shards when each can cover at least 2 MiB of data and hold at least 32 nodes. Otherwise it uses one shard. Each shard has its own tree and lock. Allocation tries available locks starting at the thread's preferred shard, then makes a blocking pass. The offset identifies the shard for size queries and frees. Callers synchronize access to object contents and lifetime.
+**The root follows the same rule.** A 128 MiB Body has 64 root slots of 2 MiB each. An 8-byte object fits inside nested boxes in slot 0. A second object can use all 63 remaining slots, or 126 MiB. Free the small object and request 2 MiB. The allocator recovers the empty boxes and returns offset zero while the 126 MiB object stays in place. The [root test](tutorial/18_model_check.c) exercises this sequence without allocating a Body buffer.
 
-One object must fit in a contiguous run within one shard. The upper bound is **63/64 of a shard**. With 128 MiB of data and 64 shards, that is 2,064,384 bytes. Free space in other shards cannot extend a run.
+**Concurrent access.** One lock in the Head protects the entire tree. Callers synchronize access to object contents and lifetime. The [allocator comparison](benchmark/README.md) measures the cost of sharing one Head across workers.
 
-## 5. Reproducing the results
+## 5. Choosing the number of slots
+
+The [parameter study](doc/n_analysis.csv) compares five choices of $N$. Its [calculator](doc/analyze_n.py) estimates the small-object allocation cost as the number of levels to descend plus the number of 64-bit words in a free-slot bitmap. Larger boxes shorten the path and widen the bitmap.
+
+| Slots per box | Bitmap bytes | Estimated steps at 1 GiB | Estimated steps at 32 GiB |
+| ---: | ---: | ---: | ---: |
+| 2 | 1 | 22 | 27 |
+| 16 | 2 | 5 | 7 |
+| **64** | **8** | **4** | **5** |
+| 256 | 32 | 6 | 7 |
+| 1024 | 128 | 17 | 18 |
+
+Among these candidates, 64 minimizes this estimate for both sizes and fits a bitmap in one 64-bit word. The study allows a partially populated top level. Its 1 GiB and 32 GiB examples are theoretical comparison points. The current implementation accepts complete boxes such as 32 KiB, 2 MiB, 128 MiB and 8 GiB. The [alternative design with compaction](doc/n-slots-box-obj-model-withgc.md) considers the additional cost of moving data. This implementation leaves live objects in place.
+
+## 6. Reproducing the results
 
 From the repository root, use a C11 compiler, `jq` and an authenticated GitHub CLI. The [dependency script](ci/deps.sh) extracts only the header pinned in [deps.json](deps.json). Define both implementation macros in exactly one translation unit. No separate blockmalloc library is needed.
 
 ```sh
 ./ci/deps.sh
 cc -std=c11 -Iinclude -Ibuild/dependencies/include \
-  -DBLOCKMALLOC_IMPLEMENTATION -DSLOTSBOXMALLOC_IMPLEMENTATION \
-  tutorial/01_basic.c -o build/slotsboxmalloc-example
-./build/slotsboxmalloc-example
+  -DBLOCKMALLOC_IMPLEMENTATION -DNESTEDSLOTBOXMALLOC_IMPLEMENTATION \
+  tutorial/01_basic.c -o build/nestedslotboxmalloc-example
+./build/nestedslotboxmalloc-example
 ```
 
 ```text
 first=488 second=31744 replacement=504
 ```
 
-For a new arena, choose a data size of $8 \cdot 64^k$ bytes for an integer $k \ge 1$. Use `slotsboxmalloc_metadata_size(data_size, node_pool_size)` to budget a node pool per shard. Supply zeroed, 8-byte-aligned metadata and call `slotsboxmalloc_initialize` once before sharing it. Check the return value for zero.
+Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the length of the Head. Supply zeroed, 8-byte-aligned memory and call `nestedslotboxmalloc_initialize(head, head_size, body_size)` once before sharing it. Check the return value for zero. The Body can be mapped independently.
 
-Check `slotsboxmalloc_allocate` against `SLOTSBOXMALLOC_ALLOCATION_FAILURE` before calling `slotsboxmalloc_data_pointer`. Offset zero is valid. The pointer helper adds the offset to the supplied base without checking ownership. Pass the original live offset to `slotsboxmalloc_free`.
+Check `nestedslotboxmalloc_allocate` against `NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE` before calling `nestedslotboxmalloc_data_pointer(body, offset)`. Offset zero is valid. The pointer helper adds the offset to the supplied base without checking ownership. Pass the original live offset to `nestedslotboxmalloc_free`.
 
-**Migration.** Include `<slotsboxmalloc/slotsboxmalloc.h>` and rebuild callers with the full `slotsboxmalloc_` names. The new node array changes the metadata format. Initialization rejects an old signature. Migrate live objects using the original reader before switching to a fresh arena.
+**Migration.** Include `<nestedslotboxmalloc/nestedslotboxmalloc.h>` and rebuild callers with the full `nestedslotboxmalloc_` names. The new node array changes the metadata format. Initialization rejects an old signature. Migrate live objects using the original reader before switching to a fresh arena.
 
 ### Checking the implementation
 
@@ -99,7 +127,7 @@ ctest --test-dir build --output-on-failure
 | Question | Reproducible check |
 | --- | --- |
 | Does rounding agree with the model? | [Request boundaries](tutorial/18_model_check.c) allocates and frees every size from 1 through 32,256 in a 32 KiB region, then checks that 32,257 fails. |
-| Do node indices stay inside the pool? | [Node pools](tutorial/18_model_check.c) checks alignment, the last array boundary, 2- and 4-byte headers, and one and 64 shards. |
+| Do node indices stay inside the pool? | [Node pools](tutorial/18_model_check.c) checks alignment, the last array boundary, and 2- and 4-byte headers. |
 | Can the tree report stale capacity? | [Capacity propagation](tutorial/18_model_check.c) fills a leaf with 64 small objects, then checks the parent's remaining run after the 65th allocation opens a second leaf. |
 | Can live objects overlap? | The [concurrent model](tutorial/18_model_check.c) claims each 8-byte unit independently and verifies ownership. The [integrity test](tutorial/17_data_integrity.c) checks stored patterns. |
 

@@ -5,7 +5,7 @@
 \definecolor{copper}{HTML}{A8431A}
 \definecolor{mist}{HTML}{E2EAF0}
 \fill[white] (0,0) rectangle (560,242);
-\node[anchor=west,font=\sffamily\bfseries] at (20,221) {Root node};
+\node[anchor=west,font=\sffamily\bfseries] at (20,221) {Body: one root box};
 \node[anchor=east,text=slate] at (540,221) {64 slots of 512 bytes};
 \foreach \left/\number in {66/1,112/2,358/60,404/61}{
   \fill[mist] (\left,174) rectangle +(44,27);
@@ -22,7 +22,7 @@
 \node[text=copper,anchor=east,font=\sffamily\bfseries] at (540,146) {600 bytes at offset 31744};
 \node[text=slate,anchor=east] at (540,131) {1024 bytes reserved};
 \draw[ink,line width=1pt,->] (42,174) -- (42,120) -- (70,120);
-\node[anchor=west,font=\sffamily\bfseries] at (78,120) {Child of slot 0};
+\node[anchor=west,font=\sffamily\bfseries] at (78,120) {Nested box in slot 0};
 \node[anchor=west,text=slate] at (78,105) {64 slots of 8 bytes};
 \foreach \left/\number in {78/0,124/1,312/59,358/60}{
   \fill[mist] (\left,59) rectangle +(44,27);

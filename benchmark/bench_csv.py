@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""跑 tutorial 的 bench 二进制，汇总为 CSV。
-
-用法：python3 tutorial/bench_csv.py [-o doc/bench-v3.csv]
-
-只解析各 bench 共有的 `thr=N ops=N time=Ns rate=N ops/s` 行；元信息
-（case 名、bench 名）一并记录。本机已知 09_bench_sharded / 11_bench_shallow
-恒输出 ops=0（仓库既有问题），CSV 会如实保留这些行。
-"""
 import argparse
 import csv
 import platform
@@ -15,16 +7,17 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "build" / "tutorial"
+BUILD = ROOT / "build" / "benchmark"
 
 BENCHES = [
+    "07_bench_concurrent",
     "08_bench_pure",
-    "09_bench_sharded",
+    "10_bench_diag",
     "11_bench_shallow",
     "12_bench_lock",
+    "13_bench_diag2",
     "14_bench_alloc_only",
     "15_bench_dedicated",
-    "16_bench_malloc",
 ]
 
 ROW = re.compile(
@@ -35,20 +28,16 @@ ROW = re.compile(
 
 FIELDS = ["bench", "case", "threads", "ops", "time_s", "mops", "env"]
 
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="tutorial bench → CSV")
-    ap.add_argument("-o", "--out", default=str(ROOT / "doc" / "bench-v3.csv"))
+    ap.add_argument("-o", "--out", default=BUILD / "samples.csv")
     args = ap.parse_args()
 
     env = f"{platform.system()} {platform.machine()}"
     rows = []
     for name in BENCHES:
         exe = BUILD / name
-        if not exe.exists():
-            print(f"skip (not built): {name}", file=__import__("sys").stderr)
-            continue
-        proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
+        proc = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=300)
         for line in (proc.stdout + proc.stderr).splitlines():
             m = ROW.match(line.strip())
             if not m:
@@ -70,7 +59,6 @@ def main() -> int:
         w.writerows(rows)
     print(f"{len(rows)} rows -> {args.out}")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

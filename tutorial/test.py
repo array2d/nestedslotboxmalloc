@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""slotsboxmalloc tutorial test — run case binaries, measure time and exit code."""
 
 from __future__ import annotations
 import argparse, csv, os, subprocess, sys, time
@@ -42,7 +41,7 @@ def _run_one(case: Path, label: str, timeout: int) -> dict:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="slotsboxmalloc tutorial test")
+    ap = argparse.ArgumentParser(description="nestedslotboxmalloc tutorial test")
     ap.add_argument("--filter", default="", help="filter by case name")
     ap.add_argument("--errorexit", action="store_true", help="exit on first error")
     ap.add_argument("--repeat", type=int, default=1, help="repeat each case N times")

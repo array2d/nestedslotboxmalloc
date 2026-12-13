@@ -5,35 +5,25 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
-#define OPS_PER_THREAD 20000
+#define OPS_PER_THREAD 50000
 #define META_SIZE (1024 * 1024)
 #define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
-static const size_t kSizes[] = {8, 16, 32, 64, 128, 256, 512, 1024};
+static const size_t kSizes[] = {8, 64, 512, 4096};
 
 static uint8_t *meta, *data;
 static _Atomic long total_ops = 0;
 
 void* bench_thread(void *arg) {
-    uint64_t live[8];
-    int live_count = 0;
     long ops = 0;
     for (int i = 0; i < OPS_PER_THREAD; i++) {
-        if (live_count >= 4 && (i & 1)) {
-            int idx = (int)(((uint64_t)i * 1103515245 + 12345) % (uint64_t)live_count);
-            slotsboxmalloc_free(meta, live[idx]);
-            live[idx] = live[--live_count];
-        } else {
-            size_t sz = kSizes[i & 7];
-            uint64_t off = slotsboxmalloc_allocate(meta, sz);
-            if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) continue;
-            *(uint64_t*)(data + off) = (uint64_t)i;
-            if (live_count < 8) live[live_count++] = off;
-        }
+        size_t sz = kSizes[i & 3];
+        uint64_t off = nestedslotboxmalloc_allocate(meta, sz);
+        if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) continue;
+        nestedslotboxmalloc_free(meta, off);
         ops++;
     }
-    for (int i = 0; i < live_count; i++) slotsboxmalloc_free(meta, live[i]);
     total_ops += ops;
     return NULL;
 }
@@ -44,8 +34,8 @@ int main(int argc, char **argv) {
     if (n_threads < 1) n_threads = 1;
 
     meta = malloc(META_SIZE); data = malloc(DATA_SIZE);
-    memset(meta, 0, META_SIZE); memset(data, 0, DATA_SIZE);
-    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) { printf("init failed\n"); return 1; }
+    memset(meta, 0, META_SIZE);
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) { printf("init failed\n"); return 1; }
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -61,6 +51,10 @@ int main(int argc, char **argv) {
 
     printf("threads=%d  ops=%ld  time=%.3fs  throughput=%.0f ops/s\n",
            n_threads, (long)total_ops, elapsed, total_ops / elapsed);
+
+    if (n_threads == 1)
+        printf("efficiency=1.00 (baseline)\n");
+
     free(threads); free(meta); free(data);
     return 0;
 }

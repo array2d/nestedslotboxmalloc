@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define NUM_THREADS 8
 #define OPS_PER_THREAD 500
@@ -24,12 +24,12 @@ void* thread_func(void *arg) {
     for (int i = 0; i < OPS_PER_THREAD; i++) {
         if (live_count >= 16 && (i & 1)) {
             int idx = (int)(((uint64_t)i * 1103515245 + 12345) % (uint64_t)live_count);
-            slotsboxmalloc_free(meta, live[idx]);
+            nestedslotboxmalloc_free(meta, live[idx]);
             live[idx] = live[--live_count];
         } else {
             size_t sz = kSizes[i % 8];
-            uint64_t off = slotsboxmalloc_allocate(meta, sz);
-            if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
+            uint64_t off = nestedslotboxmalloc_allocate(meta, sz);
+            if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
                 printf("[WARN] thread %d alloc(%zu) failed at i=%d\n", tid, sz, i);
                 continue;
             }
@@ -47,7 +47,7 @@ void* thread_func(void *arg) {
     }
 
     for (int i = 0; i < live_count; i++) {
-        slotsboxmalloc_free(meta, live[i]);
+        nestedslotboxmalloc_free(meta, live[i]);
     }
 
     return NULL;
@@ -59,8 +59,8 @@ int main() {
     memset(meta, 0, META_SIZE);
     memset(data, 0, DATA_SIZE);
 
-    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
-        printf("[ERROR] slotsboxmalloc_initialize failed\n");
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
+        printf("[ERROR] nestedslotboxmalloc_initialize failed\n");
         return 1;
     }
 

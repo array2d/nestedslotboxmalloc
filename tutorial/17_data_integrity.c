@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define META_SIZE (16 * 1024 * 1024)
 #define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
@@ -27,7 +27,7 @@ int main() {
     uint8_t *meta = malloc(META_SIZE);
     uint8_t *data = malloc(DATA_SIZE);
     memset(meta, 0, META_SIZE);
-    if (slotsboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE) != 0) {
         printf("FAIL: init\n"); return 1;
     }
 
@@ -63,22 +63,22 @@ int main() {
                 }
             }
 
-            slotsboxmalloc_free(meta, live[idx].off);
+            nestedslotboxmalloc_free(meta, live[idx].off);
             live[idx] = live[--nlive];
         }
 
         int n_to_alloc = (round % 3) + 1;
         for (int a = 0; a < n_to_alloc && nlive < MAX_LIVE; a++) {
             size_t req_sz = sizes[(round * 3 + a * 7) % ns];
-            uint64_t off = slotsboxmalloc_allocate(meta, req_sz);
-            if (off == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
+            uint64_t off = nestedslotboxmalloc_allocate(meta, req_sz);
+            if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
                 if (nlive > MAX_LIVE / 2) continue;
                 printf("FAIL: [r%d] allocation of %zu bytes failed\n", round, req_sz);
                 return 1;
             }
             n_allocs++;
 
-            uint64_t alloc_sz = slotsboxmalloc_allocated_size(meta, off);
+            uint64_t alloc_sz = nestedslotboxmalloc_allocated_size(meta, off);
             if (alloc_sz < req_sz) {
                 printf("FAIL: [r%d] allocated_size=%" PRIu64 " < req=%zu\n", round, alloc_sz, req_sz);
                 return 1;
@@ -129,7 +129,7 @@ int main() {
             printf("FAIL: final[%d] off=%" PRIu64 "\n", i, live[i].off);
             return 1;
         }
-        slotsboxmalloc_free(meta, live[i].off);
+        nestedslotboxmalloc_free(meta, live[i].off);
     }
 
     free(meta); free(data);

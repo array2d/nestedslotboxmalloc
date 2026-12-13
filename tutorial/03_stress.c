@@ -3,7 +3,7 @@
 #include <time.h>
 #include <stdint.h>
 
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define SMALL_OBJECT_SIZE 8
 
@@ -13,12 +13,12 @@ int main() {
     uint8_t *metadata = calloc(1, 4 * 1024 * 1024);
     uint8_t *data = malloc(DATA_SIZE);
     if (!metadata || !data) {
-        perror("Failed to allocate memory for slotsboxmalloc");
+        perror("Failed to allocate memory for nestedslotboxmalloc");
         return 1;
     }
 
-    if (slotsboxmalloc_initialize(metadata, 4 * 1024 * 1024, DATA_SIZE) != 0) {
-        printf("Failed to initialize slotsboxmalloc\n");
+    if (nestedslotboxmalloc_initialize(metadata, 4 * 1024 * 1024, DATA_SIZE) != 0) {
+        printf("Failed to initialize nestedslotboxmalloc\n");
         free(metadata);
         free(data);
         return 1;
@@ -36,8 +36,8 @@ int main() {
 
     int alloc_count = 0;
     while (1) {
-        uint64_t object_offset = slotsboxmalloc_allocate(metadata, SMALL_OBJECT_SIZE);
-        if (object_offset == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
+        uint64_t object_offset = nestedslotboxmalloc_allocate(metadata, SMALL_OBJECT_SIZE);
+        if (object_offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
             break;
         }
         if (alloc_count >= capacity) {
@@ -68,10 +68,10 @@ int main() {
         void *ptr_to_free = ptrs[random_index];
 
         uint64_t offset = (uint8_t *)ptr_to_free - data;
-        slotsboxmalloc_free(metadata, offset);
+        nestedslotboxmalloc_free(metadata, offset);
 
-        uint64_t new_offset = slotsboxmalloc_allocate(metadata, SMALL_OBJECT_SIZE);
-        if (new_offset == SLOTSBOXMALLOC_ALLOCATION_FAILURE) {
+        uint64_t new_offset = nestedslotboxmalloc_allocate(metadata, SMALL_OBJECT_SIZE);
+        if (new_offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
             printf("Re-allocation failed at loop %lld\n", loop_count);
             failed = 1;
             break;
@@ -91,7 +91,7 @@ int main() {
 
     for (int i = 0; i < alloc_count; i++) {
         uint64_t offset= (uint8_t *)ptrs[i] - data;
-        slotsboxmalloc_free(metadata, offset);
+        nestedslotboxmalloc_free(metadata, offset);
     }
     free(ptrs);
     free(metadata);

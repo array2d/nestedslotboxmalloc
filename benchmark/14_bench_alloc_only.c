@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define OPS 200000
 #define META_SIZE (16 * 1024 * 1024)
@@ -18,8 +18,8 @@ void* alloc_only(void *a) {
     uint8_t *meta = (uint8_t *)a;
     long n = 0;
     for (int i = 0; i < OPS; i++) {
-        uint64_t off = slotsboxmalloc_allocate(meta, kSizes[i & 3]);
-        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) n++;
+        uint64_t off = nestedslotboxmalloc_allocate(meta, kSizes[i & 3]);
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) n++;
         else break;
     }
     total += n;
@@ -30,8 +30,8 @@ void* alloc_free(void *a) {
     uint8_t *meta = (uint8_t *)a;
     long n = 0;
     for (int i = 0; i < OPS; i++) {
-        uint64_t off = slotsboxmalloc_allocate(meta, kSizes[i & 3]);
-        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(meta, off); n++; }
+        uint64_t off = nestedslotboxmalloc_allocate(meta, kSizes[i & 3]);
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { nestedslotboxmalloc_free(meta, off); n++; }
     }
     total += n;
     return NULL;
@@ -39,7 +39,7 @@ void* alloc_free(void *a) {
 
 void run(const char *label, void*(*fn)(void*), uint8_t *mem, int nthr) {
     memset(mem, 0, META_SIZE);
-    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
     total = 0;
     struct timespec t0, t1;
     pthread_t *tids = malloc(nthr * sizeof(pthread_t));

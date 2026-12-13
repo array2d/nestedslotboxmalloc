@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <slotsboxmalloc/slotsboxmalloc.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define OPS 200000
 #define META_SIZE (256 * 1024)
@@ -17,8 +17,8 @@ void* worker(void *arg) {
     uint8_t *meta = (uint8_t *)arg;
     long n = 0;
     for (int i = 0; i < OPS; i++) {
-        uint64_t off = slotsboxmalloc_allocate(meta, 8);
-        if (off != SLOTSBOXMALLOC_ALLOCATION_FAILURE) { slotsboxmalloc_free(meta, off); n++; }
+        uint64_t off = nestedslotboxmalloc_allocate(meta, 8);
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { nestedslotboxmalloc_free(meta, off); n++; }
     }
     total += n; return NULL;
 }
@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
 
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     memset(mem, 0, META_SIZE);
-    if (slotsboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
 
     struct timespec t0, t1;
     pthread_t *tids = malloc(n * sizeof(pthread_t));

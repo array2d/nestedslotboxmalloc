@@ -1,6 +1,6 @@
 # 性能优化报告 (v3)
 
-本文记录[历史实现](https://github.com/array2d/slotsboxmalloc/tree/55af567)的测试结果。采用 blockmalloc v0.2.0 的节点布局后，以下数据仅供历史对照。
+本文记录[历史实现](https://github.com/array2d/nestedslotboxmalloc/tree/55af567)的测试结果。采用 blockmalloc v0.2.0 的节点布局后，以下数据仅供历史对照。
 
 环境: Intel Xeon w7-3455 (48 核), gcc 13.2, `-O3 -DNDEBUG`（与 CMake Release 相同）,
 经共享库链接调用。数据区 128MB (`8*64^4`), meta 16MB。
@@ -87,7 +87,7 @@ alloc+free 混合尺寸 {8,64,512,4096}B, 每线程 200k 次（`taskset -c 0-15`
 - `ctest` 10/10 与 `tutorial/test.py` 17/17 全部通过;
   ASan+UBSan 与 TSan（`-fno-sanitize-recover=all`）全部干净。
 
-## 复现
+## 在历史提交 55af567 中复现
 
 ```bash
 make test

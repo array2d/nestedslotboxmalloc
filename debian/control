@@ -1,20 +1,20 @@
-Source: slotsboxmalloc
+Source: nestedslotboxmalloc
 Section: libs
 Priority: optional
 Maintainer: miaobyte <peng.li24@nio.com>
 Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev
 Standards-Version: 4.5.0
-Homepage: https://github.com/array2d/slotsboxmalloc
+Homepage: https://github.com/array2d/nestedslotboxmalloc
 
-Package: libslotsboxmalloc1
+Package: libnestedslotboxmalloc1
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: 64-way variable-size allocator library
  A variable-size allocator with a separate metadata region and stable byte offsets.
 
-Package: libslotsboxmalloc1-dev
+Package: libnestedslotboxmalloc1-dev
 Section: libdevel
 Architecture: any
-Depends: libslotsboxmalloc1 (= ${binary:Version}), libblockmalloc2-dev, ${misc:Depends}
-Description: development files for libslotsboxmalloc1
- Header files and CMake configuration for developing against libslotsboxmalloc1.
+Depends: libnestedslotboxmalloc1 (= ${binary:Version}), libblockmalloc2-dev, ${misc:Depends}
+Description: development files for libnestedslotboxmalloc1
+ Header files and CMake configuration for developing against libnestedslotboxmalloc1.
