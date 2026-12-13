@@ -4,32 +4,47 @@
 #include <string.h>
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
-int main(void) {
-    const size_t body_size = 32768;
-    const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
-    void *head = calloc(1, head_size);
-    uint8_t body[32768];
-    if (nestedslotboxmalloc_initialize(head, head_size, body_size) != 0)
+static int exercise(void *head, uint8_t *body) {
+    enum { first_request = 23, second_request = 600 };
+    uint64_t first = nestedslotboxmalloc_allocate(head, first_request);
+    uint64_t second = nestedslotboxmalloc_allocate(head, second_request);
+    uint64_t first_capacity = nestedslotboxmalloc_allocated_size(head, first);
+    uint64_t second_capacity = nestedslotboxmalloc_allocated_size(head, second);
+    if (first != 488 || second != 31744 || first_capacity != 24 || second_capacity != 1024 ||
+        nestedslotboxmalloc_allocated_size(head, first + 8) != 0)
         return EXIT_FAILURE;
 
-    uint64_t first = nestedslotboxmalloc_allocate(head, 23);
-    uint64_t second = nestedslotboxmalloc_allocate(head, 600);
-    if (first != 488 || second != 31744 ||
-        nestedslotboxmalloc_allocated_size(head, first) != 24 ||
-        nestedslotboxmalloc_allocated_size(head, first + 8) != 0 ||
-        nestedslotboxmalloc_allocated_size(head, second) != 1024)
-        return EXIT_FAILURE;
-
-    memset(nestedslotboxmalloc_data_pointer(body, second), 0x5a, 600);
+    memset(nestedslotboxmalloc_data_pointer(body, second), 0x5a, second_request);
     nestedslotboxmalloc_free(head, first);
     uint64_t replacement = nestedslotboxmalloc_allocate(head, 8);
-    printf("first=%" PRIu64 " second=%" PRIu64 " replacement=%" PRIu64 "\n",
-           first, second, replacement);
-    if (replacement != 504 || body[second] != 0x5a || body[second + 599] != 0x5a)
+    printf("A %d (%" PRIu64 ") at %" PRIu64 "    B %d (%" PRIu64 ") at %" PRIu64
+           "    replacement at %" PRIu64 "\n",
+           first_request, first_capacity, first, second_request, second_capacity, second, replacement);
+    if (replacement != 504 || body[second] != 0x5a || body[second + second_request - 1] != 0x5a)
         return EXIT_FAILURE;
     nestedslotboxmalloc_free(head, replacement);
     nestedslotboxmalloc_free(head, second);
+    return EXIT_SUCCESS;
+}
+
+int main(void) {
+    uint8_t body[32768];
+    const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
+    void *head = calloc(1, head_size);
+    if (nestedslotboxmalloc_initialize(head, head_size, sizeof(body))) return EXIT_FAILURE;
+    printf("separate    ");
+    int result = exercise(head, body);
     nestedslotboxmalloc_destroy(head);
     free(head);
-    return EXIT_SUCCESS;
+    if (result != EXIT_SUCCESS) return result;
+
+    const size_t region_size = head_size + sizeof(body);
+    uint8_t *region = calloc(1, region_size);
+    uint8_t *contiguous_body = nestedslotboxmalloc_initialize_contiguous(region, region_size, sizeof(body));
+    if (!contiguous_body || contiguous_body != region + head_size) return EXIT_FAILURE;
+    printf("contiguous  ");
+    result = exercise(region, contiguous_body);
+    nestedslotboxmalloc_destroy(region);
+    free(region);
+    return result;
 }

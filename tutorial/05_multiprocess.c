@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,18 +16,26 @@ static void *map_region(FILE *file, size_t size) {
     return mapping;
 }
 
-int main(void) {
+static int check_handoff(bool contiguous) {
     size_t head_size = nestedslotboxmalloc_metadata_size(1024 * 1024);
+    size_t mapping_size = contiguous ? head_size + body_size : head_size;
     FILE *head_file = tmpfile();
-    FILE *body_file = tmpfile();
-    if (!head_file || !body_file || ftruncate(fileno(head_file), head_size) ||
-        ftruncate(fileno(body_file), body_size)) return EXIT_FAILURE;
-    void *head = map_region(head_file, head_size);
-    uint8_t *body = map_region(body_file, body_size);
+    if (!head_file || ftruncate(fileno(head_file), mapping_size)) return EXIT_FAILURE;
+    void *head = map_region(head_file, mapping_size);
+    FILE *body_file = NULL;
+    uint8_t *body;
+    if (contiguous) {
+        body = nestedslotboxmalloc_initialize_contiguous(head, mapping_size, body_size);
+        if (!body) return EXIT_FAILURE;
+    } else {
+        body_file = tmpfile();
+        if (!body_file || ftruncate(fileno(body_file), body_size)) return EXIT_FAILURE;
+        body = map_region(body_file, body_size);
+        if (nestedslotboxmalloc_initialize(head, head_size, body_size)) return EXIT_FAILURE;
+    }
     uint64_t (*offsets)[objects] = mmap(NULL, processes * sizeof(*offsets),
         PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (offsets == MAP_FAILED || nestedslotboxmalloc_initialize(head, head_size, body_size))
-        return EXIT_FAILURE;
+    if (offsets == MAP_FAILED) return EXIT_FAILURE;
 
     for (int process = 0; process < processes; ++process) {
         for (int index = 0; index < objects; ++index) {
@@ -41,11 +50,12 @@ int main(void) {
         pid_t child = fork();
         if (child < 0) return EXIT_FAILURE;
         if (child) continue;
-        void *local_head = map_region(head_file, head_size);
-        uint8_t *local_body = map_region(body_file, body_size);
+        void *local_head = map_region(head_file, mapping_size);
+        uint8_t *local_body = contiguous ? (uint8_t *)local_head + (mapping_size - body_size)
+                                         : map_region(body_file, body_size);
         if (local_head == head || local_body == body) _exit(1);
-        munmap(head, head_size);
-        munmap(body, body_size);
+        munmap(head, mapping_size);
+        if (!contiguous) munmap(body, body_size);
         for (int index = 0; index < objects; ++index) {
             uint64_t offset = offsets[process][index];
             if (nestedslotboxmalloc_allocated_size(local_head, offset) != 24 ||
@@ -74,10 +84,15 @@ int main(void) {
     }
     nestedslotboxmalloc_destroy(head);
     munmap(offsets, processes * sizeof(*offsets));
-    munmap(head, head_size);
-    munmap(body, body_size);
+    munmap(head, mapping_size);
+    if (!contiguous) munmap(body, body_size);
     fclose(head_file);
-    fclose(body_file);
-    puts("Cross-process handoff at different mapping addresses passed");
+    if (body_file) fclose(body_file);
+    return EXIT_SUCCESS;
+}
+
+int main(void) {
+    if (check_handoff(false) || check_handoff(true)) return EXIT_FAILURE;
+    puts("Cross-process handoff passed with separate and contiguous mappings");
     return EXIT_SUCCESS;
 }

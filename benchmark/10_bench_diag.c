@@ -54,7 +54,7 @@ int main() {
     uint8_t *mem = malloc(META_SIZE + DATA_SIZE);
     for (int si = 0; si <= 3; si++) {
         memset(mem, 0, META_SIZE);
-        if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+        if (!nestedslotboxmalloc_initialize_contiguous(mem, META_SIZE + DATA_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
         arg_t a = {mem, si};
         char buf[32]; snprintf(buf, sizeof(buf), "1size(%zuB)", k4[si]);
         for (int n = 1; n <= 8; n *= 2)
@@ -63,7 +63,7 @@ int main() {
     }
 
     memset(mem, 0, META_SIZE);
-    if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (!nestedslotboxmalloc_initialize_contiguous(mem, META_SIZE + DATA_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
     for (int n = 1; n <= 8; n *= 2)
         run("4size(8-4096B)", bench_4size, mem, n);
     nestedslotboxmalloc_destroy(mem);

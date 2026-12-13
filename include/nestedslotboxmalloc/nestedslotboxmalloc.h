@@ -11,6 +11,7 @@
 #define NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE UINT64_MAX
 
 int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t body_size);
+void *nestedslotboxmalloc_initialize_contiguous(void *region, size_t region_size, size_t body_size);
 void nestedslotboxmalloc_destroy(void *head_memory);
 uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size);
 void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset);
@@ -451,6 +452,13 @@ int nestedslotboxmalloc_initialize(void *head_memory, size_t head_size, size_t b
     if (nestedslotboxmalloc_initialize_lock(&head->lock)) return -1;
     memcpy(head->signature, NESTEDSLOTBOXMALLOC_SIGNATURE, sizeof(head->signature));
     return 0;
+}
+
+void *nestedslotboxmalloc_initialize_contiguous(void *region, size_t region_size, size_t body_size) {
+    if (region_size < body_size || (region_size & 7)) return NULL;
+    size_t head_size = region_size - body_size;
+    if (nestedslotboxmalloc_initialize(region, head_size, body_size)) return NULL;
+    return (uint8_t *)region + head_size;
 }
 
 void nestedslotboxmalloc_destroy(void *head_memory) {

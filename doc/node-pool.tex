@@ -1,33 +1,52 @@
 \begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
-\definecolor{ink}{HTML}{17324A}
-\definecolor{slate}{HTML}{49647A}
-\definecolor{teal}{HTML}{007668}
-\definecolor{copper}{HTML}{A8431A}
-\definecolor{mist}{HTML}{E2EAF0}
-\fill[white] (0,0) rectangle (560,218);
-\node[anchor=west,font=\sffamily\bfseries] at (20,198) {Head: one node pool for the entire Body};
-\node[anchor=east,text=slate] at (540,198) {4272 bytes};
-\foreach \left/\width/\label/\amount in {20/93/Control/72,115/104/Node allocator/64,221/91/Node cache/40}{
-  \fill[mist] (\left,150) rectangle +(\width,31);
-  \node at (\left+\width/2,165.5) {\label};
-  \node[text=slate] at (\left+\width/2,137) {\amount\ bytes};
+\definecolor{ink}{HTML}{142F46}
+\definecolor{slate}{HTML}{486175}
+\definecolor{headblue}{HTML}{1959A7}
+\definecolor{bodyorange}{HTML}{A53F0C}
+\definecolor{bluewash}{HTML}{E2EFFF}
+\definecolor{mist}{HTML}{E8EDF2}
+\fill[white] (0,0) rectangle (560,306);
+\node[anchor=west,font=\sffamily\bfseries] at (18,286) {One contiguous region};
+\node[anchor=east,text=slate] at (542,286) {37040 bytes};
+\draw[headblue,->,line width=1.3pt] (18,263) -- (222,263);
+\draw[bodyorange,->,line width=1.3pt] (542,263) -- (228,263);
+\fill[headblue] (18,214) rectangle (225,253);
+\fill[bodyorange] (225,214) rectangle (542,253);
+\node[text=white,font=\sffamily\bfseries] at (121.5,233.5) {Head \quad 4272 bytes};
+\node[text=white,font=\sffamily\bfseries] at (383.5,233.5) {Body \quad 32768 bytes};
+\foreach \position in {18,225,542}{
+  \draw[ink] (\position,214) -- +(0,-6);
 }
-\fill[ink] (314,150) rectangle (540,181);
-\node[text=white,font=\sffamily\bfseries] at (427,165.5) {Node pool (4096 bytes)};
-\draw[slate,dashed] (314,148) -- (314,129) -- (20,96) (540,148) -- (540,96);
-\node[anchor=east,text=slate] at (528,114) {Offsets relative to the node pool};
-\fill[copper] (20,59) rectangle (83,91);
-\node[text=white] at (51.5,75) {Headers};
-\fill[mist] (83,59) rectangle (138,91);
-\node at (110.5,75) {Gap};
+\node[anchor=west] at (18,196) {Low address $L$};
+\node at (225,196) {Body base $R-B$};
+\node[anchor=east] at (542,196) {End $R$ (exclusive)};
+\draw[slate!35] (18,177) -- (542,177);
+\node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,159) {Inside the Head};
+\node[anchor=east,text=slate] at (542,159) {Offsets from $L$};
+\foreach \left/\width/\label/\amount in {18/87/Control/72,107/97/Pool record/64,206/70/Cache/40}{
+  \fill[bluewash] (\left,114) rectangle +(\width,30);
+  \node at (\left+\width/2,129) {\label};
+  \node[text=slate] at (\left+\width/2,102) {\amount\ bytes};
+}
+\fill[headblue] (278,114) rectangle (542,144);
+\node[text=white,font=\sffamily\bfseries] at (410,129) {Node pool \quad 4096 bytes};
+\draw[slate,dashed] (278,112) -- (278,94) -- (18,74) (542,112) -- (542,74);
+\fill[slate] (18,42) rectangle (89,72);
+\node[text=white] at (53.5,57) {Headers};
+\fill[mist] (89,42) rectangle (138,72);
+\node at (113.5,57) {Gap};
 \foreach \index in {0,...,7}{
-  \fill[teal] (138+50.25*\index,59) rectangle +(49,32);
-  \node[text=white] at (162.5+50.25*\index,75) {\index};
+  \fill[bluewash] (138+50.5*\index,42) rectangle +(49,30);
+  \node[text=headblue] at (162.5+50.5*\index,57) {\index};
 }
-\foreach \position/\offset in {20/0,83/16,138/256,540/4096}{
-  \draw[ink] (\position,59) -- (\position,53);
-  \node[text=slate] at (\position,43) {\offset};
+\foreach \index in {0,1}{
+  \fill[headblue] (138+50.5*\index,42) rectangle +(49,30);
+  \node[text=white] at (162.5+50.5*\index,57) {\index};
 }
-\node[anchor=west,text=copper] at (20,19) {8 headers of 2 bytes};
-\node[anchor=east,text=teal,font=\sffamily\bfseries] at (540,19) {8 nodes of 480 bytes};
+\foreach \position/\offset in {18/176,89/192,138/432,239/1392,542/4272}{
+  \draw[ink] (\position,42) -- +(0,-5);
+  \node[text=slate] at (\position,27) {\offset};
+}
+\node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,9) {Two active nodeheads};
+\node[anchor=east,text=slate] at (542,9) {Six available node records};
 \end{tikzpicture}

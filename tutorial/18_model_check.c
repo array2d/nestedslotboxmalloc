@@ -227,6 +227,45 @@ static void phase_small_arenas(void) {
     printf("E small arenas done (errors so far=%ld)\n", (long)g_err);
 }
 
+static void check_contiguous_layout(void) {
+    const size_t body_size = 32768;
+    const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
+    const size_t region_size = head_size + body_size;
+    uint8_t *region = calloc(1, region_size + 16);
+    if (!region) abort();
+    uint8_t *head = region + 8;
+    memset(region, 0x39, 8);
+    memset(head + head_size, 0xa5, body_size + 8);
+    if (nestedslotboxmalloc_initialize_contiguous(head, body_size - 8, body_size) ||
+        nestedslotboxmalloc_initialize_contiguous(head, body_size, body_size) ||
+        nestedslotboxmalloc_initialize_contiguous(head, region_size - 1, body_size) ||
+        nestedslotboxmalloc_initialize_contiguous(head + 1, region_size, body_size) ||
+        nestedslotboxmalloc_initialize_contiguous(head, region_size, body_size - 8) ||
+        nestedslotboxmalloc_initialize_contiguous(head, region_size, SIZE_MAX)) g_err++;
+
+    uint8_t *body = nestedslotboxmalloc_initialize_contiguous(head, region_size, body_size);
+    if (body != head + head_size) abort();
+    if (nestedslotboxmalloc_initialize_contiguous(head, region_size, body_size)) g_err++;
+    uint64_t small = nestedslotboxmalloc_allocate(head, 23);
+    uint64_t large = nestedslotboxmalloc_allocate(head, 63 * 512);
+    if (small != 488 || large != 512) abort();
+    nestedslotboxmalloc_free(head, small);
+    uint64_t first_slot = nestedslotboxmalloc_allocate(head, 512);
+    if (first_slot != 0 || nestedslotboxmalloc_data_pointer(body, large) != head + region_size - 63 * 512)
+        g_err++;
+    for (size_t index = 0; index < body_size; ++index)
+        if (body[index] != 0xa5) g_err++;
+    body[0] = 1;
+    body[body_size - 1] = 2;
+    nestedslotboxmalloc_free(head, first_slot);
+    nestedslotboxmalloc_free(head, large);
+    nestedslotboxmalloc_destroy(head);
+    if (body[0] != 1 || body[body_size - 1] != 2) g_err++;
+    for (size_t index = 0; index < 8; ++index)
+        if (region[index] != 0x39 || head[region_size + index] != 0xa5) g_err++;
+    free(region);
+}
+
 static void check_root_slots(void) {
     const size_t slot_size = DATA_SIZE / 64;
     const size_t maximum = 63 * slot_size;
@@ -406,6 +445,7 @@ int main(int argc, char **argv) {
     phase_edges();
     phase_small_arenas();
     check_root_slots();
+    check_contiguous_layout();
 #ifdef __linux__
     check_owner_death();
 #endif

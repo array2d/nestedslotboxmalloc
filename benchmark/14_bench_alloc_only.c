@@ -39,7 +39,7 @@ void* alloc_free(void *a) {
 
 void run(const char *label, void*(*fn)(void*), uint8_t *mem, int nthr) {
     memset(mem, 0, META_SIZE);
-    if (nestedslotboxmalloc_initialize(mem, META_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
+    if (!nestedslotboxmalloc_initialize_contiguous(mem, META_SIZE + DATA_SIZE, DATA_SIZE)) exit(EXIT_FAILURE);
     total = 0;
     struct timespec t0, t1;
     pthread_t *tids = malloc(nthr * sizeof(pthread_t));

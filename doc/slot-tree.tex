@@ -1,39 +1,56 @@
 \begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
-\definecolor{ink}{HTML}{17324A}
-\definecolor{slate}{HTML}{49647A}
-\definecolor{teal}{HTML}{007668}
-\definecolor{copper}{HTML}{A8431A}
-\definecolor{mist}{HTML}{E2EAF0}
-\fill[white] (0,0) rectangle (560,242);
-\node[anchor=west,font=\sffamily\bfseries] at (20,221) {Body: one root box};
-\node[anchor=east,text=slate] at (540,221) {64 slots of 512 bytes};
-\foreach \left/\number in {66/1,112/2,358/60,404/61}{
-  \fill[mist] (\left,174) rectangle +(44,27);
-  \node at (\left+22,187.5) {\number};
+\definecolor{ink}{HTML}{142F46}
+\definecolor{slate}{HTML}{486175}
+\definecolor{headblue}{HTML}{1959A7}
+\definecolor{bodyorange}{HTML}{A53F0C}
+\definecolor{bluewash}{HTML}{ECF4FF}
+\definecolor{orangewash}{HTML}{FFF2E6}
+\definecolor{peach}{HTML}{FFD6AD}
+\fill[white] (0,0) rectangle (560,272);
+\fill[bluewash] (12,12) rectangle (214,260);
+\fill[orangewash] (264,12) rectangle (548,260);
+\fill[headblue] (12,224) rectangle (214,260);
+\fill[bodyorange] (264,224) rectangle (548,260);
+\node[anchor=west,text=white,font=\large\sffamily\bfseries] at (24,242) {Head};
+\node[anchor=east,text=white] at (202,242) {Box descriptions};
+\node[anchor=west,text=white,font=\large\sffamily\bfseries] at (276,242) {Body};
+\node[anchor=east,text=white] at (536,242) {32 KiB \quad Requested (occupied)};
+\foreach \height/\index/\role in {202/0/Root,91/1/Child}{
+  \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (24,\height) {nodehead \index};
+  \node[anchor=east,text=headblue] at (202,\height) {\role};
+  \draw[slate,densely dashed,->,line width=.8pt] (218,\height) -- (260,\height);
+  \node[anchor=west,text=bodyorange,font=\sffamily\bfseries] at (276,\height) {nodebody \index};
 }
-\node at (257,187.5) {$\cdots$};
-\fill[ink] (20,174) rectangle (64,201);
-\node[text=white] at (42,187.5) {0};
-\foreach \left/\number in {450/62,496/63}{
-  \fill[copper] (\left,174) rectangle +(44,27);
-  \node[text=white] at (\left+22,187.5) {\number};
+\node[anchor=west] at (24,176) {Slot 0 selects nodehead 1};
+\node[anchor=west] at (24,156) {Object B starts in slot 62};
+\node[anchor=west,text=slate] at (24,136) {2 slots of 512 bytes};
+\draw[headblue,line width=.8pt,->] (31,123) -- (31,106);
+\node[anchor=west] at (24,65) {Object A starts in slot 61};
+\node[anchor=west,text=slate] at (24,45) {3 slots of 8 bytes};
+\node[anchor=east,text=slate] at (536,202) {64 slots of 512 bytes};
+\node[anchor=east,text=slate] at (536,91) {64 slots of 8 bytes};
+\foreach \height in {157,46}{
+  \fill[white] (276,\height) rectangle +(260,27);
+  \node at (382,\height+13.5) {$\cdots$};
+  \foreach \left/\number in {314/1,352/2,424/61,462/62,500/63}{
+    \draw[orangewash,line width=2pt] (\left-1,\height) -- +(0,27);
+  }
+  \node at (332,\height+13.5) {1};
+  \node at (294,\height+13.5) {0};
 }
-\draw[copper] (450,170) -- (450,164) -- (540,164) -- (540,170) (495,164) -- (495,156);
-\node[text=copper,anchor=east,font=\sffamily\bfseries] at (540,146) {600 bytes at offset 31744};
-\node[text=slate,anchor=east] at (540,131) {1024 bytes reserved};
-\draw[ink,line width=1pt,->] (42,174) -- (42,120) -- (70,120);
-\node[anchor=west,font=\sffamily\bfseries] at (78,120) {Nested box in slot 0};
-\node[anchor=west,text=slate] at (78,105) {64 slots of 8 bytes};
-\foreach \left/\number in {78/0,124/1,312/59,358/60}{
-  \fill[mist] (\left,59) rectangle +(44,27);
-  \node at (\left+22,72.5) {\number};
+\fill[peach] (276,157) rectangle +(36,27);
+\node[text=bodyorange,font=\sffamily\bfseries] at (294,170.5) {0};
+\node at (442,170.5) {61};
+\foreach \left/\number in {462/62,500/63}{
+  \fill[bodyorange] (\left,157) rectangle +(36,27);
+  \node[text=white] at (\left+18,170.5) {\number};
 }
-\node at (240,72.5) {$\cdots$};
-\foreach \left/\number in {404/61,450/62,496/63}{
-  \fill[teal] (\left,59) rectangle +(44,27);
-  \node[text=white] at (\left+22,72.5) {\number};
+\foreach \left/\number in {424/61,462/62,500/63}{
+  \fill[bodyorange] (\left,46) rectangle +(36,27);
+  \node[text=white] at (\left+18,59.5) {\number};
 }
-\draw[teal] (404,55) -- (404,49) -- (540,49) -- (540,55) (472,49) -- (472,41);
-\node[anchor=east,text=teal,font=\sffamily\bfseries] at (540,30) {23 bytes at offset 488};
-\node[anchor=east,text=slate] at (540,15) {24 bytes reserved};
+\draw[bodyorange,line width=.8pt,->] (294,155) -- (294,106);
+\node[anchor=west,text=bodyorange] at (302,119) {Zoom into slot 0};
+\node[anchor=east,text=bodyorange,font=\sffamily\bfseries] at (536,142) {B 600 (1024) bytes at 31744};
+\node[anchor=east,text=bodyorange,font=\sffamily\bfseries] at (536,30) {A 23 (24) bytes at 488};
 \end{tikzpicture}
