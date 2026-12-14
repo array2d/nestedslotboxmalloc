@@ -1,3 +1,9 @@
+nestedslotboxmalloc (0.2.0-1) unstable; urgency=medium
+
+  * Rename the library and manage one nested slot box per Body.
+
+ -- miaobyte <miaobyte.ai@gmail.com>  Sun, 13 Dec 2026 10:36:32 +0000
+
 slotsboxmalloc (0.1.0-1) unstable; urgency=medium
 
   * Initial release.

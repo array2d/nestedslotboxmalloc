@@ -1,0 +1,20 @@
+\section{Introduction}\label{section:introduction}
+
+Consider a producer that writes a record to a shared file and a consumer that releases the record after processing it. A pointer supplied by the producer can name unrelated bytes in the consumer. An offset solves the addressing problem, but it leaves a second question open. How can the consumer return exactly the occupied interval without maintaining a private copy of the allocator's state?
+
+In some applications the data region must remain free of allocator records. An application may map metadata independently, for example, to give a process control over placement without granting it access to the payload. The two Boost.Interprocess algorithms we evaluate manage free space inside a shared segment~\cite{boost}. This layout places the allocator's records and the objects in the same mapping budget.
+
+We study a different arrangement. An arena has a \emph{Head} containing all allocation records and a \emph{Body} containing only application bytes. A box divides a contiguous interval into equal slots. The allocator can assign a run of slots to one object or subdivide an individual slot into another box. The tree consists of indices and offsets, so the Head and Body can move independently between processes.
+
+The policy exposes a useful tension. Narrow slots reduce rounding loss for small requests. Describing those slots requires additional records and lengthens some searches. Even with abundant free space in the Body, a request can fail when the Head has no room for another record. We examine both the cost of crossing a slot boundary and the behavior of the allocator under contention.
+
+There is a measurement problem as well. Giving every worker the same number of positions increases the total live set as workers join. Dividing a fixed number of positions among workers instead changes how soon a worker revisits a position. We measure both policies and ask which comparisons hold under both.
+
+Our contributions are threefold.
+\begin{enumerate}
+\item We derive object offsets and rounding bounds from the slot hierarchy and show why valid operations preserve disjoint live intervals (Sections~\ref{section:model} and~\ref{section:allocation}).
+\item We compare median replacement rates under two live-set policies and identify which allocator leads at each measured process count (Table~\ref{table:rates}).
+\item We measure the effect of publishing recent-box hints in a controlled build comparison and evaluate offset delivery in a separate producer--consumer experiment (Tables~\ref{table:hints} and~\ref{table:handoff}).
+\end{enumerate}
+
+Evidence labels apply to the passage or table they introduce. \textit{[Measured]} identifies observed outcomes and their sample summaries, \textit{[Derived]} identifies calculations or deductions, and \textit{[Cited]} identifies facts from the implementation or prior work. We mark untested explanations as \textit{[Inference]}. Section~\ref{section:provenance} maps each timing result to its input rows.

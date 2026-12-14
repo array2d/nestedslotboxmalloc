@@ -5,13 +5,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 构建依赖 blockmalloc（macOS 无预编译 ABI，从源码装）
-        run: |
-          git clone --depth 1 --branch v0.1.4 https://github.com/array2d/blockmalloc.git /tmp/blockmalloc
-          cmake -S /tmp/blockmalloc -B /tmp/blockmalloc/build \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
-          cmake --build /tmp/blockmalloc/build -j
-          sudo cmake --install /tmp/blockmalloc/build
+      - name: Download blockmalloc header
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: ./ci/deps.sh
       - name: 构建
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local

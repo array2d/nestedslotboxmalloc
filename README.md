@@ -1,7 +1,106 @@
-# slotsboxmalloc
+# nestedslotboxmalloc
 
-[![CI](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/slotsboxmalloc/actions/workflows/ci.yml)
+[![Build and test](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml) · [C11 header](include/nestedslotboxmalloc/nestedslotboxmalloc.h) · [Examples](tutorial/01_basic.c) · [Benchmarks](benchmark/README.md) · [License](LICENSE)
 
-An N=64 left-box / right-object memory allocator (header-only).
+A header-only C11 allocator for shared memory with nested slot boxes and stable byte offsets. Compile the included C wrapper to build a shared library (.so on Linux).
 
-See [`include/slotsboxmalloc/slotsboxobj.h`](include/slotsboxmalloc/slotsboxobj.h) for the allocator API, and [`include/slotsboxmalloc/doc.h`](include/slotsboxmalloc/doc.h) for the model pseudocode.
+One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
+
+Read the [paper](doc/overleaf/main.tex) and its [chapters](doc/overleaf/sections/) for the allocation model, non-overlap argument and comparison with two Boost.Interprocess algorithms.
+
+## How a nested slot box works
+
+The **Head** stores the allocation tree. The **Body** contains only application data. A box divides its interval into 64 equal slots. One slot can hold a smaller box, or an object can occupy up to 63 adjacent slots.
+
+![The blue Head has a root nodehead and a child nodehead. In the orange Body, nodebody 0 spans 32 KiB and nodebody 1 covers its first 512 bytes. A requests 23 bytes (24 occupied) at offset 488. B requests 600 bytes (1024 occupied) at offset 31744.](doc/overleaf/extra/slot-tree.svg)
+
+A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies root slot 0. Parentheses show the occupied length after padding.
+
+| Object | Requested (occupied) bytes | Placement | Body offset |
+| --- | ---: | --- | ---: |
+| A | 23 (24) | Three 8-byte slots in the child | 488 |
+| B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
+
+The smallest Body is 512 bytes. Each additional level multiplies its size by 64. The allocator chooses the smallest slot width that fits a request in at most 63 slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
+
+## Use the allocator
+
+Both builds require C11, POSIX threads and the [blockmalloc header](https://github.com/array2d/blockmalloc). From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
+
+```sh
+./ci/deps.sh
+```
+
+### Header-only
+
+Define `BLOCKMALLOC_IMPLEMENTATION` and `NESTEDSLOTBOXMALLOC_IMPLEMENTATION` in exactly one C source file before including `<nestedslotboxmalloc/nestedslotboxmalloc.h>`. In all other source files, include the header without those definitions. For the single-file example, pass both definitions to the compiler.
+
+```sh
+cc -std=c11 -D_POSIX_C_SOURCE=200809L -pthread -Iinclude -Ibuild/dependencies/include \
+  -DBLOCKMALLOC_IMPLEMENTATION -DNESTEDSLOTBOXMALLOC_IMPLEMENTATION \
+  tutorial/01_basic.c -o build/nestedslotboxmalloc-example
+./build/nestedslotboxmalloc-example
+```
+
+### Shared library
+
+[`src/nestedslotboxmalloc.c`](src/nestedslotboxmalloc.c) defines both macros and includes the same header. CMake compiles this file into `libnestedslotboxmalloc.so` on Linux or `libnestedslotboxmalloc.dylib` on macOS. Applications include the public header without either macro and link against `nestedslotboxmalloc`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target nestedslotboxmalloc 01_basic
+./build/tutorial/01_basic
+```
+
+Both builds produce the same output for the two memory layouts.
+
+```text
+separate    A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
+contiguous  A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
+```
+
+## Choose a layout
+
+Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` once on a fresh, zeroed, eight-byte-aligned Head. Success returns `0`, failure returns `-1`. Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the Head length on the target platform.
+
+| Layout | `memory_size` | Body location |
+| --- | --- | --- |
+| `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
+| `NESTEDSLOTBOXMALLOC_CONTIGUOUS` | Total length, divisible by eight | Last `body_size` bytes of the region |
+
+In [contiguous mode](doc/overleaf/extra/node-pool.svg) the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
+
+## Share an object safely
+
+1. Call `nestedslotboxmalloc_allocate(head, size)`. Check for `NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE`. Offset zero is valid.
+2. Obtain a local pointer with `nestedslotboxmalloc_data_pointer(body, offset)`. Write the object and publish the offset through a synchronized channel.
+3. Wait for the last reader before calling `nestedslotboxmalloc_free(head, offset)`. An offset can be reused. `nestedslotboxmalloc_allocated_size` returns rounded capacity and gives no lifetime guarantee.
+4. After all users stop, call `nestedslotboxmalloc_destroy(head)` once and release the original mappings.
+
+**The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies while holding the lock can leave the arena unusable. See [failure handling](doc/overleaf/sections/03-allocation-isolation-and-failure.tex).
+
+## Run the test suite
+
+After configuring CMake as shown above, build all targets and run the tests.
+
+```sh
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/tutorial/18_model_check 8 50000
+```
+
+[Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
+
+**Migrating from v0.2.0.** Rebuild the library and callers together for the four-argument initializer. Existing separate mappings use `NESTEDSLOTBOXMALLOC_SEPARATE`. The v0.2.0 Head format is unchanged. For older formats, read live objects with the original library and migrate them to a fresh arena.
+
+<details>
+<summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
+
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). When updating results, check the plot medians against the [measured results](benchmark/README.md#recompute-the-paper-tables). The timing tables and chart use three decimal places. To update the previews from the repository root, run the following commands.
+
+```bash
+npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5
+NODE_PATH="$PWD/build/figures/node_modules" node doc/render-figures.cjs
+```
+
+</details>

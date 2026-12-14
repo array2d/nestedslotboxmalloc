@@ -1,5 +1,11 @@
-#define _POSIX_C_SOURCE 200809L
-/* Randomized model check: no overlap, exact capacity, no false OOM. */
+#define _GNU_SOURCE
+#ifdef __linux__
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,12 +13,13 @@
 #include <stdint.h>
 #include <limits.h>
 #include <stdatomic.h>
-#include <slotsboxmalloc/slotsboxobj.h>
+#define BLOCKMALLOC_IMPLEMENTATION
+#define NESTEDSLOTBOXMALLOC_IMPLEMENTATION
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
 #define META_SIZE (16 * 1024 * 1024)
-#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64) /* 128MB */
+#define DATA_SIZE (8ULL * 64 * 64 * 64 * 64)
 #define UNITS (DATA_SIZE / 8)
-#define FAIL64 ((uint64_t)-1)
 #define LIVE 1024
 
 static const size_t SZS[] = {1, 5, 8, 9, 16, 64, 100, 512, 1000, 4096, 8192, 16384, 65536, 200000, 1000000};
@@ -27,7 +34,6 @@ static uint64_t rng(uint64_t *s) {
     return x * 2685821657736338717ULL;
 }
 
-/* canonical capacity: 8 * 64^(l-1) * m with m in [1,63] */
 static uint64_t expect_cap(size_t sz) {
     uint64_t n = (sz + 7) / 8;
     if (n <= 63) return n * 8;
@@ -39,7 +45,7 @@ static uint64_t expect_cap(size_t sz) {
 typedef struct { uint64_t off, cap, tag; } ent_t;
 
 static void verify_and_free(ent_t *e, uint8_t owner) {
-    if (sbo_allocated_size(g_meta, e->off) != e->cap) g_err++;
+    if (nestedslotboxmalloc_allocated_size(g_meta, e->off) != e->cap) g_err++;
     uint64_t u0 = e->off / 8, un = e->cap / 8;
     for (uint64_t u = u0; u < u0 + un; u++)
         if (atomic_load_explicit(&g_claim[u], memory_order_relaxed) != owner) { g_err++; return; }
@@ -49,7 +55,7 @@ static void verify_and_free(ent_t *e, uint8_t owner) {
     if (v0 != e->tag || v1 != e->tag) g_err++;
     for (uint64_t u = u0; u < u0 + un; u++)
         atomic_store_explicit(&g_claim[u], 0, memory_order_relaxed);
-    sbo_free(g_meta, e->off);
+    nestedslotboxmalloc_free(g_meta, e->off);
 }
 
 typedef struct { int tid, iters; } targ_t;
@@ -70,15 +76,15 @@ static void *churn_worker(void *a) {
             continue;
         }
         size_t req = SZS[rng(&rs) % NSZS];
-        uint64_t off = sbo_alloc(g_meta, req);
-        if (off == FAIL64) continue;
+        uint64_t off = nestedslotboxmalloc_allocate(g_meta, req);
+        if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) continue;
         ok++;
-        uint64_t cap = sbo_allocated_size(g_meta, off);
+        uint64_t cap = nestedslotboxmalloc_allocated_size(g_meta, off);
         uint64_t exp = expect_cap(req);
         if (cap != exp || off + cap > DATA_SIZE || (off & 7)) {
             printf("BAD cap req=%zu off=%lu cap=%lu exp=%lu\n",
                    req, (unsigned long)off, (unsigned long)cap, (unsigned long)exp);
-            g_err++; sbo_free(g_meta, off); continue;
+            g_err++; nestedslotboxmalloc_free(g_meta, off); continue;
         }
         uint64_t u0 = off / 8, un = cap / 8;
         for (uint64_t u = u0; u < u0 + un; u++) {
@@ -105,9 +111,9 @@ static void *allocfree_worker(void *a) {
     static const size_t szs[] = {8, 64, 512, 4096};
     long fail = 0;
     for (int i = 0; i < t->iters; i++) {
-        uint64_t off = sbo_alloc(g_meta, szs[i & 3]);
-        if (off == FAIL64) { fail++; continue; }
-        sbo_free(g_meta, off);
+        uint64_t off = nestedslotboxmalloc_allocate(g_meta, szs[i & 3]);
+        if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { fail++; continue; }
+        nestedslotboxmalloc_free(g_meta, off);
     }
     g_phaseb_fail += fail;
     return NULL;
@@ -130,16 +136,16 @@ static void spawn_threads(void *(*fn)(void *), int nthr, int iters) {
 
 static void preflight(void) {
     for (size_t i = 0; i < NSZS; i++) {
-        uint64_t off = sbo_alloc(g_meta, SZS[i]);
-        if (off == FAIL64) { printf("preflight alloc %zu failed\n", SZS[i]); g_err++; continue; }
-        if (sbo_allocated_size(g_meta, off) != expect_cap(SZS[i])) g_err++;
-        sbo_free(g_meta, off);
+        uint64_t off = nestedslotboxmalloc_allocate(g_meta, SZS[i]);
+        if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { printf("preflight alloc %zu failed\n", SZS[i]); g_err++; continue; }
+        if (nestedslotboxmalloc_allocated_size(g_meta, off) != expect_cap(SZS[i])) g_err++;
+        nestedslotboxmalloc_free(g_meta, off);
     }
 }
 
 static void run_phase(const char *name, void *(*fn)(void *), int nthr, int iters) {
     memset(g_meta, 0, META_SIZE);
-    if (sbo_init(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("%s: init fail\n", name); g_err++; return; }
+    if (nestedslotboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("%s: init fail\n", name); g_err++; return; }
     if (fn == churn_worker) preflight();
     for (uint64_t u = 0; u < UNITS; u++)
         atomic_store_explicit(&g_claim[u], 0, memory_order_relaxed);
@@ -153,37 +159,42 @@ static void run_phase(const char *name, void *(*fn)(void *), int nthr, int iters
     for (uint64_t u = 0; u < UNITS; u++)
         if (atomic_load_explicit(&g_claim[u], memory_order_relaxed)) leaked++;
     if (leaked) { printf("%s: leaked_units=%ld\n", name, leaked); g_err++; }
+    nestedslotboxmalloc_destroy(g_meta);
     printf("%s done (errors so far=%ld)\n", name, (long)g_err);
 }
 
 static void phase_edges(void) {
     memset(g_meta, 0, META_SIZE);
-    if (sbo_init(g_meta, META_SIZE, DATA_SIZE) != 0) { printf("edges: init fail\n"); g_err++; return; }
-    const size_t bad[] = {0, SIZE_MAX, SIZE_MAX - 3, 2064385};
+    if (nestedslotboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("edges: init fail\n"); g_err++; return; }
+    const size_t bad[] = {0, SIZE_MAX, SIZE_MAX - 3, DATA_SIZE / 64 * 63 + 1};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
-        if (sbo_alloc(g_meta, bad[i]) != FAIL64) { printf("edges: alloc %zu must fail\n", bad[i]); g_err++; }
-    uint64_t off = sbo_alloc(g_meta, 2064384);
-    if (off == FAIL64 || sbo_allocated_size(g_meta, off) != 2064384) g_err++;
-    if (off != FAIL64) sbo_free(g_meta, off);
-    off = sbo_alloc(g_meta, 512);
-    if (off == FAIL64) { g_err++; return; }
-    if (sbo_allocated_size(g_meta, off + 8) != 0) g_err++;
-    sbo_free(g_meta, off + 8);
-    if (sbo_allocated_size(g_meta, off) != 512) g_err++;
-    sbo_free(g_meta, off);
-    off = sbo_alloc(g_meta, 8);
-    if (off == FAIL64) { g_err++; return; }
-    sbo_free(g_meta, off + 3);
-    if (sbo_allocated_size(g_meta, off) != 8) g_err++;
-    sbo_free(g_meta, off);
-    if (sbo_allocated_size(g_meta, off) != 0) g_err++;
-    sbo_free(g_meta, off);
-    g_meta[14] = '2';
-    if (sbo_alloc(g_meta, 8) != FAIL64) g_err++;
-    if (sbo_allocated_size(g_meta, off) != 0) g_err++;
-    sbo_free(g_meta, off);
+        if (nestedslotboxmalloc_allocate(g_meta, bad[i]) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { printf("edges: alloc %zu must fail\n", bad[i]); g_err++; }
+    uint64_t off = nestedslotboxmalloc_allocate(g_meta, DATA_SIZE / 64 * 63);
+    if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || nestedslotboxmalloc_allocated_size(g_meta, off) != DATA_SIZE / 64 * 63) g_err++;
+    if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) nestedslotboxmalloc_free(g_meta, off);
+    off = nestedslotboxmalloc_allocate(g_meta, 512);
+    if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { g_err++; return; }
+    if (nestedslotboxmalloc_allocated_size(g_meta, off + 8) != 0) g_err++;
+    nestedslotboxmalloc_free(g_meta, off + 8);
+    if (nestedslotboxmalloc_allocated_size(g_meta, off) != 512) g_err++;
+    nestedslotboxmalloc_free(g_meta, off);
+    off = nestedslotboxmalloc_allocate(g_meta, 8);
+    if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) { g_err++; return; }
+    nestedslotboxmalloc_free(g_meta, off + 3);
+    if (nestedslotboxmalloc_allocated_size(g_meta, off) != 8) g_err++;
+    nestedslotboxmalloc_free(g_meta, off);
+    if (nestedslotboxmalloc_allocated_size(g_meta, off) != 0) g_err++;
+    nestedslotboxmalloc_free(g_meta, off);
+    if (nestedslotboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) == 0) g_err++;
+    g_meta[0] ^= 1;
+    if (nestedslotboxmalloc_initialize(g_meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) == 0) g_err++;
+    if (nestedslotboxmalloc_allocate(g_meta, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    if (nestedslotboxmalloc_allocated_size(g_meta, off) != 0) g_err++;
+    nestedslotboxmalloc_free(g_meta, off);
+    g_meta[0] ^= 1;
+    nestedslotboxmalloc_destroy(g_meta);
     uint8_t *tiny = calloc(1, 8);
-    if (!tiny || sbo_init(tiny, 8, DATA_SIZE) == 0) g_err++;
+    if (!tiny || nestedslotboxmalloc_initialize(tiny, 8, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) == 0) g_err++;
     free(tiny);
     printf("D edges done (errors so far=%ld)\n", (long)g_err);
 }
@@ -191,60 +202,240 @@ static void phase_edges(void) {
 static void phase_small_arenas(void) {
     static const size_t datas[] = {512, 32768, 2097152};
     for (size_t d = 0; d < sizeof(datas) / sizeof(datas[0]); d++) {
-        size_t ms = sbo_meta_size(datas[d], 256 * 1024);
+        size_t ms = nestedslotboxmalloc_metadata_size(256 * 1024);
         uint8_t *m = calloc(1, ms);
         if (!m) { g_err++; continue; }
-        if (sbo_init(m, ms, datas[d]) != 0) { printf("small %zu: init fail\n", datas[d]); g_err++; free(m); continue; }
+        if (nestedslotboxmalloc_initialize(m, ms, datas[d], NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("small %zu: init fail\n", datas[d]); g_err++; free(m); continue; }
         size_t maxsz = datas[d] / 64 * 63;
-        uint64_t o1 = sbo_alloc(m, 504), o2 = (datas[d] > 512) ? sbo_alloc(m, 504) : 0;
-        if (o1 == FAIL64 || o2 == FAIL64) g_err++;
-        if (o1 != FAIL64) sbo_free(m, o1);
-        if (datas[d] > 512 && o2 != FAIL64) sbo_free(m, o2);
-        uint64_t off = sbo_alloc(m, maxsz);
-        if (off == FAIL64 || sbo_allocated_size(m, off) != expect_cap(maxsz)) g_err++;
-        if (off != FAIL64) sbo_free(m, off);
+        uint64_t o1 = nestedslotboxmalloc_allocate(m, 504), o2 = (datas[d] > 512) ? nestedslotboxmalloc_allocate(m, 504) : 0;
+        if (o1 == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || o2 == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+        if (o1 != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) nestedslotboxmalloc_free(m, o1);
+        if (datas[d] > 512 && o2 != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) nestedslotboxmalloc_free(m, o2);
+        uint64_t off = nestedslotboxmalloc_allocate(m, maxsz);
+        if (off == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || nestedslotboxmalloc_allocated_size(m, off) != expect_cap(maxsz)) g_err++;
+        if (off != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) nestedslotboxmalloc_free(m, off);
+        nestedslotboxmalloc_destroy(m);
         free(m);
     }
-    uint8_t *m2 = calloc(1, 1136);
-    if (!m2 || sbo_init(m2, 1136, 2097152) != 0) { g_err++; free(m2); return; }
-    if (sbo_alloc(m2, 8) != FAIL64) g_err++;
-    uint64_t b1 = sbo_alloc(m2, 1048576), b2 = sbo_alloc(m2, 1048576);
-    if (b1 == FAIL64 || b2 == FAIL64) g_err++;
-    if (b1 != FAIL64) sbo_free(m2, b1);
-    if (b2 != FAIL64) sbo_free(m2, b2);
-    free(m2);
     uint8_t *m = calloc(1, 1 << 20);
     if (!m) { g_err++; return; }
-    if (sbo_init(m, 1 << 20, 1000) == 0) g_err++;
+    if (nestedslotboxmalloc_initialize(m, 1 << 20, 1000, NESTEDSLOTBOXMALLOC_SEPARATE) == 0) g_err++;
     memset(m, 0, 1 << 20);
-    if (sbo_init(m, 1 << 20, 8) == 0) g_err++;
+    if (nestedslotboxmalloc_initialize(m, 1 << 20, 8, NESTEDSLOTBOXMALLOC_SEPARATE) == 0) g_err++;
     free(m);
-    if (sbo_meta_size(2097152, SIZE_MAX) != 0 ||
-        sbo_meta_size(DATA_SIZE, SIZE_MAX / SBO_MAX_SHARDS + 1) != 0) {
-        fprintf(stderr, "metadata size must reject overflow for both shard counts\n");
-        g_err++;
-    }
+    if (nestedslotboxmalloc_metadata_size(SIZE_MAX) != 0) g_err++;
     printf("E small arenas done (errors so far=%ld)\n", (long)g_err);
 }
 
-static void phase_single_shard_mt(int nthr, int iters) {
-    size_t ms = sbo_meta_size(2097152, 256 * 1024);
-    uint8_t *saved = g_meta;
-    g_meta = calloc(1, ms);
-    if (!g_meta || sbo_init(g_meta, ms, 2097152) != 0) {
-        printf("single-shard: init fail\n");
+static void check_contiguous_layout(void) {
+    const size_t body_size = 32768;
+    const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
+    const size_t region_size = head_size + body_size;
+    uint8_t *region = calloc(1, region_size + 16);
+    if (!region) abort();
+    uint8_t *head = region + 8;
+    memset(region, 0x39, 8);
+    memset(head + head_size, 0xa5, body_size + 8);
+    const nestedslotboxmalloc_layout layout = NESTEDSLOTBOXMALLOC_CONTIGUOUS;
+    if (nestedslotboxmalloc_initialize(head, region_size, body_size, (nestedslotboxmalloc_layout)2) != -1 ||
+        nestedslotboxmalloc_initialize(head, body_size - 8, body_size, layout) != -1 ||
+        nestedslotboxmalloc_initialize(head, body_size, body_size, layout) != -1 ||
+        nestedslotboxmalloc_initialize(head, region_size - 1, body_size, layout) != -1 ||
+        nestedslotboxmalloc_initialize(head + 1, region_size, body_size, layout) != -1 ||
+        nestedslotboxmalloc_initialize(head, region_size, body_size - 8, layout) != -1 ||
+        nestedslotboxmalloc_initialize(head, region_size, SIZE_MAX, layout) != -1) g_err++;
+
+    if (nestedslotboxmalloc_initialize(head, region_size, body_size, layout)) abort();
+    uint8_t *body = head + head_size;
+    if (((nestedslotboxmalloc_head *)head)->node_pool.total_size != 4096 ||
+        nestedslotboxmalloc_initialize(head, region_size, body_size, layout) != -1) g_err++;
+    uint64_t small = nestedslotboxmalloc_allocate(head, 23);
+    uint64_t large = nestedslotboxmalloc_allocate(head, 63 * 512);
+    if (small != 488 || large != 512) abort();
+    nestedslotboxmalloc_free(head, small);
+    uint64_t first_slot = nestedslotboxmalloc_allocate(head, 512);
+    if (first_slot != 0 || nestedslotboxmalloc_data_pointer(body, large) != head + region_size - 63 * 512)
         g_err++;
-        free(g_meta);
-        g_meta = saved;
+    for (size_t index = 0; index < body_size; ++index)
+        if (body[index] != 0xa5) g_err++;
+    body[0] = 1;
+    body[body_size - 1] = 2;
+    nestedslotboxmalloc_free(head, first_slot);
+    nestedslotboxmalloc_free(head, large);
+    nestedslotboxmalloc_destroy(head);
+    if (body[0] != 1 || body[body_size - 1] != 2) g_err++;
+    for (size_t index = 0; index < 8; ++index)
+        if (region[index] != 0x39 || head[region_size + index] != 0xa5) g_err++;
+    free(region);
+}
+
+static void check_root_slots(void) {
+    const size_t slot_size = DATA_SIZE / 64;
+    const size_t maximum = 63 * slot_size;
+    const size_t head_size = nestedslotboxmalloc_metadata_size(4096);
+    nestedslotboxmalloc_head *head = calloc(1, head_size);
+    if (nestedslotboxmalloc_initialize(head, head_size, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+        g_err++;
+        free(head);
         return;
     }
-    g_phaseb_fail = 0;
-    spawn_threads(allocfree_worker, nthr, iters);
-    if (g_phaseb_fail) { printf("single-shard: %ld false failures\n", (long)g_phaseb_fail); g_err++; }
-    free(g_meta);
-    g_meta = saved;
-    printf("F single-shard MT done (errors so far=%ld)\n", (long)g_err);
+    nestedslotboxmalloc_node *root = nestedslotboxmalloc_tree(head).nodes;
+    if (root->level != 4 || head->node_pool.used_blocks != 1) g_err++;
+    uint64_t whole_slot = nestedslotboxmalloc_allocate(head, slot_size);
+    uint64_t two_slots = nestedslotboxmalloc_allocate(head, slot_size + 1);
+    if (whole_slot != 63 * slot_size || two_slots != 61 * slot_size ||
+        nestedslotboxmalloc_allocated_size(head, whole_slot) != slot_size ||
+        nestedslotboxmalloc_allocated_size(head, two_slots) != 2 * slot_size ||
+        root->child_mask || head->node_pool.used_blocks != 1) g_err++;
+    nestedslotboxmalloc_free(head, whole_slot);
+    nestedslotboxmalloc_free(head, two_slots);
+
+    uint64_t small = nestedslotboxmalloc_allocate(head, 8);
+    uint64_t large = nestedslotboxmalloc_allocate(head, maximum);
+    if (small != 504 || large != slot_size || root->child_mask != 1 ||
+        nestedslotboxmalloc_allocated_size(head, large) != maximum ||
+        nestedslotboxmalloc_allocate(head, slot_size) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    nestedslotboxmalloc_free(head, small);
+    uint64_t first_slot = nestedslotboxmalloc_allocate(head, slot_size);
+    if (first_slot != 0 || root->child_mask || head->node_pool.used_blocks != 1 ||
+        nestedslotboxmalloc_allocated_size(head, first_slot) != slot_size ||
+        nestedslotboxmalloc_allocated_size(head, large) != maximum ||
+        nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    nestedslotboxmalloc_free(head, first_slot);
+    nestedslotboxmalloc_free(head, large);
+    if (root->free_mask != UINT64_MAX || nestedslotboxmalloc_allocate(head, maximum + 1) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+        g_err++;
+    nestedslotboxmalloc_destroy(head);
+    free(head);
 }
+
+static void check_request_boundaries(void) {
+    const size_t bytes = nestedslotboxmalloc_metadata_size(4096);
+    void *metadata = calloc(1, bytes);
+    if (nestedslotboxmalloc_initialize(metadata, bytes, 32768, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    for (size_t requested = 1; requested <= 63 * 512; ++requested) {
+        uint64_t offset = nestedslotboxmalloc_allocate(metadata, requested);
+        if (offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE ||
+            nestedslotboxmalloc_allocated_size(metadata, offset) != expect_cap(requested)) {
+            fprintf(stderr, "unexpected capacity for %zu bytes\n", requested);
+            g_err++;
+            break;
+        }
+        nestedslotboxmalloc_free(metadata, offset);
+    }
+    if (nestedslotboxmalloc_allocate(metadata, 63 * 512 + 1) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+        g_err++;
+    nestedslotboxmalloc_destroy(metadata);
+    free(metadata);
+}
+
+static void check_node_pools(void) {
+    const struct {
+        size_t pool_size;
+        uint8_t header_width;
+    } cases[] = {{4096, 2}, {4 * 1024 * 1024, 4}};
+    for (size_t test = 0; test < sizeof(cases) / sizeof(*cases); ++test) {
+        size_t bytes = nestedslotboxmalloc_metadata_size(cases[test].pool_size);
+        nestedslotboxmalloc_head *head = calloc(1, bytes);
+        if (nestedslotboxmalloc_initialize(head, bytes, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+            g_err++;
+            free(head);
+            continue;
+        }
+        nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
+        blocks_meta_t *pool = &head->node_pool;
+        if (pool->sizeof_block_head != cases[test].header_width ||
+            pool->block_size != sizeof(nestedslotboxmalloc_node) || pool->used_blocks != 1 ||
+            (uintptr_t)context.nodes % _Alignof(nestedslotboxmalloc_node) ||
+            (uint8_t *)(context.nodes + pool->capacity) != (uint8_t *)head + bytes ||
+            context.nodes[0].node_index != 0 || context.nodes[0].parent != -1)
+            g_err++;
+        nestedslotboxmalloc_destroy(head);
+        free(head);
+    }
+}
+
+static void check_node_exhaustion(void) {
+    const size_t bytes = nestedslotboxmalloc_metadata_size(968);
+    nestedslotboxmalloc_head *metadata = calloc(1, bytes);
+    if (nestedslotboxmalloc_initialize(metadata, bytes, 2097152, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    uint64_t offset = nestedslotboxmalloc_allocate(metadata, 512);
+    if (offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    nestedslotboxmalloc_free(metadata, offset);
+    if (nestedslotboxmalloc_allocate(metadata, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    uint64_t reused = nestedslotboxmalloc_allocate(metadata, 512);
+    if (reused != offset) g_err++;
+    nestedslotboxmalloc_free(metadata, reused);
+    for (int allocation = 0; allocation < 2; ++allocation)
+        if (nestedslotboxmalloc_allocate(metadata, 1048576) == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    nestedslotboxmalloc_destroy(metadata);
+    free(metadata);
+}
+
+static void check_fragmented_slots(void) {
+    for (unsigned length = 1; length <= 62; ++length) {
+        uint64_t run = (UINT64_C(1) << length) - 1;
+        for (unsigned start = 0; start + length <= 62; ++start) {
+            uint64_t mask = (run << start) | (UINT64_C(1) << 63);
+            if (nestedslotboxmalloc_longest_free_run(mask) != length ||
+                nestedslotboxmalloc_find_free_run(mask, length + 1) != -1) abort();
+        }
+    }
+}
+
+static void check_capacity_propagation(void) {
+    const size_t bytes = nestedslotboxmalloc_metadata_size(256 * 1024);
+    nestedslotboxmalloc_head *metadata = calloc(1, bytes);
+    if (nestedslotboxmalloc_initialize(metadata, bytes, 2097152, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+        g_err++;
+        free(metadata);
+        return;
+    }
+    nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(metadata);
+    for (int allocation = 0; allocation < 65; ++allocation)
+        if (nestedslotboxmalloc_allocate(metadata, 8) == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) g_err++;
+    const nestedslotboxmalloc_node *root = context.nodes;
+    if (root->child_mask != 1 || root->child_capacity[0] != nestedslotboxmalloc_encode_capacity(2, 62))
+        g_err++;
+    nestedslotboxmalloc_destroy(metadata);
+    free(metadata);
+}
+
+#ifdef __linux__
+static void check_owner_death(void) {
+    size_t size = nestedslotboxmalloc_metadata_size(4096);
+    nestedslotboxmalloc_head *head = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (head == MAP_FAILED || nestedslotboxmalloc_initialize(head, size, 32768, NESTEDSLOTBOXMALLOC_SEPARATE)) abort();
+    pid_t owner = fork();
+    if (owner < 0) abort();
+    if (!owner) {
+        nestedslotboxmalloc_lock(head);
+        _exit(0);
+    }
+    int status;
+    if (waitpid(owner, &status, 0) != owner || !WIFEXITED(status) || WEXITSTATUS(status)) abort();
+    pid_t reader = fork();
+    if (reader < 0) abort();
+    if (!reader) {
+        setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
+        alarm(5);
+        nestedslotboxmalloc_allocate(head, 8);
+        _exit(1);
+    }
+    if (waitpid(reader, &status, 0) != reader || !WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT ||
+        pthread_mutex_trylock(&head->lock) != ENOTRECOVERABLE) g_err++;
+    munmap(head, size);
+}
+#endif
 
 int main(int argc, char **argv) {
     if (argc > 3) { printf("usage: %s [threads 1..254] [iters>=1]\n", argv[0]); return 2; }
@@ -261,9 +452,18 @@ int main(int argc, char **argv) {
     run_phase("B allocfree MT (no false OOM)", allocfree_worker, nthr, iters);
     if (g_phaseb_fail) { printf("B: %ld allocations falsely failed under contention\n", (long)g_phaseb_fail); g_err++; }
     run_phase("C churn MT", churn_worker, nthr, iters);
+    check_request_boundaries();
+    check_node_pools();
+    check_node_exhaustion();
+    check_fragmented_slots();
+    check_capacity_propagation();
     phase_edges();
     phase_small_arenas();
-    phase_single_shard_mt(nthr, iters);
+    check_root_slots();
+    check_contiguous_layout();
+#ifdef __linux__
+    check_owner_death();
+#endif
     printf("18_model_check: %s\n", g_err == 0 ? "PASS" : "FAIL");
     free(g_meta); free(g_data); free(g_claim);
     return g_err == 0 ? 0 : 1;

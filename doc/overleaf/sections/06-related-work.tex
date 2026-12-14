@@ -1,0 +1,13 @@
+\section{Related work}\label{section:related}
+
+\paragraph{Placement policy and workload.}
+\textit{[Cited]} Wilson and colleagues distinguish placement policy from the mechanism that implements it and examine how synthetic request streams model object sizes and lifetimes~\cite{wilson}. The authors' manuscript discusses these issues under \emph{Strategy, policy, and mechanism} and \emph{Random simulations}. Here the bitmap computes legal starts. The policy chooses high starts for objects and low slots for children (Section~\ref{section:allocation}). Figure~\ref{figure:rounding} shows why a trace concentrated just above the capacity jump would incur more padding than one just below it.
+
+\paragraph{External metadata.}
+\textit{[Cited]} Vmem can manage resources that cannot store their own metadata. Bonwick and Adams give each segment an external boundary tag~\cite{vmem} (Section~4.4.1, Figure~4.4). A nodehead instead describes a subdivision that can contain several runs and child boxes. Creating a child consumes a record even when all its slots are free. Section~\ref{section:failures} demonstrates the resulting capacity limit.
+
+\paragraph{Cross-owner release.}
+\textit{[Cited]} Hoard transfers superblocks between per-processor heaps and a global heap~\cite{hoard} (Section~3.4, Figure~2). BatchIt lets the deallocating thread group objects destined for the same slab before sending them to the owner~\cite{batchit} (Section~2). In our implementation a consumer releases a single run under the shared Head mutex. Grouping requests in the benchmark changes their order, but each release still acquires the mutex. Acknowledgments in the transfer experiment regulate the producer's progress independently of allocator synchronization.
+
+\paragraph{Managed shared segments.}
+\textit{[Cited]} In Boost.Interprocess 1.74.0, the allocation path in \nolinkurl{rbtree_best_fit.hpp} takes a lower bound in a size-ordered tree. In \nolinkurl{simple_seq_fit_impl.hpp} it follows the free list until allocation succeeds or the search ends~\cite{boost}. The adapter converts allocated pointers to segment handles so that the driver can store an integer for each position. These are the two shared-segment implementations compared in Table~\ref{table:rates}. Vmem, Hoard and BatchIt provide design context only.

@@ -1,0 +1,31 @@
+\begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
+\definecolor{ink}{HTML}{17324A}
+\definecolor{slate}{HTML}{49647A}
+\definecolor{teal}{HTML}{007668}
+\definecolor{copper}{HTML}{A8431A}
+\fill[white] (0,0) rectangle (560,247);
+\node[anchor=west,font=\sffamily\bfseries] at (20,227) {Reserved bytes};
+\node[anchor=east,text=slate] at (540,227) {Requests from 481 to 544 bytes};
+\foreach \stepPosition/\amount in {51/488,81/496,111/504,141/512,195/1024}{
+  \draw[slate!20] (55,\stepPosition) -- (525,\stepPosition);
+  \node[anchor=east,text=slate] at (45,\stepPosition) {\amount};
+}
+\draw[slate] (55,207) -- (55,172) -- (59,169) -- (51,166) -- (55,163) -- (55,41) -- (525,41);
+\foreach \position/\requestSize in {55/481,107/488,167/496,227/504,286/512,406/528,525/544}{
+  \draw[slate] (\position,41) -- (\position,37);
+  \node[text=slate] at (\position,26) {\requestSize};
+}
+\foreach \start/\finish/\stepPosition in {55/107/51,115/167/81,174/227/111}{
+  \draw[teal,very thick] (\start,\stepPosition) -- (\finish,\stepPosition);
+  \fill[teal] (\start,\stepPosition) circle (2.2pt) (\finish,\stepPosition) circle (2.2pt);
+}
+\draw[copper,very thick] (234,141) -- (286,141) (294,195) -- (525,195);
+\foreach \position/\stepPosition in {234/141,286/141,294/195,525/195}{
+  \fill[copper] (\position,\stepPosition) circle (2.2pt);
+}
+\node[anchor=west,text=teal,font=\sffamily\bfseries] at (73,122) {8-byte slots};
+\node[anchor=west,text=copper,font=\sffamily\bfseries] at (329,128) {512-byte slots};
+\draw[slate,dashed,->] (290,145) -- (290,190);
+\node[anchor=west] at (304,169) {513 bytes need two slots};
+\node at (290,10) {Requested bytes};
+\end{tikzpicture}

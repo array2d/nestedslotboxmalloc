@@ -1,0 +1,31 @@
+\documentclass[sigplan,10pt,review,anonymous]{acmart}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\usepackage{amsmath}
+\usepackage{tikz}
+\citestyle{acmnumeric}
+\setcopyright{none}
+
+\begin{document}
+\title[Nested Slot Boxes]{Nested Slot Boxes: A Hierarchical Bitmap Allocator for Process-Shared Memory}
+\author{Anonymous Author(s)}
+
+\begin{abstract}
+When two processes map the same arena at different addresses, a producer needs a way to hand an object to a consumer that can later release it.
+Nested slot boxes identify objects by byte offset and keep allocation records in a separate tree of bitmaps.
+\textit{[Measured]} On one Linux host, Boost.Interprocess sequential fit led at one worker, while nested slot boxes had the highest median replacement rate at two, four, eight and sixteen workers under both live-set policies.
+\textit{[Derived]} At sixteen workers the sequential-fit median with a fixed total object count was $12.35$ times its median with a fixed count per worker, a comparison that also varies reuse distance and measurement session.
+\end{abstract}
+\keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
+\maketitle
+
+\input{sections/01-introduction}
+\input{sections/02-model-and-representation}
+\input{sections/03-allocation-isolation-and-failure}
+\input{sections/04-experimental-design}
+\input{sections/05-evaluation}
+\input{sections/06-related-work}
+\input{sections/07-limitations}
+\input{sections/08-conclusion}
+\input{sections/09-references}
+
+\end{document}

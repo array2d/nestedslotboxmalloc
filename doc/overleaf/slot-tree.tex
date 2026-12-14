@@ -1,0 +1,56 @@
+\begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
+\definecolor{ink}{HTML}{142F46}
+\definecolor{slate}{HTML}{486175}
+\definecolor{headblue}{HTML}{1959A7}
+\definecolor{bodyorange}{HTML}{A53F0C}
+\definecolor{bluewash}{HTML}{ECF4FF}
+\definecolor{orangewash}{HTML}{FFF2E6}
+\definecolor{peach}{HTML}{FFD6AD}
+\fill[white] (0,0) rectangle (560,272);
+\fill[bluewash] (12,12) rectangle (214,260);
+\fill[orangewash] (264,12) rectangle (548,260);
+\fill[headblue] (12,224) rectangle (214,260);
+\fill[bodyorange] (264,224) rectangle (548,260);
+\node[anchor=west,text=white,font=\large\sffamily\bfseries] at (24,242) {Head};
+\node[anchor=east,text=white] at (202,242) {Box descriptions};
+\node[anchor=west,text=white,font=\large\sffamily\bfseries] at (276,242) {Body};
+\node[anchor=east,text=white] at (536,242) {32 KiB \quad Requested (occupied)};
+\foreach \rowPosition/\recordIndex/\role in {202/0/Root,91/1/Child}{
+  \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (24,\rowPosition) {nodehead \recordIndex};
+  \node[anchor=east,text=headblue] at (202,\rowPosition) {\role};
+  \draw[slate,densely dashed,->,line width=.8pt] (218,\rowPosition) -- (260,\rowPosition);
+  \node[anchor=west,text=bodyorange,font=\sffamily\bfseries] at (276,\rowPosition) {nodebody \recordIndex};
+}
+\node[anchor=west] at (24,176) {Slot 0 selects nodehead 1};
+\node[anchor=west] at (24,156) {Object B starts in slot 62};
+\node[anchor=west,text=slate] at (24,136) {2 slots of 512 bytes};
+\draw[headblue,line width=.8pt,->] (31,123) -- (31,106);
+\node[anchor=west] at (24,65) {Object A starts in slot 61};
+\node[anchor=west,text=slate] at (24,45) {3 slots of 8 bytes};
+\node[anchor=east,text=slate] at (536,202) {64 slots of 512 bytes};
+\node[anchor=east,text=slate] at (536,91) {64 slots of 8 bytes};
+\foreach \rowPosition in {157,46}{
+  \fill[white] (276,\rowPosition) rectangle +(260,27);
+  \node at (382,\rowPosition+13.5) {$\cdots$};
+  \foreach \slotPosition/\slotIndex in {314/1,352/2,424/61,462/62,500/63}{
+    \draw[orangewash,line width=2pt] (\slotPosition-1,\rowPosition) -- +(0,27);
+  }
+  \node at (332,\rowPosition+13.5) {1};
+  \node at (294,\rowPosition+13.5) {0};
+}
+\fill[peach] (276,157) rectangle +(36,27);
+\node[text=bodyorange,font=\sffamily\bfseries] at (294,170.5) {0};
+\node at (442,170.5) {61};
+\foreach \slotPosition/\slotIndex in {462/62,500/63}{
+  \fill[bodyorange] (\slotPosition,157) rectangle +(36,27);
+  \node[text=white] at (\slotPosition+18,170.5) {\slotIndex};
+}
+\foreach \slotPosition/\slotIndex in {424/61,462/62,500/63}{
+  \fill[bodyorange] (\slotPosition,46) rectangle +(36,27);
+  \node[text=white] at (\slotPosition+18,59.5) {\slotIndex};
+}
+\draw[bodyorange,line width=.8pt,->] (294,155) -- (294,106);
+\node[anchor=west,text=bodyorange] at (302,119) {Zoom into slot 0};
+\node[anchor=east,text=bodyorange,font=\sffamily\bfseries] at (536,142) {B 600 (1024) bytes at 31744};
+\node[anchor=east,text=bodyorange,font=\sffamily\bfseries] at (536,30) {A 23 (24) bytes at 488};
+\end{tikzpicture}

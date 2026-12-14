@@ -1,0 +1,13 @@
+\section{Conclusion}\label{section:conclusion}
+
+The partition argument in Section~\ref{section:allocation} explains why offsets remain valid across mappings. The application still controls object lifetime. The failure cases in Section~\ref{section:failures} show why sizing the metadata pool matters even when the data region is empty.
+
+\textit{[Measured]} On the host and trace of Section~\ref{section:experiments}, sequential fit led at one worker. Nested slot boxes led at each higher measured count under both policies, even as their own throughput declined (Table~\ref{table:rates}). In the separate transfer experiment, offsets helped at the two larger sizes and cost throughput at 64 bytes (Table~\ref{table:handoff}).
+
+\textit{[Derived]} At sixteen workers the two sequential-fit medians differed by a factor of $12.35$ (Table~\ref{table:rates}). The experiments differ in live count, reuse distance and collection procedure. On this trace the ordering held under both policies. Predicting the size of the gap for a particular application requires a workload that reflects its object lifetimes and reuse pattern.
+
+\paragraph{Data and reproducibility.}
+\textit{[Measured]} The companion repository contains 147 timing rows in \nolinkurl{benchmark/shared-memory.csv} and 175 in \nolinkurl{benchmark/shared-memory-ablation.csv}. Section~\ref{section:provenance} identifies the rows behind each table. The benchmark guide gives build commands, fingerprints and a procedure to recover the round and row of each reported quartile.
+
+\paragraph{Writing and research tools.}
+OpenAI Codex assisted with implementation, experimental setup and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.

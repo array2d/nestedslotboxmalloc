@@ -1,0 +1,109 @@
+\section{Evaluation}\label{section:evaluation}
+
+\subsection{How much does occupancy change the comparison?}
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{\input{shared-memory-throughput.tex}}
+\caption{Fixing the total object count narrows the gap for sequential fit. \textit{[Measured]} Each marker shows the median of seven rates from Table~\ref{table:rates}. The horizontal ticks double the process count. The vertical scale is logarithmic. Labels at the right give the sixteen-process medians.}
+\Description{Sequential fit leads with one worker. Nested slot boxes lead at two, four, eight and sixteen workers in both panels. At sixteen workers sequential fit rises from 0.051 to 0.633 million replacements per second between panels.}
+\label{figure:rates}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Sequential fit leads at one worker and nested slot boxes lead at all higher measured counts. \textit{[Measured]} Rates are median (lower--upper quartile) in millions of replacements per second across all workers. Bold marks the highest median in each row. Each panel uses 105 runs.}
+\label{table:rates}
+\centering\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}rlll@{}}
+\toprule
+Processes & Nested slot boxes & Boost tree best fit & Boost sequential fit \\
+\midrule
+\multicolumn{4}{@{}l}{(a) 1,024 positions per worker} \\
+1 & 10.001 (9.963--10.024) & 3.731 (3.717--3.733) & \textbf{19.516 (19.453--19.550)} \\
+2 & \textbf{9.654 (9.587--9.672)} & 1.418 (1.387--1.434) & 0.504 (0.501--0.505) \\
+4 & \textbf{8.823 (8.794--8.868)} & 0.978 (0.975--0.984) & 0.252 (0.250--0.257) \\
+8 & \textbf{7.407 (7.345--7.474)} & 0.872 (0.867--0.878) & 0.122 (0.121--0.124) \\
+16 & \textbf{5.266 (5.259--5.398)} & 0.791 (0.787--0.794) & 0.051 (0.051--0.052) \\
+\midrule
+\multicolumn{4}{@{}l}{(b) 1,024 positions across the arena} \\
+1 & 9.932 (9.886--10.031) & 3.725 (3.681--3.732) & \textbf{19.346 (19.053--19.479)} \\
+2 & \textbf{9.804 (9.696--9.853)} & 1.450 (1.426--1.452) & 1.004 (0.992--1.030) \\
+4 & \textbf{9.375 (9.317--9.443)} & 0.983 (0.975--1.003) & 0.777 (0.770--0.779) \\
+8 & \textbf{8.525 (8.511--8.608)} & 0.881 (0.878--0.886) & 0.666 (0.661--0.668) \\
+16 & \textbf{6.552 (6.510--6.642)} & 0.811 (0.805--0.811) & 0.633 (0.631--0.635) \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\textit{[Measured]} The ordering in Figure~\ref{figure:rates} is the same under both policies. Sequential fit leads at one worker. Nested slot boxes lead at every higher count we tested. Their aggregate rate nevertheless falls as workers join the arena.
+
+\textit{[Derived]} In Table~\ref{table:rates}(a), sequential fit delivered $1.95$ times the nested slot box rate at one worker. At eight workers, nested slot boxes delivered $8.49$ times the tree best-fit rate and $60.62$ times the sequential-fit rate. At sixteen workers they retained only $52.65\%$ of their own one-worker rate. In panel (b) at sixteen workers they delivered $8.08$ times the rate of tree best fit, the faster Boost algorithm.
+
+\textit{[Derived]} The largest relative change between panels at sixteen workers occurs for sequential fit. Its median in panel (b) was $12.35$ times its median in panel (a). The ratio compares the same Boost algorithm across experiments. It uses the unrounded rates from round 7 in each group, which independently ranked fourth in both sets of seven runs (Section~\ref{section:provenance}).
+
+\textit{[Derived]} Equation~\eqref{equation:occupancy} gives 16,384 positions in panel (a) and 1,024 in panel (b) at sixteen workers. With groups of 16, each worker cycles back to a given position after 64 groups in (a) and four groups in (b). The two experiments also used different measurement sessions and ordering policies. We cannot isolate the effect of occupancy.
+
+\textit{[Inference]} A shorter free list could reduce the work of sequential fit. Testing that explanation would require observations of search lengths and lock waiting times. The driver records neither.
+
+\subsection{What do shared recent-box hints contribute?}
+
+\begin{table}[t]
+\caption{The build with hints has a higher median at every measured count. \textit{[Measured]} The two builds each contribute 35 runs. Rates use the units and quartiles of Table~\ref{table:rates}. \textit{[Derived]} Gain divides the difference in medians by the median without hints.}
+\label{table:hints}
+\centering
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
+\toprule
+Workers & Control & Without hints & Gain \\
+\midrule
+1 & 9.774 (9.675--9.977) & 8.709 (8.633--8.852) & 12.23\% \\
+2 & 9.657 (9.531--9.748) & 8.884 (8.737--8.894) & 8.70\% \\
+4 & 8.769 (8.601--8.874) & 8.315 (8.239--8.354) & 5.46\% \\
+8 & 7.386 (7.325--7.471) & 7.108 (7.048--7.141) & 3.91\% \\
+16 & 5.190 (5.168--5.276) & 4.944 (4.929--4.994) & 4.97\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textit{[Cited]} The variant in the benchmark guide makes \nolinkurl{nestedslotboxmalloc_remember_box} return immediately. The hint indices then remain zero, so both lookup and placement use the tree. The record layout, preferred-child policy, summaries and mutex remain unchanged. Each worker retains 1,024 objects. We alternate which build runs first across rounds.
+
+\textit{[Derived]} In Table~\ref{table:hints}, the gain was $12.23\%$ at one worker, $3.91\%$ at eight and $4.97\%$ at sixteen. The experiment cannot distinguish time saved by bypassing a traversal from changes in the sequence of placements. It provides no breakdown of the difference between allocators in Table~\ref{table:rates}.
+
+\subsection{When does sending an offset help?}
+
+\begin{table}[t]
+\caption{Copying wins at 64 bytes. Offsets win at both larger sizes. \textit{[Measured]} The 42 runs measure millions of verified transfers per second, shown as median (lower--upper quartile). \textit{[Derived]} The ratio divides the offset median by the copy median.}
+\label{table:handoff}
+\centering
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
+\toprule
+Bytes & Copy & Offset & Ratio \\
+\midrule
+64 & 3.202 (2.998--3.236) & 2.116 (2.052--2.227) & 0.66$\times$ \\
+4,096 & 1.204 (1.102--1.272) & 1.498 (1.359--1.531) & 1.24$\times$ \\
+65,536 & 0.083 (0.081--0.086) & 0.305 (0.298--0.314) & 3.68$\times$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textit{[Cited]} The driver's \nolinkurl{handoff} experiment transfers ownership between two processes. In the copy path the producer fills a private allocation, writes its contents to a pipe and releases it. The consumer reads the bytes into its own allocation. In the offset path the producer fills the shared Body directly and sends an eight-byte offset through the pipe. The consumer accesses the object in place. Both paths compare every byte against independently generated data, release the consumer's object and acknowledge every 64 transfers.
+
+Timing starts after the producer receives the readiness signal and ends when it receives the last acknowledgment. Each round transfers 65,536 objects of 64 bytes or 64~MiB of data at either larger size. This comparison uses nested slot boxes for the shared path and the ordinary process heap for the copy path.
+
+\textit{[Derived]} In Table~\ref{table:handoff}, the offset path achieved $0.66$ times the copy rate at 64 bytes. At 4,096 and 65,536 bytes the ratios were $1.24$ and $3.68$. These three sizes cannot locate a precise crossover. Allocation, writes, verification, pipe traffic, acknowledgments and release all contribute to the measured time.
+
+\subsection{When can an allocation fail?}\label{section:failures}
+
+\textit{[Measured]} We ran \nolinkurl{01_basic} and \nolinkurl{18_model_check} \texttt{8 50000} on an Apple M4 running macOS 26.3 with Apple Clang 21.0.0, C11, \texttt{-O3 -DNDEBUG}. Both passed. The latter runs deterministic boundary cases after the concurrent phases. The Linux test target runs \nolinkurl{18_model_check} \texttt{4 10000} and also exercises owner death. These are correctness checks, separate from the timing samples.
+
+\paragraph{Metadata exhaustion.}
+\textit{[Measured]} In \nolinkurl{check_node_exhaustion} a 2~MiB Body with a 968-byte node pool admitted a 512-byte object. After its release, an eight-byte request failed. A second 512-byte request succeeded at the original offset.
+
+\textit{[Derived]} Equations~\eqref{equation:span} and~\eqref{equation:rounding} put the root at level three. Two records suffice to reach level two. An eight-byte request needs a third record even with an empty Body. The pool holds only $\lfloor968/(480+2)\rfloor=2$.
+
+\paragraph{Disconnected slots.}
+\textit{[Derived]} In \texttt{0x80000000ffffffff}, an isolated high bit contributes no start for a run of 33 despite the presence of 32 adjacent low bits. Equation~\eqref{equation:bitmap} predicts a longest run of 32.
+
+\textit{[Measured]} In \nolinkurl{check_fragmented_slots}, each test word contains a run of length $m$ and an isolated high bit. The search rejected a run of $m+1$ for every tested start. \textit{[Derived]} For $1\leq m\leq62$ the loop covers $\sum_{m=1}^{62}(63-m)=1{,}953$ words.
+
+\paragraph{Loss of a lock owner.}
+\textit{[Measured]} In the Linux run, \nolinkurl{check_owner_death} forced a child to exit while holding the Head lock. The next process terminated with \texttt{SIGABRT}, and the next lock attempt reported \texttt{ENOTRECOVERABLE}. The test checks detection at that point. It does not establish data recovery.

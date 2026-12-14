@@ -1,0 +1,6 @@
+usr/include/nestedslotboxmalloc/*
+
+usr/lib/x86_64-linux-gnu/libnestedslotboxmalloc.so
+usr/lib/*/libnestedslotboxmalloc.so
+usr/lib/x86_64-linux-gnu/cmake/nestedslotboxmalloc-*/*
+usr/lib/*/cmake/nestedslotboxmalloc-*/*
