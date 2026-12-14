@@ -6,12 +6,13 @@ The answer matters when an application needs a data region free of allocator rec
 
 We split the arena into a \emph{Head} for allocation records and a \emph{Body} for application bytes. A box divides a contiguous interval into equal slots. One object can occupy a run of slots. A single slot can contain a smaller box. Indices and offsets let each process map the two regions independently. A parent whose children are leaves uses its child index storage for pairs of bitmaps. Additional groups of leaves draw from the same pool as parents.
 
-This arrangement separates two questions. How many objects fit when all metadata counts against a fixed budget? How does a shared tree behave when several processes update it? In particular, a process that releases its own objects may benefit from local reuse. A consumer releasing another process's objects exercises a different path in allocators with per-owner state~\cite{cxlalloc}. We measure both patterns.
+A single lock on the Head can serialize even two updates to disjoint leaves. Giving each leaf a separate lock word would increase the space needed to describe a 512-byte interval. We use a property of the partition itself. An object cannot enter a box from the left, so whether slot zero starts an object follows from the free and child masks. Its stored start bit can guard the other slot state. Protecting a box's contents still leaves a separate problem. A reader might retain its address while another process recycles the record.
 
+This paper makes three claims.
 \begin{enumerate}
-\item We derive the rounding bound relative to binary buddies and show why live intervals remain disjoint across mappings (Sections~\ref{section:model} and~\ref{section:allocation}).
-\item We account for the cost of sharing records between parents and leaves and test when finer rounding increases live capacity (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
-\item We compare six configurations under concurrent replacement and controlled handoff, varying which process releases the object (Tables~\ref{table:competition} and~\ref{table:release}).
+\item The partition determines the first start bit and permits a lock in a 16-byte leaf without weakening the interval invariant (Section~\ref{section:allocation}).
+\item Finer rounding increases capacity for some sizes under an equal metadata budget, while a box boundary can erase the benefit (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
+\item Independent boxes support concurrent replacement. The gain depends on the workload, especially whether another process verifies and releases the object (Tables~\ref{table:competition}, \ref{table:duration} and~\ref{table:release}).
 \end{enumerate}
 
-Evidence labels apply to the passage or table they introduce. \textit{[Measured]} identifies observations and sample summaries, \textit{[Derived]} identifies calculations and deductions, and \textit{[Cited]} identifies implementation or literature evidence. We mark untested explanations as \textit{[Inference]}. Section~\ref{section:provenance} maps timing results to input rows.
+We distinguish measurements, derivations and cited implementation facts throughout. Section~\ref{section:provenance} maps each experiment to its data.

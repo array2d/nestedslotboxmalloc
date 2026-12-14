@@ -2,7 +2,7 @@
 
 \subsection{Selecting a run}
 
-\textit{[Cited]} In \nolinkurl{nestedslotboxmalloc.h}, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
+\textit{[Cited]} In each box, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
 
 \textit{[Derived]} Let $T=F\lor S\lor J$. For a start $s$ with $S_s=1$, the next boundary $e$ and the run length $m$ are
 \begin{equation}\label{equation:boundary}
@@ -20,34 +20,39 @@ R_m&=\bigwedge_{i=0}^{m-1}(F\gg i),\\
 R_{2m}&=R_m\wedge(R_m\gg m).
 \end{aligned}
 \end{equation}
-The first identity excludes runs crossing a boundary. The second doubles the run length tested in one step. For other lengths the implementation intersects two overlapping runs. It chooses the highest set bit of $R_m$. When the free bits already form a single interval, its upper boundary and the requested length give the same start directly.
+The first identity excludes runs crossing a boundary. The second doubles the run length tested in one step. For other lengths the implementation intersects two overlapping runs. It chooses the highest set bit of $R_m$.
 
-A nodehead advertises the maximum of its own longest usable run and its children's capacities. A pair $(k,m)$ encodes capacity in lexicographic order because one slot at level $k+1$ spans more bytes than the longest legal run at level $k$. A small summary rules out a subtree. A large one can still require new nodeheads.
+\subsection{One lock bit per box}
 
-\subsection{Searching and updating the tree}
+\textit{[Derived]} Slot zero cannot be an interior slot. Either it is free, it names a child, or an object starts there. While holding the box lock a process can reconstruct its logical start bit using
+\begin{equation}\label{equation:first}
+S_0=\neg(F_0\lor J_0).
+\end{equation}
+The physical word stores $S_1,\ldots,S_{63}$ and a lock bit at position zero. A process sets the lock bit with an acquire compare-and-exchange. It publishes the updated starts and clears the bit with one release store. A leaf thus keeps its two words even when processes update different leaves at the same time.
 
-\textit{[Cited]} The search order is defined by \nolinkurl{nestedslotboxmalloc_place_object} and \nolinkurl{nestedslotboxmalloc_find_allocation}. A process first checks the size bound and computes $(k,m)$ using Equation~\eqref{equation:rounding}. It then holds the process-shared Head mutex across the following steps.
+\paragraph{Traversals and record lifetime.}
+\textit{[Cited]} A traversal borrows one of 32 access records in the shared Head. Each has a process-shared mutex and a recent Body offset for each of the lowest three levels. On Linux the current logical processor determines where a search for an available record begins. A traversal can borrow any record and blocks if all are busy. The offsets guide the order of a search from the root. They grant no ownership and remain safe as hints after reuse because traversal follows the current child links.
+
+\paragraph{Placement.}
+The following steps describe one search for $(k,m)$ from Equation~\eqref{equation:rounding}.
 \begin{enumerate}
-\item Try the shared recent box at level $k$ when one is recorded. For each of the lowest three levels the Head stores a record index and a Body offset. A nested leaf uses its parent index and its own offset.
-\item If necessary, search from the root when its summary permits the request. At the target level, try a run. At higher levels, visit qualifying children in cyclic order starting with the preferred child. A successful child becomes the preferred one.
-\item When no existing child succeeds, subdivide the lowest free slot if the pool can supply the entire missing path. A new path from $j>2$ needs $j-\max(k,2)$ parent or target records. Its first leaf fits inline. Within an existing level-two box the search also checks whether a free slot needs a new group record (Section~\ref{section:leaves}).
-\item If placement fails, let the search return before reclaiming empty descendants from the leaves upward. Retry from the root once if reclamation freed any parent slots.
+\item Above level $k$, read the child mask with acquire ordering. Visit the indicated children cyclically from the preferred slot. A failed child search leaves the parent available to other traversals.
+\item At level $k$, read $F$ and test Equation~\eqref{equation:bitmap}. If a candidate exists, lock that box. Recompute the candidate if $F$ changed. On success clear the run in $F$, record its start and unlock. An existing child requires no update to its ancestors.
+\item When no child succeeds and a higher box has a free slot, lock that box and inspect its available slots again. Build the missing path in the lowest available slot. A shared pool mutex protects record allocation and rollback. Initialize the child and its first object before publishing the child bit with release ordering. A failed construction returns unlinked records to the pool.
 \end{enumerate}
+A valid release follows the unique path to the offset, locks its box, reconstructs $S_0$ and restores the run from Equation~\eqref{equation:boundary}. The parent keeps its child even when the last object disappears. Neither placement in an existing box nor release propagates a capacity summary.
 
-Placement clears the selected free bits and sets a single start bit. Release applies Equation~\eqref{equation:boundary}, restores the free bits and clears that start. Both operations propagate changes in available capacity until a summary stops changing or the root is reached. Successful tree searches and releases update eligible recent-box hints. Before recycling a record, reclamation invalidates any hint naming it. Waiting for the search to return prevents a suspended recursive call from retaining a reference to a recycled record.
-
-\textit{[Derived]} All processes use the same hints. A lookup begins at a hinted record if its interval contains the offset, or at the root otherwise. Equation~\eqref{equation:address} determines a unique path through at most $K$ boxes. The final test requires slot alignment and a start bit. Allocation can visit siblings. With fixed fan-out, a full search can visit all $M$ active nodes, and a reclamation pass can visit them again. This $O(M)$ bound on search visits excludes waiting for the mutex.
+\paragraph{Reclamation.}
+If an initial search fails, the caller releases its access record and takes all access records in increasing order. It removes empty descendants from the bottom up and returns unused groups to the pool. It then retries once while holding the records. Taking all records excludes any traversal that could still dereference a detached child. Releasing the original record first avoids a cycle between two reclaimers. This path pauses all other traversals.
 
 \subsection{Why live intervals stay disjoint}
 
-\textit{[Derived]} Assume an initially empty tree, intact metadata, serialized operations and a single authorized release after each object's last use. Within a box, free slots, child slots and live object runs partition its slots. This holds in an empty root. Placement consumes only free slots by Equation~\eqref{equation:bitmap}. Subdivision transfers exactly one free interval to a child whose slots partition that interval. Release returns the run identified by a live start marker. Reclamation returns a child interval only after its last object and last child have gone.
+\textit{[Derived]} Assume intact metadata, one initialized arena and one authorized release after each object's last use. Free slots, child slots and object runs initially partition each box. Inside a box, only the lock holder can change this partition. Placement rechecks the free mask under the lock. Release restores exactly the run whose start it consumes. A published child occupies one previously free slot, and the acquire read of its bit makes the initialized link visible. Reclamation removes a child only when empty and unreachable by concurrent traversals.
 
-By induction over transitions, the partition holds in every box. For any two objects, consider the deepest box common to their paths. They occupy disjoint runs there, follow distinct child slots, or one follows a child slot outside the other's run. Every descendant interval remains within its parent slot. Translation by a process's local base preserves disjointness. This argument establishes safety for valid operations. It gives no guarantee that a request will find space.
+For two live objects, consider the deepest box common to their paths. Their runs there are disjoint, they enter distinct children, or one object lies outside the child that contains the other. Every descendant stays inside its parent slot. Induction on depth then gives disjoint intervals in the Body. Changing the local base in Equation~\eqref{equation:address} preserves this property.
 
-The mutex protects allocation, release and capacity queries. A capacity query gives a snapshot. The application must publish the initialized bytes through a synchronized channel and arrange for the last reader to finish before release. For example, after release of A in Figure~\ref{figure:tree}, another object could acquire the same offset. A delayed message carrying that offset alone cannot distinguish the two lifetimes.
+\textit{[Derived]} Lookup and release visit at most $K$ boxes. With fixed fan-out, placement may examine all $M$ active boxes, reclaim and search again. The worst-case visit count is $O(M)$ excluding synchronization delays. No bound on waiting follows from this argument. A size query gives a snapshot. The application must synchronize Body reads and writes and prevent a stale offset from outliving its object.
 
 \subsection{Failure contract}
 
-\textit{[Cited]} The allocation entry point returns a distinguished failure value when no placement succeeds. The Body can have enough free bytes while the Head lacks a record or the box lacks a contiguous run. Section~\ref{section:failures} tests each case separately.
-
-On Linux the allocator uses a robust process-shared mutex. When the next acquirer detects owner death, \nolinkurl{nestedslotboxmalloc_lock} unlocks without marking the mutex consistent and aborts. Detection cannot reconstruct partially updated metadata. On macOS a waiter may remain blocked. The application must supervise participants and rebuild an affected arena from a consistent source.
+\textit{[Cited]} Allocation reports failure if no placement succeeds. A shortage of records or a fragmented box can prevent allocation even when enough bytes remain. On Linux the access and pool mutexes are robust. A process waiting on a box periodically probes the access mutexes for abandoned owners. Detecting owner death marks the shared Head unusable and aborts the caller. Detection may be delayed and the lock bit carries no undo information. On macOS a waiter may remain blocked. The application must supervise participants and rebuild a damaged arena from a consistent source.

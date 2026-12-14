@@ -1,11 +1,12 @@
 \section{Conclusion}\label{section:conclusion}
 
-\textit{[Derived]} A pair of bitmaps records a leaf, but the dense cost also includes parents, shared records and pool headers. For the 128~MiB Body of Equation~\eqref{equation:cost}, this cost is 20.55 bytes per leaf before the prefix and alignment. At equal budgets, nested slot boxes hold $31.25\%$ more 23-byte objects than a binary buddy and the same number of 257-byte objects (Table~\ref{table:density}). Whether another run fits inside the box determines whether reduced padding helps.
+\textit{[Derived]} A box boundary makes one start bit redundant. Reusing it for synchronization keeps the leaf state at 16 bytes. Including parents and pool headers, the dense layout costs 18.28 bytes per leaf before the prefix and alignment (Equation~\eqref{equation:cost}). At equal budgets, it holds $31.25\%$ more 23-byte objects than binary buddy. For 257-byte objects both layouts put one object in each 512-byte interval (Table~\ref{table:density}).
 
-\textit{[Measured]} At sixteen workers the compact layout reached 6.179 million replacements per second against 0.814 for the locked buddy and 170.583 for Cxlalloc (Table~\ref{table:competition}). When a consumer released every object, Cxlalloc and Boost sequential fit led nested slot boxes at all four sizes (Table~\ref{table:release}). Keeping allocation records outside the data region and supporting independent mappings can matter to an application even where a different allocator delivers more throughput.
+\textit{[Measured]} Sixteen workers completed 30.104 million mixed replacements per second with Nested Slot Boxes and 153.940 with Cxlalloc. Extending the window to two seconds widened that gap (Tables~\ref{table:competition} and~\ref{table:duration}). A consumer verifying and releasing 600-byte objects reached 5.158 million transfers per second with Nested Slot Boxes, behind Cxlalloc and Boost sequential fit (Table~\ref{table:release}). The design permits independent updates to shared allocation state while leaving the Body and the decision to release an object under application control.
 
 \paragraph{Data and reproducibility.}
-\textit{[Measured]} The companion benchmark directory contains the six-way driver, commands and 936 timing observations. The files \nolinkurl{leaf-capacity.csv} and \nolinkurl{leaf-throughput.csv} add 40 capacity and 140 timing rows. The historical controls contribute 147 timing rows from \nolinkurl{shared-memory.csv} and 175 from \nolinkurl{shared-memory-ablation.csv}. Section~\ref{section:provenance} identifies the source of each table.
+The companion benchmark directory provides the driver, build and execution commands, 1,008 timing observations for the six configurations, 72 capacity observations, and 280 measurements of the synchronization change. Section~\ref{section:provenance} identifies the corresponding data files.
 
-\paragraph{Writing and research tools.}
-OpenAI Codex assisted with implementation, experimental setup and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.
+\begin{acks}
+OpenAI Codex assisted with implementation, experiment design and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.
+\end{acks}

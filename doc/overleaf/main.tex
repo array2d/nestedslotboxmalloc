@@ -10,10 +10,10 @@
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-How many objects can processes share when all allocation records must fit outside the data region?
-Nested slot boxes identify objects by offset and store leaf bitmaps in records shared with parent boxes.
-\textit{[Measured]} With equal metadata budgets and 128~MiB of data space, nested slot boxes held 5,505,024 live 23-byte objects and a binary buddy allocator held 4,194,304, while both held 262,144 objects of 257 bytes.
-\textit{[Measured]} On one Linux host with sixteen workers releasing their own objects, nested slot boxes completed 6.179 million mixed-size replacements per second, ahead of the mutex-protected buddy at 0.814 and behind Cxlalloc at 170.583.
+Sharing a data region without placing allocator records in it requires both a compact external representation and a way for processes to update it concurrently.
+Nested Slot Boxes uses the fact that an object cannot cross a box boundary to encode a lock in an existing bitmap and keep each leaf at 16 bytes.
+\textit{[Measured]} With equal external metadata budgets and 128~MiB of data, this representation held 5,505,024 objects of 23 bytes versus 4,194,304 for binary buddy, while both held 262,144 objects of 257 bytes.
+On one Linux host, its median mixed replacement rate rose from 10.772 to 30.104 million per second from one to sixteen processes, behind Cxlalloc at 153.940, and its two-process pipeline verified and released 5.158 million 600-byte objects per second.
 \end{abstract}
 \keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
 \maketitle

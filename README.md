@@ -6,7 +6,22 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-[One lock bit per box](benchmark/README.md#one-lock-bit-per-box) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) covers the allocation model and the [previous implementation](https://github.com/array2d/nestedslotboxmalloc/tree/df30580) with one Head mutex.
+[One lock bit per box](benchmark/README.md#one-lock-bit-per-box) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how slot zero supplies the lock bit, when records can be recycled and where synchronization still limits progress.
+
+## Shared-memory performance
+
+Median millions of operations per second over twelve runs on one Intel Core i9-9900KF. The first two columns measure mixed-size replacements. The last column includes a producer writing 600-byte objects and a consumer verifying and releasing them.
+
+| Allocator | 1 process | 16 processes | 600 bytes, consumer release |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 10.772 | 30.104 | 5.158 |
+| Binary buddy | 2.503 | 0.742 | 3.296 |
+| Cxlalloc | 31.355 | 153.940 | 7.307 |
+| Lightning | 7.467 | 5.665 | 1.299 |
+| Boost tree best fit | 4.508 | 0.673 | 4.916 |
+| Boost sequential fit | 25.137 | 0.640 | 6.878 |
+
+The [benchmark report](benchmark/README.md#six-shared-memory-configurations) gives both two-second controls, the smaller fixed-count windows and the exact [raw observations](benchmark/shared-allocator-comparison.csv). Binary buddy uses a process-shared mutex. Lightning measures an adapted allocator extract. All six use local shared memory.
 
 ## How a nested slot box works
 
