@@ -1,0 +1,11 @@
+\section{Conclusion}\label{section:conclusion}
+
+A shared tree of slot bitmaps can describe an arena without placing allocator records in the data region. The resulting offsets survive remapping. The caller must still size the node pool and coordinate object lifetimes. A single extra byte can double an object's reserved capacity at the boundary in Figure~\ref{figure:rounding}.
+
+On the measured host and trace, sequential fit led at one worker. Nested slot boxes led at two, four, eight and sixteen under both live-set policies, even as their own throughput declined. At sixteen workers the fixed-total sequential-fit median was $12.35$ times the per-worker median (Table~\ref{table:rates}). A useful comparison for an application therefore needs its live-set rule as well as its worker count. Table~\ref{table:handoff} adds a second consideration for producers and consumers. Passing an offset was beneficial at the two larger sizes and cost throughput at 64 bytes.
+
+\paragraph{Data and reproducibility.}
+The accompanying repository contains 147 runs in \nolinkurl{benchmark/shared-memory.csv} and 175 in \nolinkurl{benchmark/shared-memory-ablation.csv}. The first file contains the per-worker comparison and the pipe transfers. The second contains the fixed-total comparison and the hint experiment. The benchmark guide records the build commands, source and data fingerprints, variant definitions and calculation of quartiles for all 46 groups.
+
+\paragraph{Writing and research tools.}
+OpenAI Codex assisted with implementation, experimental setup and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.

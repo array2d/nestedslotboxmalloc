@@ -6,22 +6,22 @@
 \fill[white] (0,0) rectangle (560,247);
 \node[anchor=west,font=\sffamily\bfseries] at (20,227) {Reserved bytes};
 \node[anchor=east,text=slate] at (540,227) {Requests from 481 to 544 bytes};
-\foreach \height/\amount in {51/488,81/496,111/504,141/512,195/1024}{
-  \draw[slate!20] (55,\height) -- (525,\height);
-  \node[anchor=east,text=slate] at (45,\height) {\amount};
+\foreach \stepPosition/\amount in {51/488,81/496,111/504,141/512,195/1024}{
+  \draw[slate!20] (55,\stepPosition) -- (525,\stepPosition);
+  \node[anchor=east,text=slate] at (45,\stepPosition) {\amount};
 }
 \draw[slate] (55,207) -- (55,172) -- (59,169) -- (51,166) -- (55,163) -- (55,41) -- (525,41);
-\foreach \position/\size in {55/481,107/488,167/496,227/504,286/512,406/528,525/544}{
+\foreach \position/\requestSize in {55/481,107/488,167/496,227/504,286/512,406/528,525/544}{
   \draw[slate] (\position,41) -- (\position,37);
-  \node[text=slate] at (\position,26) {\size};
+  \node[text=slate] at (\position,26) {\requestSize};
 }
-\foreach \start/\finish/\height in {55/107/51,115/167/81,174/227/111}{
-  \draw[teal,very thick] (\start,\height) -- (\finish,\height);
-  \fill[teal] (\start,\height) circle (2.2pt) (\finish,\height) circle (2.2pt);
+\foreach \start/\finish/\stepPosition in {55/107/51,115/167/81,174/227/111}{
+  \draw[teal,very thick] (\start,\stepPosition) -- (\finish,\stepPosition);
+  \fill[teal] (\start,\stepPosition) circle (2.2pt) (\finish,\stepPosition) circle (2.2pt);
 }
 \draw[copper,very thick] (234,141) -- (286,141) (294,195) -- (525,195);
-\foreach \position/\height in {234/141,286/141,294/195,525/195}{
-  \fill[copper] (\position,\height) circle (2.2pt);
+\foreach \position/\stepPosition in {234/141,286/141,294/195,525/195}{
+  \fill[copper] (\position,\stepPosition) circle (2.2pt);
 }
 \node[anchor=west,text=teal,font=\sffamily\bfseries] at (73,122) {8-byte slots};
 \node[anchor=west,text=copper,font=\sffamily\bfseries] at (329,128) {512-byte slots};

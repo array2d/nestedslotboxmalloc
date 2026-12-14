@@ -1,0 +1,13 @@
+\section{Related work}\label{section:related}
+
+\paragraph{Placement policy and workload.}
+Wilson and colleagues distinguish allocation policy from the mechanism used to implement it and examine the assumptions behind synthetic traces~\cite{wilson}. In our design the bitmap tests candidate runs, while the preference for high object slots and low child slots determines placement. A workload concentrated just above 512 bytes pays a different rounding cost from one just below it, even with the same number of objects. Figure~\ref{figure:rounding} makes this sensitivity explicit.
+
+\paragraph{External metadata.}
+Bonwick and Adams use external boundary tags in Vmem to manage resources that may be unable to hold allocator records~\cite{vmem}. Our Body can store bytes, but the application reserves all of them for payloads. The two designs differ in what an external record describes. A Vmem boundary tag describes a segment. A nodehead describes a fixed subdivision that can contain several live runs and child boxes. Subdividing an interval can therefore exhaust metadata even when the interval itself is empty.
+
+\paragraph{Cross-owner release.}
+Hoard organizes storage into per-processor heaps and a global heap, moving superblocks between them~\cite{hoard}. BatchIt groups remote deallocations destined for the same slab in message-passing allocators~\cite{batchit}. Here a consumer updates a shared tree directly under the Head mutex. No process has a private reserve or a queue of releases to drain. This design also puts unrelated releases under the same lock. The groups of 16 in Section~\ref{section:experiments} describe the driver's access order. Each individual release still acquires the lock.
+
+\paragraph{Managed shared segments.}
+Boost.Interprocess provides both a sequential list and a size-ordered tree for managed segments~\cite{boost}. The adapter uses segment-relative handles so that the driver can store an integer for each live position in all three configurations. The timed comparison uses the two Boost algorithms because both can serve multiple processes in a single arena. We make no throughput comparison against Vmem, Hoard or BatchIt.

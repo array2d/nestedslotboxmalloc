@@ -20,7 +20,9 @@ The table reports **millions of object replacements per second** across all work
 
 **At eight processes**, nestedslotboxmalloc’s throughput was 8.49× that of `rbtree_best_fit` and 60.62× that of `simple_seq_fit`. Its own throughput fell from 10.00 million at one process to 5.27 million at sixteen. One mutex still serializes updates to the Head. Each additional worker also adds 1,024 live objects, so this experiment cannot isolate the cost of lock contention.
 
-The [paper](../doc/shared-memory-allocation.md#5-evaluation) repeats this comparison with 1,024 live objects across the entire arena. The ranking stays the same. At sixteen workers, sequential fit reaches 0.633 million replacements per second in that experiment, compared with 0.051 million here. The [additional samples](shared-memory-ablation.csv) also cover a build with shared recent-box hints disabled.
+The [paper](../doc/overleaf/sections/05-evaluation.tex) repeats this comparison with 1,024 live objects across the entire arena. The ranking stays the same. At sixteen workers, sequential fit reaches 0.633 million replacements per second in that experiment, compared with 0.051 million here. The [additional samples](shared-memory-ablation.csv) also cover a build with shared recent-box hints disabled.
+
+![Median replacement rates with a fixed per-worker or aggregate object count](../doc/overleaf/extra/shared-memory-throughput.svg)
 
 ### How the allocators manage shared space
 
@@ -126,6 +128,95 @@ taskset -c 0-15 build/comparison/benchmark/shared-memory > build/comparison/shar
 ```
 
 In [shared-memory.csv](shared-memory.csv), a zero in `object_bytes` denotes a mixed-size trace. Group by operation, process count and object size. Each sample reports `objects * 1000 / elapsed_nanoseconds` in millions of objects per second. For the handoff rows, the two processes are one producer and one consumer.
+
+<details>
+<summary>Source and data fingerprints (SHA-256)</summary>
+
+```text
+e2d2620bfba44fb7baa52a6f513faba3cf8bb20af5c44ddb026c46f603865051  include/nestedslotboxmalloc/nestedslotboxmalloc.h
+3e1cf6d46b4e75d56d1a57f7097f71e1634cf0852a850939c7dbdd6b6682685e  build/dependencies/include/blockmalloc/blockmalloc.h
+8423d981d1ccf4c1e8f77a6349337cd2982fcc7551bbc622ac012859b06cef00  benchmark/shared-memory.c
+53d96b3f6a8b344e5c88cad3931ca50a4596fccc14a1f33689adecc4940dea5b  benchmark/boost-interprocess.cpp
+9ff302b4ee2bb8b3f03aba679bf35541e792aa8ca60ed3e197fb50b2d506b358  benchmark/shared-memory.csv
+c851e791557a3a36cd7aec57fe25360e97292b03bed9a8e2d8e57b26d089bd3d  benchmark/shared-memory-ablation.csv
+```
+
+These identify the source snapshot used for the additional experiments and the data analyzed here. The original Boost run predates the four-argument native initializer. The Boost path uses its own external buffer.
+
+</details>
+
+### Fixed-total and hint experiments
+
+The Bash recipe below builds temporary variants from the same source files. The fixed-total build splits 1,024 live positions evenly across workers and runs one worker count at a time. The hint experiment changes only the body of `nestedslotboxmalloc_remember_box` in a temporary copy of the header. The driver accepts a round number so the shell can alternate the builds. Both variants omit the pipe experiments. Compilation and all 175 additional samples took 94.355 seconds of wall time on the evaluation host, with dependencies already available. This duration is separate from the per-sample timers.
+
+<details>
+<summary>Run the additional experiments and write build/shared-memory-ablation.csv</summary>
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+header=include/nestedslotboxmalloc/nestedslotboxmalloc.h
+mkdir -p "$work/without/nestedslotboxmalloc"
+sed '/^    if (level > 3) return;$/s/.*/    return;/' "$header" > "$work/without/nestedslotboxmalloc/nestedslotboxmalloc.h"
+flags=(-O3 -DNDEBUG -pthread)
+for mode in control without; do
+  cc "${flags[@]}" -std=c11 -fPIC -shared -I"$work/$mode" -Iinclude \
+     -Ibuild/dependencies/include src/nestedslotboxmalloc.c -o "$work/$mode.so"
+done
+sed -e 's/int main(void)/int main(int count, char **arguments)/' \
+    -e 's/unsigned round = 1; round <= 7/unsigned round = atoi(arguments[1]); round <= (unsigned)atoi(arguments[1])/' \
+    -e '/^        const size_t sizes\[\] = {64, 4096, 65536};/,/^        }/d' \
+    benchmark/shared-memory.c > "$work/driver.c"
+cc "${flags[@]}" -std=c11 -Iinclude -c "$work/driver.c" -o "$work/driver.o"
+for mode in control without; do
+  cc "${flags[@]}" "$work/driver.o" "$work/$mode.so" -o "$work/$mode-test"
+done
+c++ "${flags[@]}" -c benchmark/boost-interprocess.cpp -o "$work/boost.o"
+for workers in 1 2 4 8 16; do
+  sed -e "s/live_count = 1024/live_count = $((1024 / workers))/" \
+      -e "s/workers = 1; workers <= maximum_workers/workers = $workers; workers <= $workers/" \
+      "$work/driver.c" > "$work/fixed.c"
+  cc "${flags[@]}" -std=c11 -Iinclude -DCOMPARE_BOOST_INTERPROCESS \
+     -c "$work/fixed.c" -o "$work/fixed.o"
+  c++ "${flags[@]}" "$work/fixed.o" "$work/boost.o" "$work/control.so" -o "$work/fixed-$workers"
+done
+sample() {
+  taskset -c 0-15 "$work/$1" "$round" | sed "1d;s/^/$2,/"
+}
+{
+  echo 'experiment,round,operation,processes,object_bytes,objects,elapsed_nanoseconds,million_objects_per_second'
+  for round in {1..7}; do
+    order=(control without)
+    if (( round % 2 == 0 )); then order=(without control); fi
+    for mode in "${order[@]}"; do sample "$mode-test" "$mode"; done
+    for workers in 1 2 4 8 16; do sample "fixed-$workers" fixed_total; done
+  done
+} > build/shared-memory-ablation.csv
+```
+
+</details>
+
+### Recompute the paper tables
+
+The repository includes all 322 timing rows used in the paper. The two data files together contain 46 groups of seven rounds. The original file uses `operation`, `processes` and `object_bytes` as a group key. The additional file adds `experiment`. The following Python program prints each group’s median and quartiles before rounding. See the [experimental design](../doc/overleaf/sections/04-experimental-design.tex) for the estimator and the [results](../doc/overleaf/sections/05-evaluation.tex) for the tables.
+
+```python
+import csv
+from collections import defaultdict
+from pathlib import Path
+
+groups = defaultdict(list)
+for path in Path("benchmark").glob("shared-memory*.csv"):
+    with path.open() as samples:
+        for row in csv.DictReader(samples):
+            key = (row.get("experiment", "original"), row["operation"],
+                   int(row["processes"]), int(row["object_bytes"]))
+            rate = 1000 * int(row["objects"]) / int(row["elapsed_nanoseconds"])
+            groups[key].append(rate)
+for key, rates in sorted(groups.items()):
+    rates.sort()
+    print(key, rates[3], rates[1], rates[5])
+```
 
 ### Original heap and shared-arena samples
 

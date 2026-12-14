@@ -1,0 +1,58 @@
+\begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
+\definecolor{ink}{HTML}{17324A}
+\definecolor{nested}{HTML}{1756A5}
+\definecolor{tree}{HTML}{A63D07}
+\definecolor{sequential}{HTML}{007568}
+\tikzset{nestedLine/.style={nested,thick},treeLine/.style={tree,thick,dashed},sequentialLine/.style={sequential,thick,dotted}}
+\newcommand{\nestedMarker}[2]{
+  \fill[nested] (#1,#2) circle (2.9pt);
+}
+\newcommand{\treeMarker}[2]{
+  \fill[tree] (#1,#2) ++(-2.5,-2.5) rectangle +(5,5);
+}
+\newcommand{\sequentialMarker}[2]{
+  \fill[sequential] (#1,#2) ++(0,3.4) -- +(3,-5.8) -- +(-3,-5.8) -- cycle;
+}
+\newcommand{\throughputSeries}[5]{
+  \foreach \rate [count=\sample from 0] in {#3,#4}{
+    \pgfmathsetmacro{\horizontal}{40+43*\sample}
+    \pgfmathsetmacro{\vertical}{38+24*ln(\rate/0.04)}
+    \coordinate (sample\sample) at (\horizontal,\vertical);
+    #2{\horizontal}{\vertical}
+  }
+  \draw[#1Line] (sample0) -- (sample1) -- (sample2) -- (sample3) -- (sample4);
+  \node[anchor=west,text=#1,font=\sffamily\bfseries] at ([xshift=8pt,yshift=#5pt]sample4) {#4};
+}
+\fill[white] (0,0) rectangle (560,269);
+\foreach \position/\series/\marker/\algorithm in {30/nested/\nestedMarker/Nested slot boxes,220/tree/\treeMarker/Tree best fit,393/sequential/\sequentialMarker/Sequential fit}{
+  \edef\styleName{\series Line}
+  \draw[\styleName] (\position,256) -- +(31,0);
+  \marker{\position+15.5}{256}
+  \node[anchor=west,font=\sffamily\bfseries] at (\position+37,256) {\algorithm};
+}
+\node at (280,235) {Million replacements per second (logarithmic scale)};
+\foreach \panel in {0,280}{
+  \begin{scope}[xshift=\panel pt]
+    \fill[ink!4] (33,38) rectangle (218,198);
+    \foreach \tick in {0.05,0.1,0.2,0.5,1,2,5,10,20}{
+      \pgfmathsetmacro{\vertical}{38+24*ln(\tick/0.04)}
+      \draw[ink!16] (33,\vertical) -- (218,\vertical);
+      \node[anchor=east] at (28,\vertical) {\tick};
+    }
+    \foreach \workers [count=\sample from 0] in {1,2,4,8,16}{
+      \node at (40+43*\sample,28) {\workers};
+    }
+    \node at (126,11) {Worker processes};
+  \end{scope}
+}
+\node[font=\sffamily\bfseries] at (139,214) {(a) 1,024 live objects per worker};
+\node[font=\sffamily\bfseries] at (419,214) {(b) 1,024 live objects in total};
+\throughputSeries{nested}{\nestedMarker}{10.001,9.654,8.823,7.407}{5.266}{0}
+\throughputSeries{tree}{\treeMarker}{3.731,1.418,0.978,0.872}{0.791}{0}
+\throughputSeries{sequential}{\sequentialMarker}{19.516,0.504,0.252,0.122}{0.051}{0}
+\begin{scope}[xshift=280pt]
+\throughputSeries{nested}{\nestedMarker}{9.932,9.804,9.375,8.525}{6.552}{0}
+\throughputSeries{tree}{\treeMarker}{3.725,1.450,0.983,0.881}{0.811}{4}
+\throughputSeries{sequential}{\sequentialMarker}{19.346,1.004,0.777,0.666}{0.633}{-4}
+\end{scope}
+\end{tikzpicture}

@@ -1,0 +1,20 @@
+\section{Introduction}\label{section:introduction}
+
+Consider a producer that writes a record to a shared file and a consumer that releases the record after processing it. A pointer supplied by the producer can name unrelated bytes in the consumer. An offset solves the addressing problem, but it leaves a second question open. How can the consumer return exactly the occupied interval without maintaining a private copy of the allocator's state?
+
+In some applications the data region must remain free of allocator records. An application may map metadata independently, for example, to give a process control over placement without granting it access to the payload. The two Boost.Interprocess algorithms we evaluate manage free space inside a shared segment~\cite{boost}. This layout places the allocator's records and the objects in the same mapping budget.
+
+We study a different arrangement. An arena has a \emph{Head} containing all allocation records and a \emph{Body} containing only application bytes. A box divides a contiguous interval into equal slots. The allocator can assign a run of slots to one object or subdivide an individual slot into another box. The tree consists of indices and offsets, so the Head and Body can move independently between processes.
+
+The policy exposes a useful tension. Narrow slots reduce rounding loss for small requests. Describing those slots requires additional records and lengthens some searches. Even with abundant free space in the Body, a request can fail when the Head has no room for another record. We examine both the cost of crossing a slot boundary and the behavior of the allocator under contention.
+
+The evaluation also addresses a measurement problem. A test that fixes the number of objects held by each worker increases the total live set as it adds workers. A slowdown can then reflect both contention and the amount of occupied storage. We repeat the test with a fixed total number of objects and report how the comparison changes.
+
+Our contributions are threefold.
+\begin{enumerate}
+\item We derive object offsets and rounding bounds from the slot hierarchy and show why valid operations preserve disjoint live intervals (Sections~\ref{section:model} and~\ref{section:allocation}).
+\item We compare three process-shared allocators under both live-set policies and quantify the sensitivity of their throughput to occupancy (Table~\ref{table:rates}).
+\item We separate the effect of recent-box hints from the cost of handing off an object to a different process (Tables~\ref{table:hints} and~\ref{table:handoff}).
+\end{enumerate}
+
+We distinguish measurements from derived quantities throughout. Tables report recorded runs unless marked otherwise. We compute ratios from unrounded rates. The model and algorithms describe the implementation under test.

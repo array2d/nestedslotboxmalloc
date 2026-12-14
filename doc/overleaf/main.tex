@@ -1,0 +1,31 @@
+\documentclass[sigplan,10pt,anonymous,nonacm]{acmart}
+\usepackage{amsmath}
+\usepackage{tikz}
+\citestyle{acmnumeric}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\setcopyright{none}
+
+\begin{document}
+\title[Nested Slot Boxes]{Nested Slot Boxes: A Hierarchical Bitmap Allocator for Process-Shared Memory}
+\author{Anonymous Author(s)}
+
+\begin{abstract}
+Two processes can share an allocation at different virtual addresses if they agree on its offset and on when its storage becomes reusable.
+We describe a fixed-capacity allocator that keeps a tree of slot bitmaps outside the data region and permits one process to release an object allocated by another.
+On one Linux host, Boost.Interprocess sequential fit led at one worker, while nested slot boxes led both Boost algorithms at every measured worker count from two to sixteen under two live-set policies.
+At sixteen workers, holding the aggregate object count fixed raised the sequential-fit median by a factor of $12.35$ relative to fixing the count per worker, so a comparison at a single occupancy can misstate the size of the gap.
+\end{abstract}
+\keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
+\maketitle
+
+\input{sections/01-introduction}
+\input{sections/02-model-and-representation}
+\input{sections/03-allocation-isolation-and-failure}
+\input{sections/04-experimental-design}
+\input{sections/05-evaluation}
+\input{sections/06-related-work}
+\input{sections/07-limitations}
+\input{sections/08-conclusion}
+\input{sections/09-references}
+
+\end{document}

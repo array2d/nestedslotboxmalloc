@@ -23,10 +23,10 @@
 \draw[slate!35] (18,177) -- (542,177);
 \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,159) {Inside the Head};
 \node[anchor=east,text=slate] at (542,159) {Offsets from $L$};
-\foreach \left/\width/\label/\amount in {18/87/Control/72,107/97/Pool record/64,206/70/Cache/40}{
-  \fill[bluewash] (\left,114) rectangle +(\width,30);
-  \node at (\left+\width/2,129) {\label};
-  \node[text=slate] at (\left+\width/2,102) {\amount\ bytes};
+\foreach \fieldPosition/\fieldWidth/\fieldName/\amount in {18/87/Control/72,107/97/Pool record/64,206/70/Cache/40}{
+  \fill[bluewash] (\fieldPosition,114) rectangle +(\fieldWidth,30);
+  \node at (\fieldPosition+\fieldWidth/2,129) {\fieldName};
+  \node[text=slate] at (\fieldPosition+\fieldWidth/2,102) {\amount\ bytes};
 }
 \fill[headblue] (278,114) rectangle (542,144);
 \node[text=white,font=\sffamily\bfseries] at (410,129) {Node pool \quad 4096 bytes};
@@ -35,13 +35,13 @@
 \node[text=white] at (53.5,57) {Headers};
 \fill[mist] (89,42) rectangle (138,72);
 \node at (113.5,57) {Gap};
-\foreach \index in {0,...,7}{
-  \fill[bluewash] (138+50.5*\index,42) rectangle +(49,30);
-  \node[text=headblue] at (162.5+50.5*\index,57) {\index};
+\foreach \nodeIndex in {0,...,7}{
+  \fill[bluewash] (138+50.5*\nodeIndex,42) rectangle +(49,30);
+  \node[text=headblue] at (162.5+50.5*\nodeIndex,57) {\nodeIndex};
 }
-\foreach \index in {0,1}{
-  \fill[headblue] (138+50.5*\index,42) rectangle +(49,30);
-  \node[text=white] at (162.5+50.5*\index,57) {\index};
+\foreach \nodeIndex in {0,1}{
+  \fill[headblue] (138+50.5*\nodeIndex,42) rectangle +(49,30);
+  \node[text=white] at (162.5+50.5*\nodeIndex,57) {\nodeIndex};
 }
 \foreach \position/\offset in {18/176,89/192,138/432,239/1392,542/4272}{
   \draw[ink] (\position,42) -- +(0,-5);

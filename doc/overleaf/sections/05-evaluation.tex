@@ -1,0 +1,88 @@
+\section{Evaluation}\label{section:evaluation}
+
+\subsection{How much does occupancy change the comparison?}
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{\input{shared-memory-throughput.tex}}
+\caption{Fixing the total object count narrows the gap for sequential fit. Each marker shows the median of seven measured rates from Table~\ref{table:rates}. The horizontal ticks double the process count. The vertical scale is logarithmic. Labels at the right give the sixteen-process medians.}
+\Description{Sequential fit leads with one worker. Nested slot boxes lead at two, four, eight and sixteen workers in both panels. At sixteen workers sequential fit rises from 0.051 to 0.633 million replacements per second between panels.}
+\label{figure:rates}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Sequential fit leads at one worker and nested slot boxes lead at all higher measured counts. Rates are median (lower--upper quartile) in millions of replacements per second across all workers. Bold marks the highest median in each row. Each panel uses 105 runs.}
+\label{table:rates}
+\centering\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}rlll@{}}
+\toprule
+Processes & Nested slot boxes & Boost tree best fit & Boost sequential fit \\
+\midrule
+\multicolumn{4}{@{}l}{(a) 1,024 positions per worker} \\
+1 & 10.001 (9.963--10.024) & 3.731 (3.717--3.733) & \textbf{19.516 (19.453--19.550)} \\
+2 & \textbf{9.654 (9.587--9.672)} & 1.418 (1.387--1.434) & 0.504 (0.501--0.505) \\
+4 & \textbf{8.823 (8.794--8.868)} & 0.978 (0.975--0.984) & 0.252 (0.250--0.257) \\
+8 & \textbf{7.407 (7.345--7.474)} & 0.872 (0.867--0.878) & 0.122 (0.121--0.124) \\
+16 & \textbf{5.266 (5.259--5.398)} & 0.791 (0.787--0.794) & 0.051 (0.051--0.052) \\
+\midrule
+\multicolumn{4}{@{}l}{(b) 1,024 positions across the arena} \\
+1 & 9.932 (9.886--10.031) & 3.725 (3.681--3.732) & \textbf{19.346 (19.053--19.479)} \\
+2 & \textbf{9.804 (9.696--9.853)} & 1.450 (1.426--1.452) & 1.004 (0.992--1.030) \\
+4 & \textbf{9.375 (9.317--9.443)} & 0.983 (0.975--1.003) & 0.777 (0.770--0.779) \\
+8 & \textbf{8.525 (8.511--8.608)} & 0.881 (0.878--0.886) & 0.666 (0.661--0.668) \\
+16 & \textbf{6.552 (6.510--6.642)} & 0.811 (0.805--0.811) & 0.633 (0.631--0.635) \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+Figure~\ref{figure:rates} shows the same ordering under both live-set policies. At one worker, sequential fit delivered $1.95$ times the throughput of nested slot boxes in Table~\ref{table:rates}(a). At eight workers, nested slot boxes delivered $8.49$ times the rate of tree best fit and $60.62$ times the rate of sequential fit. The lead under contention coincides with a decline in absolute throughput. At sixteen workers nested slot boxes retained only $52.65\%$ of their one-worker rate.
+
+At sixteen workers the two policies retain 16,384 and 1,024 positions respectively. Switching to the smaller live set raised the sequential-fit median by a factor of $12.35$. The nested slot box median rose from 5.266 to 6.552 million replacements per second. In Table~\ref{table:rates}(b), that rate is $8.08$ times the faster Boost rate, achieved by tree best fit. A comparison at a single occupancy would obscure how much the sequential-fit result depends on the workload.
+
+The fixed-total control also changes the interval between visits to a position. Shorter free lists could help sequential fit, but the measurements include neither list lengths nor mutex wait times. We cannot apportion the difference between search, synchronization and reuse.
+
+\subsection{What do shared recent-box hints contribute?}
+
+\begin{table}[t]
+\caption{Publishing hints raises the median at every measured count. The two builds each contribute 35 runs. Rates use the units and quartiles of Table~\ref{table:rates}. Gain divides the difference in medians by the median without hints.}
+\label{table:hints}
+\centering
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
+\toprule
+Workers & Control & Without hints & Gain \\
+\midrule
+1 & 9.774 (9.675--9.977) & 8.709 (8.633--8.852) & 12.23\% \\
+2 & 9.657 (9.531--9.748) & 8.884 (8.737--8.894) & 8.70\% \\
+4 & 8.769 (8.601--8.874) & 8.315 (8.239--8.354) & 5.46\% \\
+8 & 7.386 (7.325--7.471) & 7.108 (7.048--7.141) & 3.91\% \\
+16 & 5.190 (5.168--5.276) & 4.944 (4.929--4.994) & 4.97\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+We disabled publication of recent boxes by making the function that records them return immediately. The hint indices then remain zero, so both lookup and placement use the tree. The record layout, preferred-child policy, summaries and mutex remain unchanged. Each worker retains 1,024 objects. We alternate which build runs first across rounds.
+
+Table~\ref{table:hints} gives a gain of $12.23\%$ at one worker, $3.91\%$ at eight and $4.97\%$ at sixteen. A hint can shorten a traversal and change the box selected for a request. Future allocations then see different free runs. The experiment captures both effects. The size of the gain alone cannot account for the differences between allocators in Table~\ref{table:rates}.
+
+\subsection{When does sending an offset help?}
+
+\begin{table}[t]
+\caption{Copying wins at 64 bytes. Offsets win at both larger sizes. The 42 runs measure millions of verified transfers per second, shown as median (lower--upper quartile). The ratio divides the offset median by the copy median.}
+\label{table:handoff}
+\centering
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
+\toprule
+Bytes & Copy & Offset & Ratio \\
+\midrule
+64 & 3.202 (2.998--3.236) & 2.116 (2.052--2.227) & 0.66$\times$ \\
+4,096 & 1.204 (1.102--1.272) & 1.498 (1.359--1.531) & 1.24$\times$ \\
+65,536 & 0.083 (0.081--0.086) & 0.305 (0.298--0.314) & 3.68$\times$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+A separate experiment transfers ownership between two processes. In the copy path the producer fills a private allocation, writes its contents to a pipe and releases it. The consumer reads the bytes into its own allocation. In the offset path the producer fills the shared Body directly and sends an eight-byte offset through the pipe. The consumer accesses the object in place. Both paths compare every byte against independently generated data, release the consumer's object and acknowledge every 64 transfers.
+
+The timer runs from consumer readiness to the final acknowledgment. Each round transfers 65,536 objects of 64 bytes or 64~MiB of data at either larger size. This comparison uses nested slot boxes for the shared path and the ordinary process heap for the copy path.
+
+Table~\ref{table:handoff} shows that a smaller pipe message did not always improve throughput. At 64 bytes, the offset path achieved $0.66$ times the copy rate. At 4,096 and 65,536 bytes the ratios were $1.24$ and $3.68$. These three sizes cannot locate a precise crossover. Allocation, writes, verification, pipe traffic, acknowledgments and release all contribute to the measured time.

@@ -15,11 +15,11 @@
 \node[anchor=east,text=white] at (202,242) {Box descriptions};
 \node[anchor=west,text=white,font=\large\sffamily\bfseries] at (276,242) {Body};
 \node[anchor=east,text=white] at (536,242) {32 KiB \quad Requested (occupied)};
-\foreach \height/\index/\role in {202/0/Root,91/1/Child}{
-  \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (24,\height) {nodehead \index};
-  \node[anchor=east,text=headblue] at (202,\height) {\role};
-  \draw[slate,densely dashed,->,line width=.8pt] (218,\height) -- (260,\height);
-  \node[anchor=west,text=bodyorange,font=\sffamily\bfseries] at (276,\height) {nodebody \index};
+\foreach \rowPosition/\recordIndex/\role in {202/0/Root,91/1/Child}{
+  \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (24,\rowPosition) {nodehead \recordIndex};
+  \node[anchor=east,text=headblue] at (202,\rowPosition) {\role};
+  \draw[slate,densely dashed,->,line width=.8pt] (218,\rowPosition) -- (260,\rowPosition);
+  \node[anchor=west,text=bodyorange,font=\sffamily\bfseries] at (276,\rowPosition) {nodebody \recordIndex};
 }
 \node[anchor=west] at (24,176) {Slot 0 selects nodehead 1};
 \node[anchor=west] at (24,156) {Object B starts in slot 62};
@@ -29,25 +29,25 @@
 \node[anchor=west,text=slate] at (24,45) {3 slots of 8 bytes};
 \node[anchor=east,text=slate] at (536,202) {64 slots of 512 bytes};
 \node[anchor=east,text=slate] at (536,91) {64 slots of 8 bytes};
-\foreach \height in {157,46}{
-  \fill[white] (276,\height) rectangle +(260,27);
-  \node at (382,\height+13.5) {$\cdots$};
-  \foreach \left/\number in {314/1,352/2,424/61,462/62,500/63}{
-    \draw[orangewash,line width=2pt] (\left-1,\height) -- +(0,27);
+\foreach \rowPosition in {157,46}{
+  \fill[white] (276,\rowPosition) rectangle +(260,27);
+  \node at (382,\rowPosition+13.5) {$\cdots$};
+  \foreach \slotPosition/\slotIndex in {314/1,352/2,424/61,462/62,500/63}{
+    \draw[orangewash,line width=2pt] (\slotPosition-1,\rowPosition) -- +(0,27);
   }
-  \node at (332,\height+13.5) {1};
-  \node at (294,\height+13.5) {0};
+  \node at (332,\rowPosition+13.5) {1};
+  \node at (294,\rowPosition+13.5) {0};
 }
 \fill[peach] (276,157) rectangle +(36,27);
 \node[text=bodyorange,font=\sffamily\bfseries] at (294,170.5) {0};
 \node at (442,170.5) {61};
-\foreach \left/\number in {462/62,500/63}{
-  \fill[bodyorange] (\left,157) rectangle +(36,27);
-  \node[text=white] at (\left+18,170.5) {\number};
+\foreach \slotPosition/\slotIndex in {462/62,500/63}{
+  \fill[bodyorange] (\slotPosition,157) rectangle +(36,27);
+  \node[text=white] at (\slotPosition+18,170.5) {\slotIndex};
 }
-\foreach \left/\number in {424/61,462/62,500/63}{
-  \fill[bodyorange] (\left,46) rectangle +(36,27);
-  \node[text=white] at (\left+18,59.5) {\number};
+\foreach \slotPosition/\slotIndex in {424/61,462/62,500/63}{
+  \fill[bodyorange] (\slotPosition,46) rectangle +(36,27);
+  \node[text=white] at (\slotPosition+18,59.5) {\slotIndex};
 }
 \draw[bodyorange,line width=.8pt,->] (294,155) -- (294,106);
 \node[anchor=west,text=bodyorange] at (302,119) {Zoom into slot 0};

@@ -6,13 +6,13 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-See **[Nested Slot Boxes for Process-Shared Memory](doc/shared-memory-allocation.md)** for the model, correctness argument and comparison with both Boost.Interprocess allocation algorithms.
+Read the [paper](doc/overleaf/main.tex) and its [chapters](doc/overleaf/sections/) for the allocation model, non-overlap argument and comparison with two Boost.Interprocess algorithms.
 
 ## How a nested slot box works
 
 The **Head** stores the allocation tree. The **Body** contains only application data. A box divides its interval into 64 equal slots. One slot can hold a smaller box, or an object can occupy up to 63 adjacent slots.
 
-![The blue Head has a root nodehead and a child nodehead. In the orange Body, nodebody 0 spans 32 KiB and nodebody 1 covers its first 512 bytes. A requests 23 bytes (24 occupied) at offset 488. B requests 600 bytes (1024 occupied) at offset 31744.](doc/slot-tree.svg)
+![The blue Head has a root nodehead and a child nodehead. In the orange Body, nodebody 0 spans 32 KiB and nodebody 1 covers its first 512 bytes. A requests 23 bytes (24 occupied) at offset 488. B requests 600 bytes (1024 occupied) at offset 31744.](doc/overleaf/extra/slot-tree.svg)
 
 A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies root slot 0. Parentheses show the occupied length after padding.
 
@@ -21,7 +21,7 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | A | 23 (24) | Three 8-byte slots in the child | 488 |
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
-The Body size must be $8\cdot64^K$ bytes for an integer $K\geq1$. Each request rounds up to a multiple of the smallest slot width $8\cdot64^n$ that can fit it in 63 slots. For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
+The smallest Body is 512 bytes. Each additional level multiplies its size by 64. The allocator chooses the smallest slot width that fits a request in at most 63 slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
 
 ## Use the allocator
 
@@ -68,7 +68,7 @@ Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` on
 | `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 | `NESTEDSLOTBOXMALLOC_CONTIGUOUS` | Total length, divisible by eight | Last `body_size` bytes of the region |
 
-In contiguous mode the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
+In [contiguous mode](doc/overleaf/extra/node-pool.svg) the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
 
 ## Share an object safely
 
@@ -77,7 +77,7 @@ In contiguous mode the Head occupies the low prefix and the Body occupies the hi
 3. Wait for the last reader before calling `nestedslotboxmalloc_free(head, offset)`. An offset can be reused. `nestedslotboxmalloc_allocated_size` returns rounded capacity and gives no lifetime guarantee.
 4. After all users stop, call `nestedslotboxmalloc_destroy(head)` once and release the original mappings.
 
-**The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies while holding the lock can leave the arena unusable. See [failure handling](doc/shared-memory-allocation.md#33-boundary-and-failure-cases).
+**The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies while holding the lock can leave the arena unusable. See [failure handling](doc/overleaf/sections/03-allocation-isolation-and-failure.tex).
 
 ## Run the test suite
 
@@ -92,3 +92,15 @@ ctest --test-dir build --output-on-failure
 [Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
 
 **Migrating from v0.2.0.** Rebuild the library and callers together for the four-argument initializer. Existing separate mappings use `NESTEDSLOTBOXMALLOC_SEPARATE`. The v0.2.0 Head format is unchanged. For older formats, read live objects with the original library and migrate them to a fresh arena.
+
+<details>
+<summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
+
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). When updating results, check the plot medians against the [measured results](benchmark/README.md#recompute-the-paper-tables). The timing tables and chart use three decimal places. To update the previews from the repository root, run the following commands.
+
+```bash
+npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5
+NODE_PATH="$PWD/build/figures/node_modules" node doc/render-figures.cjs
+```
+
+</details>

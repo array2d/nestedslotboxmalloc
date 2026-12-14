@@ -1,0 +1,50 @@
+\section{Experimental design}\label{section:experiments}
+
+\subsection{Comparison boundary}
+
+We ask whether the ordering of three allocators changes when the live object count stays fixed as processes join the arena. A common C driver forks workers and calls each allocator once per object. The workers share one arena. Each keeps its own array of positions, so replacement measures competition for metadata without concurrent writes to the same object.
+
+Nested slot boxes use a 128~MiB Body and a separate Head with a 4~MiB node pool. The C++ adapter creates a Boost.Interprocess managed external buffer with \texttt{mutex\_family} and converts addresses to segment handles and back. Both Boost configurations fit their metadata and objects within 128~MiB. Tree best fit (\texttt{rbtree\_best\_fit}) searches a red-black tree for the smallest suitable free block. Sequential fit (\texttt{simple\_seq\_fit}) traverses a singly linked list of free blocks until a block fits~\cite{boost}.
+
+We compare complete implementations. The extra Head increases the mapped space available to nested slot boxes. Each library uses its own synchronization policy. Nested slot boxes make a bounded number of attempts to acquire the mutex before blocking. We keep these differences in place because callers encounter them together with the search policy.
+
+\subsection{Host and request trace}
+
+The recorded host ran Ubuntu 22.04.5 with Linux 6.8.0-110-generic on an Intel Core i9-9900KF with eight physical cores and sixteen logical processors. The affinity mask allowed migration across logical processors 0--15. We used GNU C and C++ 11.4.0, glibc 2.35, Boost 1.74.0 and CMake 3.22.1. Release builds used \texttt{-O3 -DNDEBUG} and C11 for C sources.
+
+Worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of request sizes in bytes,
+\[
+\begin{gathered}
+8,\ 23,\ 64,\ 128,\ 256,\ 504,\ 505,\\
+512,\ 513,\ 600,\ 1024,\ 2048,\ 4096.
+\end{gathered}
+\]
+Each worker precomputes 8,192 requests. This trace samples both sides of the level change and the subsequent capacity jump in Figure~\ref{figure:rounding}.
+
+After filling its positions, each worker warms up for one trace. It then cycles through positions in groups of 16. For each group it checks the first and last bytes of every object, releases all 16 individually, obtains 16 replacements individually and marks their endpoints. One \emph{replacement} counts one release and one allocation. A failed allocation or a mismatched marker aborts the run.
+
+The parent reads a monotonic clock just before signaling the workers. Each worker records its finish before a final verification pass. The interval ends at the last recorded finish. The parent releases the surviving objects after all workers exit. Initialization, warm-up and teardown lie outside the timed interval.
+
+\subsection{Controlling the live set}
+
+Each run distributes 1,048,576 replacements evenly over $p\in\{1,2,4,8,16\}$ processes. We define the live set as the number of occupied positions between groups. The two policies set the number of positions per worker $\ell(p)$ as follows.
+\begin{equation}\label{equation:occupancy}
+\begin{aligned}
+\ell_{\text{per worker}}(p)&=1024,\\
+\ell_{\text{fixed total}}(p)&=1024/p.
+\end{aligned}
+\end{equation}
+The first policy increases aggregate occupancy with $p$. The second holds the aggregate count fixed but shortens each worker's distance between visits to a position. Neither policy fixes the live byte count. We collected the original nested slot box and Boost measurements in separate sessions on the same host. In the fixed-total experiment we rotated the allocator order across rounds.
+
+\subsection{Estimating throughput}
+
+For run $j$, let $n_j$ count completed replacements or verified transfers and let $t_j$ be elapsed nanoseconds. The rate $x_j$ counts millions of those operations per second. Within each configuration we sort the seven rates in ascending order. We exclude the median when finding the median of each half,
+\begin{equation}\label{equation:statistics}
+\begin{aligned}
+x_j&=\frac{1000 n_j}{t_j},\\
+Q_{25}&=x_{(2)},\\
+Q_{50}&=x_{(4)},\\
+Q_{75}&=x_{(6)}.
+\end{aligned}
+\end{equation}
+All reported ratios divide unrounded medians. The quartiles describe variation across the seven runs. We do not infer statistical significance from them.
