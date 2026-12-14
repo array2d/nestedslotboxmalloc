@@ -4,15 +4,15 @@
 
 We ask whether the ordering of three allocators changes when the live object count stays fixed as processes join the arena. A common C driver forks workers and calls each allocator once per object. The workers share one arena. Each keeps its own array of positions, so replacement measures competition for metadata without concurrent writes to the same object.
 
-Nested slot boxes use a 128~MiB Body and a separate Head with a 4~MiB node pool. The C++ adapter creates a Boost.Interprocess managed external buffer with \texttt{mutex\_family} and converts addresses to segment handles and back. Both Boost configurations fit their metadata and objects within 128~MiB. Tree best fit (\texttt{rbtree\_best\_fit}) searches a red-black tree for the smallest suitable free block. Sequential fit (\texttt{simple\_seq\_fit}) traverses a singly linked list of free blocks until a block fits~\cite{boost}.
+\textit{[Cited]} In \nolinkurl{benchmark/shared-memory.c}, nested slot boxes use a 128~MiB Body and a separate Head with a 4~MiB node pool. The C++ adapter creates a Boost.Interprocess managed external buffer with \texttt{mutex\_family} and converts addresses to segment handles and back. Both Boost configurations fit their metadata and objects within 128~MiB. Tree best fit (\texttt{rbtree\_best\_fit}) searches a red-black tree for the smallest suitable free block. Sequential fit (\texttt{simple\_seq\_fit}) traverses a singly linked list of free blocks until a block fits~\cite{boost}.
 
 We compare complete implementations. The extra Head increases the mapped space available to nested slot boxes. Each library uses its own synchronization policy. Nested slot boxes make a bounded number of attempts to acquire the mutex before blocking. We keep these differences in place because callers encounter them together with the search policy.
 
 \subsection{Host and request trace}
 
-The recorded host ran Ubuntu 22.04.5 with Linux 6.8.0-110-generic on an Intel Core i9-9900KF with eight physical cores and sixteen logical processors. The affinity mask allowed migration across logical processors 0--15. We used GNU C and C++ 11.4.0, glibc 2.35, Boost 1.74.0 and CMake 3.22.1. Release builds used \texttt{-O3 -DNDEBUG} and C11 for C sources.
+\textit{[Measured]} The timing host ran Ubuntu 22.04.5 with Linux 6.8.0-110-generic on an Intel Core i9-9900KF with eight physical cores and sixteen logical processors. The affinity mask allowed migration across logical processors 0--15. We used GNU C and C++ 11.4.0, glibc 2.35, Boost 1.74.0 and CMake 3.22.1. Release builds used \texttt{-O3 -DNDEBUG} and C11 for C sources.
 
-Worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of request sizes in bytes,
+\textit{[Cited]} In the driver's \nolinkurl{run_worker}, worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of request sizes in bytes,
 \[
 \begin{gathered}
 8,\ 23,\ 64,\ 128,\ 256,\ 504,\ 505,\\
@@ -27,7 +27,7 @@ The parent reads a monotonic clock just before signaling the workers. Each worke
 
 \subsection{Controlling the live set}
 
-Each run distributes 1,048,576 replacements evenly over $p\in\{1,2,4,8,16\}$ processes. We define the live set as the number of occupied positions between groups. The two policies set the number of positions per worker $\ell(p)$ as follows.
+\textit{[Cited]} The driver's \nolinkurl{measure_contention} distributes 1,048,576 replacements evenly over $p\in\{1,2,4,8,16\}$ processes. We define the live set as the number of occupied positions between groups. The two policies set the number of positions per worker $\ell(p)$ as follows.
 \begin{equation}\label{equation:occupancy}
 \begin{aligned}
 \ell_{\text{per worker}}(p)&=1024,\\
@@ -38,7 +38,7 @@ The first policy increases aggregate occupancy with $p$. The second holds the ag
 
 \subsection{Estimating throughput}
 
-For run $j$, let $n_j$ count completed replacements or verified transfers and let $t_j$ be elapsed nanoseconds. The rate $x_j$ counts millions of those operations per second. Within each configuration we sort the seven rates in ascending order. We exclude the median when finding the median of each half,
+\textit{[Derived]} For run $j$, let $n_j$ count completed replacements or verified transfers and let $t_j$ be elapsed nanoseconds. The rate $x_j$ counts millions of those operations per second. Within each configuration we sort the seven rates in ascending order. We exclude the median when finding the median of each half,
 \begin{equation}\label{equation:statistics}
 \begin{aligned}
 x_j&=\frac{1000 n_j}{t_j},\\
@@ -47,4 +47,14 @@ Q_{50}&=x_{(4)},\\
 Q_{75}&=x_{(6)}.
 \end{aligned}
 \end{equation}
-All reported ratios divide unrounded medians. The quartiles describe variation across the seven runs. We do not infer statistical significance from them.
+Tables show three decimal places for rates and two for ratios and percentage gains. We form ratios before rounding. Quartiles describe variation across runs. We do not infer statistical significance from them.
+
+\subsection{From runs to table entries}\label{section:provenance}
+
+\textit{[Measured]} Each input row identifies its round, operation, process count and object size. The second file also identifies the experiment. Each group contains rounds 1 through 7. Within a group we sort the rates from Equation~\eqref{equation:statistics}, retaining the round associated with each rank. The benchmark guide gives the extraction procedure and file fingerprints.
+
+\begin{description}
+\item[Replacement.] Table~\ref{table:rates}(a) uses the 105 zero-size rows of \nolinkurl{benchmark/shared-memory.csv}. Zero selects the mixed trace. Panel (b) uses the 105 \texttt{fixed\_total} rows of \nolinkurl{benchmark/shared-memory-ablation.csv}. Each column selects the corresponding allocator. Both panels use groups of 16 replacements. Figure~\ref{figure:rates} plots these same medians.
+\item[Hint experiment.] Table~\ref{table:hints} uses the 35 \texttt{control} and 35 \texttt{without} rows of the second file. Both use the per-worker policy, mixed trace and group size of panel (a). The control is a fresh set of runs.
+\item[Transfer.] Table~\ref{table:handoff} uses the 42 nonzero-size rows of the first file. Group by \texttt{copy} or \texttt{offset} and byte count. There are two processes and one acknowledgment per 64 objects.
+\end{description}

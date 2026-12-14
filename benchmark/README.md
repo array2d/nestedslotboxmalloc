@@ -198,7 +198,7 @@ sample() {
 
 ### Recompute the paper tables
 
-The repository includes all 322 timing rows used in the paper. The two data files together contain 46 groups of seven rounds. The original file uses `operation`, `processes` and `object_bytes` as a group key. The additional file adds `experiment`. The following Python program prints each group’s median and quartiles before rounding. See the [experimental design](../doc/overleaf/sections/04-experimental-design.tex) for the estimator and the [results](../doc/overleaf/sections/05-evaluation.tex) for the tables.
+The repository includes all 322 timing rows used in the paper. The two data files together contain 46 groups of seven rounds. The original file uses `operation`, `processes` and `object_bytes` as a group key. The additional file adds `experiment`. The Python program below prints tuples of (rate, round, source file, line) for the median, lower quartile and upper quartile in that order. It counts the header as line 1 and uses the original object counts and elapsed times. See the [experimental design](../doc/overleaf/sections/04-experimental-design.tex) for the estimator and the [results](../doc/overleaf/sections/05-evaluation.tex) for the tables.
 
 ```python
 import csv
@@ -206,16 +206,27 @@ from collections import defaultdict
 from pathlib import Path
 
 groups = defaultdict(list)
-for path in Path("benchmark").glob("shared-memory*.csv"):
+for name in ("shared-memory.csv", "shared-memory-ablation.csv"):
+    path = Path("benchmark") / name
     with path.open() as samples:
-        for row in csv.DictReader(samples):
+        for line, row in enumerate(csv.DictReader(samples), start=2):
             key = (row.get("experiment", "original"), row["operation"],
                    int(row["processes"]), int(row["object_bytes"]))
             rate = 1000 * int(row["objects"]) / int(row["elapsed_nanoseconds"])
-            groups[key].append(rate)
-for key, rates in sorted(groups.items()):
-    rates.sort()
-    print(key, rates[3], rates[1], rates[5])
+            groups[key].append((rate, int(row["round"]), name, line))
+for key, samples in sorted(groups.items()):
+    samples.sort()
+    print(key, samples[3], samples[1], samples[5])
+```
+
+**Trace a reported ratio.** Select `simple_seq_fit`, 16 processes and `object_bytes = 0` in both files. Each sample covers 1,048,576 replacements in groups of 16. Round 7 independently ranks fourth in each group. The elapsed times at [line 142 of the per-worker run](shared-memory.csv#L142) and [line 176 of the fixed-total run](shared-memory-ablation.csv#L176) are 20,455,756,252 and 1,656,366,738 nanoseconds. Equal operation counts cancel in the ratio of rates. Dividing the first duration by the second gives **12.35×** after rounding. This compares two configurations of Boost sequential fit. The reuse interval and collection procedure also differ.
+
+**Check the failure cases.** The [model test](../tutorial/18_model_check.c) exercises metadata exhaustion and disconnected runs. The [Ubuntu check at revision 97278f8](https://github.com/array2d/nestedslotboxmalloc/actions/runs/49198191223) also exercises lock-owner death in the Linux-only part of the test. Run the following commands after the configuration step in section 6. The test target uses four threads and 10,000 iterations. The last command repeats the model check at the larger setting used in the paper.
+
+```bash
+cmake --build build/comparison --target 01_basic 05_multiprocess 18_model_check --parallel
+ctest --test-dir build/comparison --output-on-failure -R '^(01_basic|05_multiprocess|18_model_check)$'
+build/comparison/tutorial/18_model_check 8 50000
 ```
 
 ### Original heap and shared-arena samples

@@ -5,14 +5,14 @@
 Each box has one \emph{nodehead}, a record stored in the Head, and one \emph{nodebody}, the interval of the Body that it describes. A child nodebody occupies exactly one slot of its parent. Creating a child consumes one nodehead and subdivides bytes that already belong to the parent. Table~\ref{table:notation} defines the notation.
 
 \begin{table}[t]
-\caption{A path through the tree specifies a byte interval. The implementation fixes $N$ and $u$ for the whole arena.}
+\caption{A path through the tree specifies a byte interval. \textit{[Cited]} The implementation fixes $N$ and $u$ for the whole arena.}
 \label{table:notation}
 \centering\small
 \begin{tabular}{@{}l p{0.68\columnwidth}@{}}
 \toprule
 Symbol & Meaning \\
 \midrule
-$N$, $u$ & Slots per box (64) and minimum unit (8 bytes) \\
+$N$, $u$ & Slots per box (64) and minimum unit (8 bytes) in the allocator header \\
 $K$, $k$ & Root level and object level, respectively \\
 $B_k$, $w_k$ & Box span and slot width at level $k$, in bytes \\
 $s_j$ & Zero-based slot index at level $j$ \\
@@ -22,7 +22,7 @@ $r$, $m$, $C(r)$ & Request in bytes, slots occupied and capacity in bytes \\
 \end{tabular}
 \end{table}
 
-Level zero denotes one allocation unit, $B_0=u$. The root has a positive integer level $K$, and the Body spans exactly one root box. At each level $1\leq k\leq K$,
+\textit{[Derived]} Let level zero denote one allocation unit, $B_0=u$. The root has a positive integer level $K$, and the Body spans exactly one root box. At each level $1\leq k\leq K$,
 \begin{equation}\label{equation:span}
 B_k=uN^k,\qquad w_k=B_{k-1}.
 \end{equation}
@@ -39,12 +39,12 @@ A remapping changes $a_p$ but leaves $o$ unchanged. The allocator never relocate
 \begin{figure*}[t]
 \centering
 \resizebox{0.94\textwidth}{!}{\input{slot-tree.tex}}
-\caption{Two nodeheads describe a nested pair of intervals. Blue records live in the Head. Orange intervals occupy the Body. The lower row magnifies the first root slot. Parentheses give the capacity after rounding. Offsets follow from Equation~\eqref{equation:address}.}
+\caption{Two nodeheads describe a nested pair of intervals. \textit{[Derived]} Blue records live in the Head. Orange intervals occupy the Body. The lower row magnifies the first root slot. Parentheses give the capacity after rounding. Offsets follow from Equation~\eqref{equation:address}.}
 \Description{The root divides a 32 KiB region into 64 slots. Slot zero contains a child box whose slots 61 through 63 hold A. Root slots 62 and 63 hold B.}
 \label{figure:tree}
 \end{figure*}
 
-Figure~\ref{figure:tree} illustrates a 32~KiB Body. Its 64 root slots each span 512 bytes. A request for 23 bytes creates a child in root slot 0. Object A occupies three eight-byte slots starting at child slot 61. Object B requests 600 bytes and occupies two root slots starting at slot 62. Their offsets and half-open intervals are
+\textit{[Derived]} Figure~\ref{figure:tree} illustrates a 32~KiB Body. Its 64 root slots each span 512 bytes. A request for 23 bytes creates a child in root slot 0. Object A occupies three eight-byte slots starting at child slot 61. Object B requests 600 bytes and occupies two root slots starting at slot 62. Their offsets and half-open intervals are
 \begin{equation}\label{equation:example}
 \begin{aligned}
 o_A &= 0\cdot512+61\cdot8=488,\\
@@ -53,7 +53,7 @@ o_B &= 62\cdot512=31744,\\
 I_B &= [31744,32768).
 \end{aligned}
 \end{equation}
-The two-layout example checks both placements. A capacity query at 488 returns 24 bytes. A query at 496 returns zero because that offset lies inside A. After A is released, an eight-byte request reuses slot 63 at offset 504.
+\textit{[Measured]} The separate and contiguous cases in \nolinkurl{tutorial/01_basic.c} both produced these offsets and capacities. A capacity query at 496 returned zero because that offset lies inside A. After release of A, an eight-byte request reused slot 63 at offset 504. Section~\ref{section:failures} specifies the correctness runs.
 
 \subsection{Separate and contiguous mappings}
 
@@ -70,18 +70,20 @@ The boundary stays fixed after initialization. Both modes use the same allocatio
 \begin{figure*}[t]
 \centering
 \resizebox{0.9\textwidth}{!}{\input{node-pool.tex}}
-\caption{Mapping the Head and Body together changes the base used to interpret an offset. In this measured Linux layout the Head spans 4,272 bytes. Object A starts 4,760 bytes from the mapping base and 488 bytes from the Body base. Widths are schematic.}
+\caption{In a contiguous mapping the displacement from the mapping base includes the Head length. \textit{[Derived]} With a 4,272-byte Head, A begins 4,760 bytes from the mapping base and 488 bytes from the Body base. Widths are schematic.}
 \Description{The low prefix holds the mutex, pool metadata, recent-box hints and a pool of eight records. The high suffix contains only application bytes.}
 \label{figure:pool}
 \end{figure*}
 
 The Head contains a fixed-size record pool managed by \texttt{blockmalloc}. An index selects a record in a contiguous array whose address is reconstructed from the local mapping. The prefix before the pool depends in part on the platform's mutex representation. All participants must agree on this layout.
 
-In Figure~\ref{figure:pool}, the measured record size is 480 bytes and each pool header takes two bytes. A 4,096-byte pool holds $\lfloor4096/(480+2)\rfloor=8$ records. The array begins $4096-8\cdot480=256$ bytes into the pool. The first 16 bytes hold headers, leaving a 240-byte gap. With a 176-byte prefix the first two records start at Head offsets 432 and 912. Larger pools can use wider headers.
+\textit{[Cited]} The example in Figure~\ref{figure:pool} uses the field layout of \nolinkurl{nestedslotboxmalloc.h} and the pool sizing rule in \nolinkurl{blocks_init} in \texttt{blockmalloc} 0.2.0. We assume the Linux layout with a 40-byte mutex and eight-byte alignment. These sizes depend on the platform.
+
+\textit{[Derived]} The 20-byte signature, four alignment bytes, the mutex and the eight-byte Body length occupy 72 bytes. Adding 64 bytes of pool metadata and 40 bytes of hints gives a 176-byte prefix. A record uses 32 bytes before its slot arrays, then 64 bytes of states, 128 bytes of child capacities and 256 bytes of indices, for 480 bytes in total. A 4,096-byte pool uses two-byte headers and holds $\lfloor4096/(480+2)\rfloor=8$ records. The array begins $4096-8\cdot480=256$ bytes into the pool, leaving 240 bytes between the headers and the array. The first two records begin at Head offsets 432 and 912.
 
 \subsection{The cost of changing levels}
 
-A positive request can occupy at most $N-1$ adjacent slots of one box. Exactly $N$ slots span a whole box, which is one slot of its parent when a parent exists. For candidate levels $j\in\{1,\ldots,K\}$, the allocator selects the smallest representable level and rounds up to a whole number of slots,
+\textit{[Cited]} The allocator header sets the per-object limit to $N-1$ adjacent slots of one box. Exactly $N$ slots span a whole box, which is one slot of its parent when a parent exists. For candidate levels $j\in\{1,\ldots,K\}$, the allocator selects the smallest representable level and rounds up to a whole number of slots,
 \begin{equation}\label{equation:rounding}
 \begin{aligned}
 k&=\min\lbrace j:r\leq(N-1)w_j\rbrace,\\
@@ -95,11 +97,11 @@ An empty candidate set means that the request exceeds the maximum object size $(
 \begin{figure*}[t]
 \centering
 \resizebox{0.84\textwidth}{!}{\input{request-rounding.tex}}
-\caption{A one-byte increase from 512 to 513 doubles the reserved space. The slot width already changed at 505 bytes. The vertical axis has a marked break. Values are derived from Equation~\eqref{equation:rounding}.}
+\caption{A one-byte increase from 512 to 513 doubles the reserved space. \textit{[Derived]} The slot width already changed at 505 bytes. The vertical axis has a marked break. Values are derived from Equation~\eqref{equation:rounding}.}
 \Description{Requests through 504 bytes round up to an eight-byte multiple. Requests from 505 to 512 reserve 512 bytes. Requests from 513 to 544 reserve 1,024 bytes.}
 \label{figure:rounding}
 \end{figure*}
 
-The two thresholds in Figure~\ref{figure:rounding} have different causes. The last run of eight-byte slots holds $63\cdot8=504$ bytes. A 505-byte request changes level but still fits in one 512-byte slot. A 513-byte request needs two such slots, leaving 511 bytes unused. In Figure~\ref{figure:tree}, B would need 75 eight-byte slots. Its two 512-byte slots leave 424 bytes unused. An application that needs the original length must retain it separately.
+\textit{[Derived]} The two thresholds in Figure~\ref{figure:rounding} have different causes. The last run of eight-byte slots holds $63\cdot8=504$ bytes. A 505-byte request changes level but still fits in one 512-byte slot. A 513-byte request needs two such slots, leaving 511 bytes unused. In Figure~\ref{figure:tree}, B would need 75 eight-byte slots. Its two 512-byte slots leave 424 bytes unused. An application that needs the original length must retain it separately.
 
 A fan-out of 64 fits the free-slot map into one 64-bit word. This engineering choice trades shallower paths against coarser rounding at a level change. The experiments keep the fan-out fixed and do not establish an optimal value.

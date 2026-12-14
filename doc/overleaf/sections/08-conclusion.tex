@@ -1,11 +1,13 @@
 \section{Conclusion}\label{section:conclusion}
 
-A shared tree of slot bitmaps can describe an arena without placing allocator records in the data region. The resulting offsets survive remapping. The caller must still size the node pool and coordinate object lifetimes. A single extra byte can double an object's reserved capacity at the boundary in Figure~\ref{figure:rounding}.
+The partition argument in Section~\ref{section:allocation} explains why offsets remain valid across mappings. The application still controls object lifetime. The failure cases in Section~\ref{section:failures} show why sizing the metadata pool matters even when the data region is empty.
 
-On the measured host and trace, sequential fit led at one worker. Nested slot boxes led at two, four, eight and sixteen under both live-set policies, even as their own throughput declined. At sixteen workers the fixed-total sequential-fit median was $12.35$ times the per-worker median (Table~\ref{table:rates}). A useful comparison for an application therefore needs its live-set rule as well as its worker count. Table~\ref{table:handoff} adds a second consideration for producers and consumers. Passing an offset was beneficial at the two larger sizes and cost throughput at 64 bytes.
+\textit{[Measured]} On the host and trace of Section~\ref{section:experiments}, sequential fit led at one worker. Nested slot boxes led at each higher measured count under both policies, even as their own throughput declined (Table~\ref{table:rates}). In the separate transfer experiment, offsets helped at the two larger sizes and cost throughput at 64 bytes (Table~\ref{table:handoff}).
+
+\textit{[Derived]} At sixteen workers the two sequential-fit medians differed by a factor of $12.35$ (Table~\ref{table:rates}). The experiments differ in live count, reuse distance and collection procedure. On this trace the ordering held under both policies. Predicting the size of the gap for a particular application requires a workload that reflects its object lifetimes and reuse pattern.
 
 \paragraph{Data and reproducibility.}
-The accompanying repository contains 147 runs in \nolinkurl{benchmark/shared-memory.csv} and 175 in \nolinkurl{benchmark/shared-memory-ablation.csv}. The first file contains the per-worker comparison and the pipe transfers. The second contains the fixed-total comparison and the hint experiment. The benchmark guide records the build commands, source and data fingerprints, variant definitions and calculation of quartiles for all 46 groups.
+\textit{[Measured]} The companion repository contains 147 timing rows in \nolinkurl{benchmark/shared-memory.csv} and 175 in \nolinkurl{benchmark/shared-memory-ablation.csv}. Section~\ref{section:provenance} identifies the rows behind each table. The benchmark guide gives build commands, fingerprints and a procedure to recover the round and row of each reported quartile.
 
 \paragraph{Writing and research tools.}
 OpenAI Codex assisted with implementation, experimental setup and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.

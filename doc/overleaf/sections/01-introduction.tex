@@ -8,13 +8,13 @@ We study a different arrangement. An arena has a \emph{Head} containing all allo
 
 The policy exposes a useful tension. Narrow slots reduce rounding loss for small requests. Describing those slots requires additional records and lengthens some searches. Even with abundant free space in the Body, a request can fail when the Head has no room for another record. We examine both the cost of crossing a slot boundary and the behavior of the allocator under contention.
 
-The evaluation also addresses a measurement problem. A test that fixes the number of objects held by each worker increases the total live set as it adds workers. A slowdown can then reflect both contention and the amount of occupied storage. We repeat the test with a fixed total number of objects and report how the comparison changes.
+There is a measurement problem as well. Giving every worker the same number of positions increases the total live set as workers join. Dividing a fixed number of positions among workers instead changes how soon a worker revisits a position. We measure both policies and ask which comparisons hold under both.
 
 Our contributions are threefold.
 \begin{enumerate}
 \item We derive object offsets and rounding bounds from the slot hierarchy and show why valid operations preserve disjoint live intervals (Sections~\ref{section:model} and~\ref{section:allocation}).
-\item We compare three process-shared allocators under both live-set policies and quantify the sensitivity of their throughput to occupancy (Table~\ref{table:rates}).
-\item We separate the effect of recent-box hints from the cost of handing off an object to a different process (Tables~\ref{table:hints} and~\ref{table:handoff}).
+\item We compare median replacement rates under two live-set policies and identify which allocator leads at each measured process count (Table~\ref{table:rates}).
+\item We measure the effect of publishing recent-box hints in a controlled build comparison and evaluate offset delivery in a separate producer--consumer experiment (Tables~\ref{table:hints} and~\ref{table:handoff}).
 \end{enumerate}
 
-We distinguish measurements from derived quantities throughout. Tables report recorded runs unless marked otherwise. We compute ratios from unrounded rates. The model and algorithms describe the implementation under test.
+Evidence labels apply to the passage or table they introduce. \textit{[Measured]} identifies observed outcomes and their sample summaries, \textit{[Derived]} identifies calculations or deductions, and \textit{[Cited]} identifies facts from the implementation or prior work. We mark untested explanations as \textit{[Inference]}. Section~\ref{section:provenance} maps each timing result to its input rows.

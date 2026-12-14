@@ -1,8 +1,8 @@
-\documentclass[sigplan,10pt,anonymous,nonacm]{acmart}
+\documentclass[sigplan,10pt,review,anonymous]{acmart}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
 \usepackage{tikz}
 \citestyle{acmnumeric}
-\settopmatter{printfolios=true,printccs=false,printacmref=false}
 \setcopyright{none}
 
 \begin{document}
@@ -10,10 +10,10 @@
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-Two processes can share an allocation at different virtual addresses if they agree on its offset and on when its storage becomes reusable.
-We describe a fixed-capacity allocator that keeps a tree of slot bitmaps outside the data region and permits one process to release an object allocated by another.
-On one Linux host, Boost.Interprocess sequential fit led at one worker, while nested slot boxes led both Boost algorithms at every measured worker count from two to sixteen under two live-set policies.
-At sixteen workers, holding the aggregate object count fixed raised the sequential-fit median by a factor of $12.35$ relative to fixing the count per worker, so a comparison at a single occupancy can misstate the size of the gap.
+When two processes map the same arena at different addresses, a producer needs a way to hand an object to a consumer that can later release it.
+Nested slot boxes identify objects by byte offset and keep allocation records in a separate tree of bitmaps.
+\textit{[Measured]} On one Linux host, Boost.Interprocess sequential fit led at one worker, while nested slot boxes had the highest median replacement rate at two, four, eight and sixteen workers under both live-set policies.
+\textit{[Derived]} At sixteen workers the sequential-fit median with a fixed total object count was $12.35$ times its median with a fixed count per worker, a comparison that also varies reuse distance and measurement session.
 \end{abstract}
 \keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
 \maketitle
