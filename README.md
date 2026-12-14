@@ -2,7 +2,9 @@
 
 [![Build and test](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml) · [C11 header](include/nestedslotboxmalloc/nestedslotboxmalloc.h) · [Examples](tutorial/01_basic.c) · [Benchmarks](benchmark/README.md) · [License](LICENSE)
 
-A C11 allocator for a fixed region of shared memory. One process can allocate an object, publish its byte offset and let another process release it, even when their mappings start at different virtual addresses.
+A header-only C11 allocator for shared memory with nested slot boxes and stable byte offsets. Compile the included C wrapper to build a shared library (.so on Linux).
+
+One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
 See **[Nested Slot Boxes for Process-Shared Memory](doc/shared-memory-allocation.md)** for the model, correctness argument and comparison with both Boost.Interprocess allocation algorithms.
 
@@ -21,17 +23,36 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 
 The Body size must be $8\cdot64^K$ bytes for an integer $K\geq1$. Each request rounds up to a multiple of the smallest slot width $8\cdot64^n$ that can fit it in 63 slots. For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
 
-## Run the example
+## Use the allocator
 
-From the repository root, fetch the pinned blockmalloc header with `jq` and an authenticated GitHub CLI. Define both implementation macros in exactly one translation unit.
+Both builds require C11, POSIX threads and the [blockmalloc header](https://github.com/array2d/blockmalloc). From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
 
 ```sh
 ./ci/deps.sh
+```
+
+### Header-only
+
+Define `BLOCKMALLOC_IMPLEMENTATION` and `NESTEDSLOTBOXMALLOC_IMPLEMENTATION` in exactly one C source file before including `<nestedslotboxmalloc/nestedslotboxmalloc.h>`. In all other source files, include the header without those definitions. For the single-file example, pass both definitions to the compiler.
+
+```sh
 cc -std=c11 -D_POSIX_C_SOURCE=200809L -pthread -Iinclude -Ibuild/dependencies/include \
   -DBLOCKMALLOC_IMPLEMENTATION -DNESTEDSLOTBOXMALLOC_IMPLEMENTATION \
   tutorial/01_basic.c -o build/nestedslotboxmalloc-example
 ./build/nestedslotboxmalloc-example
 ```
+
+### Shared library
+
+[`src/nestedslotboxmalloc.c`](src/nestedslotboxmalloc.c) defines both macros and includes the same header. CMake compiles this file into `libnestedslotboxmalloc.so` on Linux or `libnestedslotboxmalloc.dylib` on macOS. Applications include the public header without either macro and link against `nestedslotboxmalloc`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target nestedslotboxmalloc 01_basic
+./build/tutorial/01_basic
+```
+
+Both builds produce the same output for the two memory layouts.
 
 ```text
 separate    A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
@@ -58,15 +79,16 @@ In contiguous mode the Head occupies the low prefix and the Body occupies the hi
 
 **The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies while holding the lock can leave the arena unusable. See [failure handling](doc/shared-memory-allocation.md#33-boundary-and-failure-cases).
 
-## Build and test
+## Run the test suite
+
+After configuring CMake as shown above, build all targets and run the tests.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results. The library itself requires only C11 and POSIX threads plus the blockmalloc header.
+[Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
 
 **Migrating from v0.2.0.** Rebuild the library and callers together for the four-argument initializer. Existing separate mappings use `NESTEDSLOTBOXMALLOC_SEPARATE`. The v0.2.0 Head format is unchanged. For older formats, read live objects with the original library and migrate them to a fresh arena.
