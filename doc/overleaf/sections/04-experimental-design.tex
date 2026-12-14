@@ -65,6 +65,9 @@ This ordering rules out reuse of released objects during a sample. An allocator 
 \end{equation}
 This measures placement in a single refill. A different starting position does not establish a leak. We repeat each condition three times.
 
+\paragraph{Post hoc comparison.}
+After examining the refill results, we asked how the throughput ranking changes if a third process must recover every released starting position in its next batch. We select configurations with $\rho=1$ in each of the 18 process trials (two sizes, three retention policies and three repetitions). We then rank their median four-phase rates separately for each group size and request pattern in Section~\ref{section:protocol}. The refill trials contribute no time to these rates. We retain all seven configurations in the primary comparison.
+
 \subsection{Thread controls}\label{section:thread-controls}
 
 \textit{[Measured]} We repeat both tests with separate threads in one process for glibc malloc 2.35, gperftools TCMalloc 2.9.1 (minimal library), Microsoft mimalloc 3.7.2, jemalloc 5.2.1 and Nested Slot Boxes. We check the library supplying both allocation and release before running a process heap. The threads use the same processor assignments, requests, byte checks and phase barriers. Process heaps pass addresses and grow under their native policies. These controls cannot establish cross-process performance. The Nested Slot Boxes control uses the same shared allocator with no private cache.
