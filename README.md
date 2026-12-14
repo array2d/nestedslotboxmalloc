@@ -6,22 +6,25 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-[One lock bit per box](benchmark/README.md#one-lock-bit-per-box) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how slot zero supplies the lock bit, when records can be recycled and where synchronization still limits progress.
+[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how slot zero supplies the lock bit, when records can be recycled and where synchronization still limits progress.
 
 ## Shared-memory performance
 
-Each run starts with a fresh arena. Producers allocate **all 32,768 objects**, then write them. A separate group verifies every byte before releasing any object. No further allocation occurs. The arrow shows the number of producers and consumers, with one group active at a time.
+Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
 
 | Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 | 600 bytes, 1 → 1 |
 | --- | ---: | ---: | ---: |
-| Nested Slot Boxes | 2.189 | 5.607 | 2.131 |
-| Binary buddy | 1.534 | 0.789 | 1.694 |
-| Cxlalloc | 2.766 | 10.827 | 3.731 |
-| Lightning | 0.632 | 0.646 | 0.796 |
-| Boost tree best fit | 1.959 | 0.574 | 2.532 |
-| Boost sequential fit | 2.284 | 0.805 | 3.052 |
+| Nested Slot Boxes | 2.174 | 5.521 | 2.176 |
+| Binary buddy | 1.528 | 0.794 | 1.705 |
+| Cxlalloc | 2.635 | 10.758 | 3.633 |
+| Lightning | 0.593 | 0.499 | 0.743 |
+| Boost tree best fit | 1.947 | 0.457 | 2.531 |
+| Boost sequential fit | 2.311 | 0.788 | 3.043 |
+| nOS-V | 1.784 | 1.439 | 2.058 |
 
-Rates are median **millions of objects per second** over twelve runs on one Intel Core i9-9900KF. All columns include allocation, writing, verification and cross-process release. Binary buddy uses a process-shared mutex. Lightning uses an adapted allocator extract. See the [benchmark report](benchmark/README.md#six-shared-memory-configurations) for phase timings, memory budgets, controls with reuse and the [648 observations](benchmark/cross-process-release.csv).
+Median millions of objects per second over twelve runs on one Intel Core i9-9900KF. Each shared allocator receives an 8 GiB arena or initial heap argument. Binary buddy uses a process-shared mutex. Lightning and nOS-V use their extracted allocators.
+
+[All measurements](benchmark/results.csv) · [Protocol and memory budgets](benchmark/README.md) · [Thread controls including glibc, TCMalloc, mimalloc and jemalloc](benchmark/README.md#thread-controls) · [Reuse by a third worker](benchmark/README.md#reuse-by-a-third-worker)
 
 ## How a nested slot box works
 
@@ -120,14 +123,14 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) cover slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
+[Model checks](tutorial/18_model_check.c) cover slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run both experiments and check the results.
 
 **Migration.** The box-lock Head is incompatible with the single-mutex compact layout and v0.2.0. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
 
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
 
-The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). When updating results, check the plot medians against the [measured results](benchmark/README.md#six-shared-memory-configurations). The chart uses the three-decimal medians from the six-way comparison. To update the previews from the repository root, run the following commands.
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart illustrates the [historical six-way controls](https://github.com/array2d/nestedslotboxmalloc/tree/953d2d0d2f3cb4c0d4ad2a63afe0916ec454b3ea/benchmark), whose workers can recycle storage. To update the previews from the repository root, run the following commands.
 
 ```bash
 npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5

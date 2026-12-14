@@ -1,0 +1,165 @@
+import argparse
+import csv
+from itertools import zip_longest
+import os
+from pathlib import Path
+import signal
+import subprocess
+from tempfile import NamedTemporaryFile
+
+directory = Path(__file__).resolve().parent
+root = directory.parent
+timing = "allocation-through-release"
+reuse = "released-offset-reuse"
+shared = {
+    "nestedslotboxmalloc": ["nested"],
+    "binary-buddy": ["buddy"],
+    "cxlalloc": [],
+    "lightning": ["allocator", "log_disk", "malloc", "object_log"],
+    "boost-tree-best-fit": [],
+    "boost-sequential-fit": [],
+    "nos-v": ["backbone", "slab"],
+}
+libraries = Path("packages/usr/lib/x86_64-linux-gnu")
+references = {
+    "nestedslotboxmalloc": None,
+    "glibc-malloc": None,
+    "gperftools-tcmalloc": libraries / "libtcmalloc_minimal.so.4",
+    "microsoft-mimalloc": Path("mimalloc/build/libmimalloc.so.3.7"),
+    "jemalloc": libraries / "libjemalloc.so.2",
+}
+participants = [("process", name) for name in shared] + [("thread", name) for name in references]
+columns = ["question", "execution", "allocator", "round", "workers_per_group", "request_bytes",
+           "retain_every", "objects", "allocate_nanoseconds", "write_nanoseconds",
+           "verify_nanoseconds", "release_nanoseconds", "total_nanoseconds", "replacements", "reused_positions"]
+
+
+def schedule():
+    workers = (1, 8, 16)
+    requests = (0, 23, 600)
+    for turn in range(12):
+        order = participants[turn:] + participants[:turn]
+        for group in range(3):
+            for step in range(3):
+                for execution, allocator in order:
+                    yield (timing, execution, allocator, turn + 1, workers[(group + turn) % 3],
+                           requests[(step + group + turn) % 3], "")
+    for turn in range(3):
+        for request in (23, 600):
+            for stride in (0, 8, 64):
+                for execution, allocator in participants[turn:] + participants[:turn]:
+                    yield reuse, execution, allocator, turn + 1, 1, request, stride
+
+
+def validate(row, expected):
+    if len(row) != len(columns) or list(map(str, row[:7])) != list(map(str, expected)) or int(row[7]) != 32768:
+        raise ValueError(row)
+    if row[0] == timing:
+        phases = list(map(int, row[8:12]))
+        if min(phases) <= 0 or sum(phases) != int(row[12]) or row[13:] != ["", ""]:
+            raise ValueError(row)
+    else:
+        stride = int(row[6])
+        count = 32768 - (32768 // stride if stride else 0)
+        if row[8:13] != [""] * 5 or int(row[13]) != count or not 0 <= int(row[14]) <= count:
+            raise ValueError(row)
+
+
+def check(path):
+    for question in (timing, reuse):
+        entries = {case.parent.name for case in (directory / question).glob("*/allocator.hpp") if case.is_file()}
+        if entries != shared.keys() | references.keys():
+            raise ValueError((question, entries))
+    with path.open() as source:
+        reader = csv.reader(source)
+        if next(reader) != columns:
+            raise ValueError("Unexpected columns")
+        for row, expected in zip_longest(reader, schedule(), fillvalue=()):
+            validate(row, expected)
+    print(f"Verified {sum(1 for _ in schedule())} observations")
+
+
+def executable(question, execution, allocator):
+    return root / "build" / "benchmark" / question / allocator / execution
+
+
+def build(dependencies):
+    objects = dependencies / "objects"
+    subprocess.run(["cc", "-std=c11", "-O3", "-march=native", "-DNDEBUG", "-pthread",
+                    "-Iinclude", "-Ibuild/dependencies/include", "-c", "src/nestedslotboxmalloc.c",
+                    "-o", objects / "nested.o"], cwd=root, check=True)
+    for question in (timing, reuse):
+        for execution, allocator in participants:
+            target = executable(question, execution, allocator)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            inputs = [objects / (name + ".o") for name in shared.get(allocator, ())]
+            if allocator == "cxlalloc":
+                inputs.append(dependencies / "cxlalloc/target/release/libcxlalloc_static.a")
+            subprocess.run(["g++", "-std=gnu++17", "-O3", "-march=native", "-DNDEBUG", "-pthread",
+                            "-Wall", "-Wextra", "-Werror", f"-DUSE_THREADS={int(execution == 'thread')}",
+                            "-I", directory / question / allocator, "-I", root / "include",
+                            "-I", root / "build/dependencies/include", "-Ipackages/usr/include",
+                            "-iquote", "lightning/inc", "-iquote", "cxlalloc/cxlalloc-static/include",
+                            "-iquote", ".", directory / question / "main.cpp", *inputs, "-lrt", "-ldl",
+                            "-o", target], cwd=dependencies, check=True)
+
+
+def observe(case, dependencies):
+    question, execution, allocator, turn, workers, request, stride = case
+    arguments = (workers, request) if question == timing else (request, stride)
+    command = [executable(question, execution, allocator), *map(str, arguments)]
+    environment = os.environ.copy()
+    environment.pop("LD_PRELOAD", None)
+    if execution == "thread" and references[allocator]:
+        environment["LD_PRELOAD"] = str(dependencies / references[allocator])
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=environment,
+                          start_new_session=True) as process:
+        try:
+            output, _ = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+        if process.returncode:
+            raise RuntimeError((case, process.returncode))
+    objects, *values = map(int, output.strip().split(","))
+    if question == timing:
+        row = [*case, objects, *values, sum(values), "", ""]
+    else:
+        row = [*case, objects, *([""] * 5), *values]
+    validate(row, case)
+    return row
+
+
+def measure(dependencies, destination):
+    with NamedTemporaryFile("w", dir=directory, delete=False) as temporary:
+        path = Path(temporary.name)
+        try:
+            writer = csv.writer(temporary, lineterminator="\n")
+            writer.writerow(columns)
+            for case in schedule():
+                writer.writerow(observe(case, dependencies))
+            temporary.flush()
+            check(path)
+            path.chmod(0o644)
+            path.replace(destination)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["build", "measure", "check"])
+    parser.add_argument("--dependencies", type=Path, default=root / "build/benchmark-dependencies")
+    arguments = parser.parse_args()
+    destination = directory / "results.csv"
+    dependencies = arguments.dependencies.resolve()
+    if arguments.action == "check":
+        check(destination)
+    elif arguments.action == "build":
+        build(dependencies)
+    else:
+        measure(dependencies, destination)
+
+
+if __name__ == "__main__":
+    main()

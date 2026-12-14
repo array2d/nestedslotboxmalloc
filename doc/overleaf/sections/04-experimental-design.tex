@@ -6,23 +6,24 @@
 
 Each run requests one fixed length until failure, keeps every successful allocation live, checks bounds and overlap in eight-byte units, then releases and reuses the first offset. Three repetitions gave identical counts. The checker is outside the budget. This experiment measures addressable capacity without touching application bytes. It has no concurrency, random input or timing claim.
 
-\subsection{Six configurations on one host}\label{section:systems}
+\subsection{Shared arenas and process heaps on one host}\label{section:systems}
 
-\textit{[Measured]} We ran the six-way comparisons on Ubuntu 22.04.5, Linux 6.8.0-149-generic, with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 used C11 and GNU C++17 with \texttt{-O3 -march=native -DNDEBUG}. Rust 1.88.0 used the Cxlalloc release profile, native target and default features. All participants use the same machine's coherent memory. We make no inference about multi-host Compute Express Link (CXL) performance.
+\textit{[Measured]} We ran the comparisons on Ubuntu 22.04.5, Linux 6.8.0-149-generic, with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 used C11 and GNU C++17 with \texttt{-O3 -march=native -DNDEBUG}. Rust 1.88.0 used the Cxlalloc release profile, native target and default features. All participants use the same machine's coherent memory. We make no inference about multi-host Compute Express Link (CXL) performance.
 
-\textit{[Cited]} Each sample starts a new executable. The comparison driver uses the following configurations.
+\textit{[Cited]} Each sample starts a new executable. Seven configurations permit a consumer process to free a producer's object. Each receives an 8~GiB address range or initial heap argument. The mixed trace spans several size classes. At sixteen workers, nOS-V can reserve a separate 2~MiB page per processor and class~\cite{nosvcode}. We chose the next legal Body size above 128~MiB for all seven configurations (Equation~\eqref{equation:span}).
 \begin{description}
-\item[Nested slot boxes.] A 128~MiB Body and a separate Head with a 4~MiB record pool. The allocator returns a Body offset.
-\item[Binary buddy.] Paskalev's \nolinkurl{buddy_alloc} at \texttt{a217813f7b51} uses the capacity experiment's unit and arena size. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
-\item[Boost.Interprocess.] Each 1.74.0 managed external buffer holds records and objects together in 128~MiB. We test \nolinkurl{rbtree_best_fit} and \nolinkurl{simple_seq_fit} with \nolinkurl{mutex_family} and segment handles~\cite{boost}.
-\item[Cxlalloc.] Each process registers its own identifier against a common heap name using the C interface at \texttt{eba659a27ebd} and the \texttt{shm} backend~\cite{cxlalloc}. We use the allocator's pointer and offset conversions. The 128~MiB argument sets the initial small heap. Other mappings can grow.
-\item[Lightning extract.] The allocator at \texttt{15ac77b54fbb} uses a 128~MiB allocatable range after its store header, a shared lock and per-process undo logs~\cite{lightning,cxlalloc}. We reduce the fixed entry count from 40,000,000 to 65,536, limit initialization to 40 free-list heads and avoid forming a pointer from a negative buddy index. We retain logging. These are results for that adapted extract.
+\item[Nested slot boxes.] An 8~GiB Body and a separate Head with a 4~MiB record pool. The allocator returns a Body offset.
+\item[Binary buddy.] Paskalev's \nolinkurl{buddy_alloc} at \texttt{a217813f7b51} uses the same eight-byte unit as the capacity experiment. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
+\item[Boost.Interprocess.] Each 1.74.0 managed external buffer holds records and objects together in 8~GiB. We test \nolinkurl{rbtree_best_fit} and \nolinkurl{simple_seq_fit} with \nolinkurl{mutex_family} and segment handles~\cite{boost}.
+\item[Cxlalloc.] Each process registers its own identifier against a common heap name using the C interface at \texttt{eba659a27ebd} and the \texttt{shm} backend~\cite{cxlalloc}. We use the allocator's pointer and offset conversions. The 8~GiB argument sets the initial small heap. Other mappings can grow.
+\item[Lightning extract.] The allocator at \texttt{15ac77b54fbb} uses an 8~GiB allocatable range after its store header, a shared lock and per-process undo logs~\cite{lightning,cxlalloc}. We reduce the fixed entry count from 40,000,000 to 65,536, limit initialization to 40 free-list heads and avoid forming a pointer from a negative buddy index. We retain logging. These are results for that adapted extract.
+\item[nOS-V extract.] We build the original page and slab allocators at \texttt{f6ac6d3eb64b} with the native processor caches. Each pinned worker passes its processor number and supplies the request size on release. Workers inherit one mapping and exchange offsets. The scheduler is outside this test~\cite{nosv,nosvcode}.
 \end{description}
-These budgets differ. The rate comparisons measure complete call paths. Only Section~\ref{section:budget} fixes both budgets.
+The same address range does not imply the same metadata budget or resident memory. The rate comparisons measure complete call paths. Only Section~\ref{section:budget} fixes both budgets.
 
 \subsection{Cross-process release without reuse}\label{section:protocol}
 
-\textit{[Cited]} Cxlalloc assigns a slab to an owner. Its C interface initializes a thread-local allocator. An owner can return a block to its local bitmap. A different thread updates the slab's remote counter~\cite{cxlalloc}. The pinned C interface and build features expose no switch to disable owner-local allocation. We retain the default recovery features and distinct thread identifiers. We control which operations each process may perform in all six configurations.
+\textit{[Cited]} Cxlalloc assigns a slab to an owner. Its C interface initializes a thread-local allocator. An owner can return a block to its local bitmap. A different thread updates the slab's remote counter~\cite{cxlalloc}. The pinned C interface and build features expose no switch to disable owner-local allocation. We retain the default recovery features and distinct thread identifiers. We control which operations each process may perform in all seven shared configurations.
 
 \textit{[Measured]} In our primary experiment, each sample starts with a fresh arena and two disjoint groups of $p$ processes, where $p\in\{1,8,16\}$. Only one group operates at a time. For example, $16\to16$ uses 32 worker processes, with at most 16 active in a phase. Each producer $i$ is pinned to logical processor $i$ and each consumer $i$ to $(i+1)\bmod16$, starting at zero. Each pair covers a consecutive range of $32{,}768/p$ positions. The controller maps a shared offset array and waits for every process to attach. All processes remain alive through the final release.
 
@@ -54,9 +55,23 @@ This ordering rules out reuse of released objects during a sample. An allocator 
 
 \textit{[Measured]} Each configuration runs twelve times without an in-arena warm-up. Allocator order rotates one position per round. We also rotate process counts and request patterns. The controller uses a monotonic clock across each pair of barriers. The total includes all four phases, page faults during those phases, offset conversion, verification and synchronization. It excludes process creation, attachment and teardown. We report allocation and release separately using the first and fourth intervals. For the combined allocator rate we divide 32,768 by the sum of those two intervals in each sample. Section~\ref{section:fresh-results} gives the results.
 
-\subsection{Controls with reuse}\label{section:reuse-controls}
+\subsection{What can a third worker reuse?}\label{section:refill}
 
-These controls retain earlier measurements of applications that recycle storage. They use different process counts and timers and relax Equation~\eqref{equation:no-reuse}. Each worker $i$ in the mixed replacement control generates its own trace with seed $123456789+i$.
+\textit{[Measured]} In a separate untimed test, three workers on logical processors 0, 1 and 2 stay alive until completion. The first allocates and writes 32,768 objects of 23 or 600 bytes each. The second checks every byte and releases all objects, or keeps every 64th or every eighth object starting at index zero. The third allocates one same-size replacement per release while all survivors remain live. It fills each replacement with a distinct marker, checks every survivor and replacement and then releases them.
+
+\textit{[Derived]} Let $D$ be the set of released starting positions and $R$ the set of replacement starts. We report $|D\cap R|$ and define the fraction reused as
+\begin{equation}\label{equation:refill}
+\rho=\frac{|D\cap R|}{|D|}.
+\end{equation}
+This measures placement in a single refill. A different starting position does not establish a leak. We repeat each condition three times.
+
+\subsection{Thread controls}\label{section:thread-controls}
+
+\textit{[Measured]} We repeat both tests with separate threads in one process for glibc malloc 2.35, gperftools TCMalloc 2.9.1 (minimal library), Microsoft mimalloc 3.7.2, jemalloc 5.2.1 and Nested Slot Boxes. We check the library supplying both allocation and release before running a process heap. The threads use the same processor assignments, requests, byte checks and phase barriers. Process heaps pass addresses and grow under their native policies. These controls cannot establish cross-process performance. The Nested Slot Boxes control uses the same shared allocator with no private cache.
+
+\subsection{Historical controls with reuse}\label{section:reuse-controls}
+
+Earlier measurements cover the six shared configurations other than nOS-V, each with a 128~MiB arena or initial heap. They allow applications to recycle storage. They use different process counts and timers and relax Equation~\eqref{equation:no-reuse}. Each worker $i$ in the mixed replacement control generates its own trace with seed $123456789+i$.
 
 \textit{[Measured]} For replacement, $p\in\{1,2,4,8,16\}$ workers share 1,024 positions equally. Each worker fills its positions, warms up for 8,192 requests and waits for a common start signal. A worker checks both endpoints of 16 live objects, releases them individually, allocates 16 replacements individually and marks their endpoints. Workers repeat their own traces. Each fixed-count sample completes 262,144 replacements in total. A monotonic timer runs from the parent's start signal to the last worker's finish timestamp. Final verification and cleanup follow the timer. Workers can run on logical processors 0--15. Each worker releases its own allocations. A replacement counts one release and one allocation.
 
@@ -79,6 +94,6 @@ x_j=1000n_j/t_j.
 \end{equation}
 We sort rates within each configuration. Tables give the median and the medians of the lower and upper halves, excluding the central value for an odd sample count. We report rates to three decimal places and compute ratios before rounding. The quartiles describe run variation.
 
-\textit{[Measured]} The 648 rows of \nolinkurl{cross-process-release.csv} cover six allocators, three group sizes, three request patterns and twelve rounds. Each row gives the four elapsed intervals and their sum. A request length of zero denotes the mixed trace.
+\textit{[Measured]} The single file \nolinkurl{benchmark/results.csv} contains 1,296 timing observations and 216 refill observations. Seven process configurations and five thread controls each contribute twelve rounds at three group sizes and three request patterns, plus three refill rounds at two sizes and three retention policies. A request length of zero selects the mixed trace. The timing rows record the four intervals and their sum. Refill rows record replacement and matching counts.
 
-\textit{[Measured]} In \nolinkurl{shared-allocator-comparison.csv}, zero-window rows give 360 fixed-count worker runs and 576 handoffs (12 rounds per configuration). The 72 positive-window rows give the duration controls. The columns identify the allocator, worker count, request, releasing process, group size, warm-up, completed count, elapsed time, live positions and target window. For handoff, the batch specifies the live set. The 280 rows of \nolinkurl{box-lock-throughput.csv} supply the implementation control. The 72 rows of \nolinkurl{leaf-capacity.csv} cover three repetitions per size and budget.
+\textit{[Cited]} The historical controls and capacity data remain available in the benchmark directory at revision \texttt{953d2d0d2f3c}. The archived driver and data cover 360 fixed-count replacements, 576 handoff runs, 72 duration controls, 280 measurements of the synchronization change and 72 capacity observations. These samples do not enter the current medians.
