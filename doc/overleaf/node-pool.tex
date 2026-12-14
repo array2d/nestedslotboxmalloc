@@ -35,18 +35,16 @@
 \node[text=white] at (53.5,57) {Headers};
 \fill[mist] (89,42) rectangle (138,72);
 \node at (113.5,57) {Gap};
-\foreach \nodeIndex in {0,...,7}{
-  \fill[bluewash] (138+50.5*\nodeIndex,42) rectangle +(49,30);
-  \node[text=headblue] at (162.5+50.5*\nodeIndex,57) {\nodeIndex};
+\foreach \nodeIndex in {0,...,8}{
+  \fill[bluewash] (138+45*\nodeIndex,42) rectangle +(43.5,30);
+  \node[text=headblue] at (159.75+45*\nodeIndex,57) {\nodeIndex};
 }
-\foreach \nodeIndex in {0,1}{
-  \fill[headblue] (138+50.5*\nodeIndex,42) rectangle +(49,30);
-  \node[text=white] at (162.5+50.5*\nodeIndex,57) {\nodeIndex};
-}
-\foreach \position/\offset in {18/176,89/192,138/432,239/1392,542/4272}{
+\fill[headblue] (138,42) rectangle +(43.5,30);
+\node[text=white] at (159.75,57) {0};
+\foreach \position/\offset in {18/176,89/194,138/384,183/816,542/4272}{
   \draw[ink] (\position,42) -- +(0,-5);
   \node[text=slate] at (\position,27) {\offset};
 }
-\node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,9) {Two active nodeheads};
-\node[anchor=east,text=slate] at (542,9) {Six available node records};
+\node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,9) {Root and leaf share record 0};
+\node[anchor=east,text=slate] at (542,9) {Eight available records};
 \end{tikzpicture}

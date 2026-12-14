@@ -1,13 +1,13 @@
 \section{Limitations}\label{section:limitations}
 
-\paragraph{Hardware and synchronization.}
-All timed runs used the single Linux machine in Section~\ref{section:experiments}. The sixteen-worker cases share physical cores and allow migration. We measured aggregate throughput. The data contain no per-operation latency, fairness measurements, hardware cache counters or records of time spent waiting for locks. A single mutex serializes Head updates even across unrelated subtrees.
+\paragraph{One host and one synchronization policy.}
+All timed runs used the Linux host in Section~\ref{section:systems}. Sixteen workers share physical cores and can migrate. We used local coherent memory with the shared-memory backend of Cxlalloc. We did not use a CXL device or multiple hosts. The rates give aggregate throughput. We collected no tail latencies, fairness measurements, hardware counters or lock waiting times. One mutex serializes Head updates even across unrelated subtrees.
 
-\paragraph{Trace and memory budget.}
-The mixed trace repeats a short sequence and replaces groups in a fixed order. As Section~\ref{section:evaluation} shows, changing the live-set policy changes the reuse distance. The original Boost samples predate the four-argument initializer of the C allocator. They used the Boost adapter's own segment. Different collection sessions leave room for session effects. The extra node pool in Section~\ref{section:experiments} also prevents an equal-budget comparison. We did not measure resident memory, long-term fragmentation or a production trace, and we did not vary the fan-out.
+\paragraph{Comparability of implementations.}
+Only Table~\ref{table:density} fixes both metadata and data space. The rate experiments compare complete adapters with different memory budgets, synchronization, logging and compiler toolchains. The buddy wrapper supplies a process-shared mutex. Other synchronization strategies could change its rates. The Lightning extract has a smaller table and two index corrections (Section~\ref{section:systems}). It excludes the object store. The historical Boost experiments ran in separate sessions on an earlier kernel. We do not infer how much of a difference comes from placement policy alone.
 
-\paragraph{Mapping and failure model.}
-Workers in the timing experiments inherit mappings after a fork. The separate test \nolinkurl{tutorial/05_multiprocess.c} maps the same storage at new addresses in the children before removing their inherited views. The owner-death test injects an exit while holding the mutex. It covers neither every possible interruption point nor recovery of user data. We assume compatible layouts, cooperating processes, intact storage and an application protocol for object lifetimes.
+\paragraph{Object sizes and lifetimes.}
+The capacity test fills a fresh arena with one size. It excludes long-term fragmentation, mixed lifetimes and resident memory costs. The replacement trace repeats and visits positions in a fixed order. Changing the live-set policy changes reuse distance. We did not vary fan-out or evaluate a production workload. The handoff test drains a batch before allocating the next one. It contains no long-lived object that might prevent reuse of a slab. The pipe, acknowledgment, verification and release all contribute to elapsed time. Neither handoff experiment measures the latency of an isolated remote release.
 
-\paragraph{Scope of the handoff result.}
-The pipe experiment in Table~\ref{table:handoff} verifies every byte and waits for acknowledgments in groups. Different buffering, queue depths or partial reads can move the crossover. Its rates describe this producer and consumer together. They do not estimate the cost of a single remote release.
+\paragraph{Mappings and failures.}
+The timed runs use forked workers. In particular, the buddy adapter requires the inherited mapping. The separate nested test \nolinkurl{tutorial/05_multiprocess.c} maps shared storage at new addresses before discarding inherited views. We assume compatible layouts and an application protocol for object lifetimes. The Linux test injects one lock-owner exit. It covers neither arbitrary failure points nor recovery of application data. We did not compare recovery performance.

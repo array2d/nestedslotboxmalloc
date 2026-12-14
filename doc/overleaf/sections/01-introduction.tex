@@ -1,20 +1,17 @@
 \section{Introduction}\label{section:introduction}
 
-Consider a producer that writes a record to a shared file and a consumer that releases the record after processing it. A pointer supplied by the producer can name unrelated bytes in the consumer. An offset solves the addressing problem, but it leaves a second question open. How can the consumer return exactly the occupied interval without maintaining a private copy of the allocator's state?
+A producer writes a record in a shared arena and passes its byte offset to a consumer. The consumer may map the arena at a different address. Adding the offset to its local base locates the record. How can the consumer release exactly the occupied interval without a private copy of the allocator's state?
 
-In some applications the data region must remain free of allocator records. An application may map metadata independently, for example, to give a process control over placement without granting it access to the payload. The two Boost.Interprocess algorithms we evaluate manage free space inside a shared segment~\cite{boost}. This layout places the allocator's records and the objects in the same mapping budget.
+The answer matters when an application needs a data region free of allocator records. \textit{[Cited]} Boost.Interprocess can manage a shared segment but stores free-space information inside it~\cite{boost}. A binary buddy allocator can keep metadata outside the arena~\cite{buddy}. Its power-of-two blocks can waste space. \textit{[Derived]} A 23-byte object occupies 32 bytes in a buddy arena with an eight-byte unit. Even an allocator that reserves only 24 bytes per object gains nothing if it exhausts its external metadata first.
 
-We study a different arrangement. An arena has a \emph{Head} containing all allocation records and a \emph{Body} containing only application bytes. A box divides a contiguous interval into equal slots. The allocator can assign a run of slots to one object or subdivide an individual slot into another box. The tree consists of indices and offsets, so the Head and Body can move independently between processes.
+We split the arena into a \emph{Head} for allocation records and a \emph{Body} for application bytes. A box divides a contiguous interval into equal slots. One object can occupy a run of slots. A single slot can contain a smaller box. Indices and offsets let each process map the two regions independently. A parent whose children are leaves uses its child index storage for pairs of bitmaps. Additional groups of leaves draw from the same pool as parents.
 
-The policy exposes a useful tension. Narrow slots reduce rounding loss for small requests. Describing those slots requires additional records and lengthens some searches. Even with abundant free space in the Body, a request can fail when the Head has no room for another record. We examine both the cost of crossing a slot boundary and the behavior of the allocator under contention.
+This arrangement separates two questions. How many objects fit when all metadata counts against a fixed budget? How does a shared tree behave when several processes update it? In particular, a process that releases its own objects may benefit from local reuse. A consumer releasing another process's objects exercises a different path in allocators with per-owner state~\cite{cxlalloc}. We measure both patterns.
 
-There is a measurement problem as well. Giving every worker the same number of positions increases the total live set as workers join. Dividing a fixed number of positions among workers instead changes how soon a worker revisits a position. We measure both policies and ask which comparisons hold under both.
-
-Our contributions are threefold.
 \begin{enumerate}
-\item We derive object offsets and rounding bounds from the slot hierarchy and show why valid operations preserve disjoint live intervals (Sections~\ref{section:model} and~\ref{section:allocation}).
-\item We compare median replacement rates under two live-set policies and identify which allocator leads at each measured process count (Table~\ref{table:rates}).
-\item We measure the effect of publishing recent-box hints in a controlled build comparison and evaluate offset delivery in a separate producer--consumer experiment (Tables~\ref{table:hints} and~\ref{table:handoff}).
+\item We derive the rounding bound relative to binary buddies and show why live intervals remain disjoint across mappings (Sections~\ref{section:model} and~\ref{section:allocation}).
+\item We account for the cost of sharing records between parents and leaves and test when finer rounding increases live capacity (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
+\item We compare six configurations under concurrent replacement and controlled handoff, varying which process releases the object (Tables~\ref{table:competition} and~\ref{table:release}).
 \end{enumerate}
 
-Evidence labels apply to the passage or table they introduce. \textit{[Measured]} identifies observed outcomes and their sample summaries, \textit{[Derived]} identifies calculations or deductions, and \textit{[Cited]} identifies facts from the implementation or prior work. We mark untested explanations as \textit{[Inference]}. Section~\ref{section:provenance} maps each timing result to its input rows.
+Evidence labels apply to the passage or table they introduce. \textit{[Measured]} identifies observations and sample summaries, \textit{[Derived]} identifies calculations and deductions, and \textit{[Cited]} identifies implementation or literature evidence. We mark untested explanations as \textit{[Inference]}. Section~\ref{section:provenance} maps timing results to input rows.

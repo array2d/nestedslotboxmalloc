@@ -1,60 +1,66 @@
 \section{Experimental design}\label{section:experiments}
 
-\subsection{Comparison boundary}
+\subsection{Three questions and two implementations}
 
-We ask whether the ordering of three allocators changes when the live object count stays fixed as processes join the arena. A common C driver forks workers and calls each allocator once per object. The workers share one arena. Each keeps its own array of positions, so replacement measures competition for metadata without concurrent writes to the same object.
+A full pool, a contested pool and a transfer between owners stress different parts of an allocator. We measure how many live objects fit, how many replacements workers complete in one shared arena, and how fast a consumer verifies objects from a producer. We use the compact layout of Section~\ref{section:leaves} for the new comparisons. We retain the earlier Boost experiments to test sensitivity to occupancy and lookup hints. Each table identifies its implementation.
 
-\textit{[Cited]} In \nolinkurl{benchmark/shared-memory.c}, nested slot boxes use a 128~MiB Body and a separate Head with a 4~MiB node pool. The C++ adapter creates a Boost.Interprocess managed external buffer with \texttt{mutex\_family} and converts addresses to segment handles and back. Both Boost configurations fit their metadata and objects within 128~MiB. Tree best fit (\texttt{rbtree\_best\_fit}) searches a red-black tree for the smallest suitable free block. Sequential fit (\texttt{simple\_seq\_fit}) traverses a singly linked list of free blocks until a block fits~\cite{boost}.
+\textit{[Cited]} Revision \texttt{caaa59d} gives every leaf a full record. Revision \texttt{6e27800} introduces compact leaves, changes lookup and preserves the public functions. Both use a process-shared mutex. Their Head formats are incompatible. Each run starts with a fresh arena.
 
-We compare complete implementations. The extra Head increases the mapped space available to nested slot boxes. Each library uses its own synchronization policy. Nested slot boxes make a bounded number of attempts to acquire the mutex before blocking. We keep these differences in place because callers encounter them together with the search policy.
+\subsection{Capacity at a common budget}\label{section:budget}
 
-\subsection{Host and request trace}
+\textit{[Measured]} We ran a single allocation stream on an Apple M4 with macOS 26.3 and Apple Clang 21.0.0. The C11 allocator used \texttt{-O3 -DNDEBUG}, and the probe used \texttt{-O2} with assertions enabled. We supplied a 128~MiB Body and 8,388,882 bytes of external metadata to each implementation. This is the size returned by \nolinkurl{buddy_sizeof_alignment} for an eight-byte unit. For nested slot boxes it includes the 200-byte platform prefix. We also tested both nested layouts with a 4~MiB record pool.
 
-\textit{[Measured]} The timing host ran Ubuntu 22.04.5 with Linux 6.8.0-110-generic on an Intel Core i9-9900KF with eight physical cores and sixteen logical processors. The affinity mask allowed migration across logical processors 0--15. We used GNU C and C++ 11.4.0, glibc 2.35, Boost 1.74.0 and CMake 3.22.1. Release builds used \texttt{-O3 -DNDEBUG} and C11 for C sources.
+Each run requests one fixed length until failure, keeps every successful allocation live, checks bounds and overlap in eight-byte units, then releases and reuses the first offset. Three repetitions gave identical counts. The checker is outside the budget. This experiment measures addressable capacity without touching application bytes. It has no concurrency, random input or timing claim.
 
-\textit{[Cited]} In the driver's \nolinkurl{run_worker}, worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of request sizes in bytes,
+\subsection{Six configurations on one host}\label{section:systems}
+
+\textit{[Measured]} We ran the six-way comparisons on Ubuntu 22.04.5, Linux 6.8.0-149-generic, with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 used C11 and GNU C++17 with \texttt{-O3 -march=native -DNDEBUG}. Rust 1.88.0 used the Cxlalloc release profile, native target and default features. All participants use the same machine's coherent memory. We make no inference about multi-host Compute Express Link (CXL) performance.
+
+\textit{[Cited]} Each sample starts a new executable. The comparison driver uses the following configurations.
+\begin{description}
+\item[Nested slot boxes.] A 128~MiB Body and a separate Head with a 4~MiB record pool. The allocator returns a Body offset.
+\item[Binary buddy.] Paskalev's \nolinkurl{buddy_alloc} at \texttt{a217813f7b51} uses the capacity experiment's unit and arena size. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
+\item[Boost.Interprocess.] Each 1.74.0 managed external buffer holds records and objects together in 128~MiB. We test \nolinkurl{rbtree_best_fit} and \nolinkurl{simple_seq_fit} with \nolinkurl{mutex_family} and segment handles~\cite{boost}.
+\item[Cxlalloc.] Each process registers its own identifier against a common heap name using the C interface at \texttt{eba659a27ebd} and the \texttt{shm} backend~\cite{cxlalloc}. We use the allocator's pointer and offset conversions. The 128~MiB argument sets the initial small heap. Other mappings can grow.
+\item[Lightning extract.] The allocator at \texttt{15ac77b54fbb} uses a 128~MiB allocatable range after its store header, a shared lock and per-process undo logs~\cite{lightning,cxlalloc}. We reduce the fixed entry count from 40,000,000 to 65,536, limit initialization to 40 free-list heads and avoid forming a pointer from a negative buddy index. We retain logging. These are results for that adapted extract.
+\end{description}
+These budgets differ. The rate comparisons measure complete call paths. Only Section~\ref{section:budget} fixes the total allocation budget.
+
+\subsection{Replacement and handoff}\label{section:protocol}
+
+\textit{[Cited]} Worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of byte requests.
 \[
 \begin{gathered}
 8,\ 23,\ 64,\ 128,\ 256,\ 504,\ 505,\\
 512,\ 513,\ 600,\ 1024,\ 2048,\ 4096.
 \end{gathered}
 \]
-Each worker precomputes 8,192 requests. This trace samples both sides of the level change and the subsequent capacity jump in Figure~\ref{figure:rounding}.
 
-After filling its positions, each worker warms up for one trace. It then cycles through positions in groups of 16. For each group it checks the first and last bytes of every object, releases all 16 individually, obtains 16 replacements individually and marks their endpoints. One \emph{replacement} counts one release and one allocation. A failed allocation or a mismatched marker aborts the run.
+\textit{[Measured]} For replacement, $p\in\{1,2,4,8,16\}$ workers share 1,024 positions equally. Each worker fills its positions, warms up for 8,192 requests and waits for a common start signal. A worker checks both endpoints of 16 live objects, releases them individually, allocates 16 replacements individually and marks their endpoints. Workers repeat their own traces. Each sample completes 262,144 replacements in total. A monotonic timer runs from the parent's start signal to the last worker's finish timestamp. Final verification and cleanup follow the timer. Workers can run on logical processors 0--15. Each worker releases its own allocations. A replacement counts one release and one allocation.
 
-The parent reads a monotonic clock just before signaling the workers. Each worker records its finish before a final verification pass. The interval ends at the last recorded finish. The parent releases the surviving objects after all workers exit. Initialization, warm-up and teardown lie outside the timed interval.
+\textit{[Measured]} For handoff we pin a producer to logical processor 0 and a consumer to logical processor 1. The producer fills 64 objects of a single length with a deterministic byte pattern and sends 64 eight-byte offsets in one pipe write. The consumer verifies every byte. Either the consumer releases the objects before acknowledging the batch, or the producer releases them after the acknowledgment. The next batch waits for both steps. Each run warms up for 4,096 objects and times 262,144 verified transfers from the first timed allocation through the last acknowledgment and release. The four lengths are 23, 504, 505 and 600 bytes. This protocol isolates a change of releasing process while retaining the same messages. The producer and consumer take turns, so allocator calls do not overlap.
 
-\subsection{Controlling the live set}
+\textit{[Measured]} We rotate the six configurations by one position per round for twelve rounds. Each appears twice in each position. Handoff also rotates the size order and reverses the order of release policies after six rounds. Setup, process creation and teardown fall outside both timers.
 
-\textit{[Cited]} The driver's \nolinkurl{measure_contention} distributes 1,048,576 replacements evenly over $p\in\{1,2,4,8,16\}$ processes. We define the live set as the number of occupied positions between groups. The two policies set the number of positions per worker $\ell(p)$ as follows.
+\subsection{Layout and historical controls}\label{section:controls}
+
+\textit{[Measured]} We alternate the two nested layouts for 14 rounds on the same Linux host, with 1,024 live positions per worker, the mixed trace above and 1,048,576 replacements per run. This experiment uses the original C driver and \texttt{-O3 -DNDEBUG} without native targeting. The layout and lookup path change together.
+
+\textit{[Measured]} The earlier three-way study used logical processors 0--15 on the same host under Linux 6.8.0-110-generic. It used the full-record layout, GNU C and C++ 11.4.0, glibc 2.35, Boost 1.74.0 and CMake 3.22.1 in Release mode (\texttt{-O3 -DNDEBUG}). The nested configuration used a 4~MiB pool with a 128~MiB Body, and each Boost segment used 128~MiB. In this earlier study the mixed trace, group size and 1,048,576 replacements are held fixed as the number of positions per worker changes.
 \begin{equation}\label{equation:occupancy}
-\begin{aligned}
-\ell_{\text{per worker}}(p)&=1024,\\
-\ell_{\text{fixed total}}(p)&=1024/p.
-\end{aligned}
+\ell_{\text{per worker}}(p)=1024,\qquad
+\ell_{\text{fixed total}}(p)=1024/p.
 \end{equation}
-The first policy increases aggregate occupancy with $p$. The second holds the aggregate count fixed but shortens each worker's distance between visits to a position. Neither policy fixes the live byte count. We collected the original nested slot box and Boost measurements in separate sessions on the same host. In the fixed-total experiment we rotated the allocator order across rounds.
+Positions count live objects between groups. The first policy grows the aggregate live set. The second shortens the interval between visits to a position. Neither fixes live bytes. The per-worker Boost and full-record runs used different sessions. The fixed-total study rotated allocator order.
 
-\subsection{Estimating throughput}
+\subsection{Estimators and provenance}\label{section:provenance}
 
-\textit{[Derived]} For run $j$, let $n_j$ count completed replacements or verified transfers and let $t_j$ be elapsed nanoseconds. The rate $x_j$ counts millions of those operations per second. Within each configuration we sort the seven rates in ascending order. We exclude the median when finding the median of each half,
+\textit{[Derived]} Run $j$ completes $n_j$ operations in $t_j$ nanoseconds. Its rate in millions of operations per second is
 \begin{equation}\label{equation:statistics}
-\begin{aligned}
-x_j&=\frac{1000 n_j}{t_j},\\
-Q_{25}&=x_{(2)},\\
-Q_{50}&=x_{(4)},\\
-Q_{75}&=x_{(6)}.
-\end{aligned}
+x_j=1000n_j/t_j.
 \end{equation}
-Tables show three decimal places for rates and two for ratios and percentage gains. We form ratios before rounding. Quartiles describe variation across runs. We do not infer statistical significance from them.
+We sort rates within each configuration. Tables give the median and the medians of the lower and upper halves, excluding the central value for an odd sample count. We report rates to three decimal places and compute ratios before rounding. The quartiles describe run variation.
 
-\subsection{From runs to table entries}\label{section:provenance}
+\textit{[Measured]} Each configuration in \nolinkurl{shared-allocator-comparison.csv} has twelve elapsed times from \nolinkurl{shared-allocator-comparison.cpp}. The worker rows give the 360 runs in Table~\ref{table:competition}. The producer and consumer rows give the 576 runs in Table~\ref{table:release}. Of the 40 rows in \nolinkurl{leaf-capacity.csv}, 24 with the common budget supply Table~\ref{table:density}. The remaining 16 measure the smaller pool. The 140 rows in \nolinkurl{leaf-throughput.csv} supply Table~\ref{table:layout}.
 
-\textit{[Measured]} Each input row identifies its round, operation, process count and object size. The second file also identifies the experiment. Each group contains rounds 1 through 7. Within a group we sort the rates from Equation~\eqref{equation:statistics}, retaining the round associated with each rank. The benchmark guide gives the extraction procedure and file fingerprints.
-
-\begin{description}
-\item[Replacement.] Table~\ref{table:rates}(a) uses the 105 zero-size rows of \nolinkurl{benchmark/shared-memory.csv}. Zero selects the mixed trace. Panel (b) uses the 105 \texttt{fixed\_total} rows of \nolinkurl{benchmark/shared-memory-ablation.csv}. Each column selects the corresponding allocator. Both panels use groups of 16 replacements. Figure~\ref{figure:rates} plots these same medians.
-\item[Hint experiment.] Table~\ref{table:hints} uses the 35 \texttt{control} and 35 \texttt{without} rows of the second file. Both use the per-worker policy, mixed trace and group size of panel (a). The control is a fresh set of runs.
-\item[Transfer.] Table~\ref{table:handoff} uses the 42 nonzero-size rows of the first file. Group by \texttt{copy} or \texttt{offset} and byte count. There are two processes and one acknowledgment per 64 objects.
-\end{description}
+\textit{[Measured]} The historical controls use seven rounds per group. The 105 mixed rows of \nolinkurl{shared-memory.csv} and 105 fixed-total rows of \nolinkurl{shared-memory-ablation.csv} supply the two panels of Table~\ref{table:rates}. The latter file has another 70 control and no-hint rows for Table~\ref{table:hints}. The first file has 42 nonzero-size rows for Table~\ref{table:handoff}. We keep these sessions separate from the six-way comparisons.

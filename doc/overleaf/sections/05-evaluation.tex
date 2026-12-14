@@ -1,17 +1,153 @@
 \section{Evaluation}\label{section:evaluation}
 
-\subsection{How much does occupancy change the comparison?}
+\subsection{When does finer rounding buy more objects?}
+
+\begin{table}[t]
+\caption{Compact leaves increase capacity at small sizes. \textit{[Measured]} Entries count live objects at the first failed request. Each column has a 128~MiB arena and 8,388,882 bytes of metadata. Full and compact refer to the two nested layouts.}
+\label{table:density}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrr@{}}
+\toprule
+Bytes & Full & Compact & Binary buddy \\
+\midrule
+8 & 1,091,712 & 16,777,216 & 16,777,216 \\
+23 & 358,218 & 5,505,024 & 4,194,304 \\
+257 & 17,058 & 262,144 & 262,144 \\
+504 & 17,058 & 262,144 & 262,144 \\
+505 & 262,144 & 262,144 & 262,144 \\
+513 & 131,072 & 131,072 & 131,072 \\
+600 & 131,072 & 131,072 & 131,072 \\
+1,025 & 86,016 & 86,016 & 65,536 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\textit{[Derived]} At 23 bytes, one 512-byte leaf holds $\lfloor512/24\rfloor=21$ objects. A binary buddy fits $512/32=16$ in the same interval. Table~\ref{table:density} realizes the resulting $31.25\%$ gain across the Body. The ratio repeats at 1,025 bytes. A 32~KiB box holds 21 runs of 1,536 bytes or 16 buddy blocks of 2,048 bytes.
+
+\textit{[Derived]} At 257 bytes the nested layout reserves 264 bytes and the buddy reserves 512. The remaining 248 bytes of a leaf cannot hold another request of this size. Both layouts therefore fit one object per 512 bytes. Rounding bounds alone cannot predict capacity.
+
+\textit{[Measured]} In Table~\ref{table:density}, moving from 504 to 505 bytes increases the full layout's count from 17,058 to 262,144. The compact layout fits 262,144 at either size. With the smaller 4~MiB pool, the counts at 504 bytes fall to 8,527 and 204,112 for the full and compact layouts, respectively.
+
+\textit{[Derived]} At the larger budget, compact leaves increase the 504-byte count by a factor of $15.37$ over the full layout. The pool covers every leaf by Equation~\eqref{equation:cost}. A 505-byte request takes one parent slot directly, removing the need to represent a leaf in either layout.
+
+\textit{[Cited]} Cxlalloc uses eight-byte size increments through 1,016 bytes in \nolinkurl{size/small.rs}~\cite{cxlalloc}. \textit{[Derived]} A 600-byte request fits its 600-byte class, while nested slot boxes and the buddy both reserve 1,024 bytes. A size class excludes slab overhead. We did not run Cxlalloc under the fixed metadata budget.
+
+\subsection{Does compact representation change throughput?}
+
+\begin{table}[t]
+\caption{The compact layout has a higher median at all five worker counts. \textit{[Measured]} Each cell reports the median (lower--upper quartile) in millions of replacements per second across 14 rounds with 1,024 positions per worker. \textit{[Derived]} Change uses the full layout as denominator.}
+\label{table:layout}
+\centering
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
+\toprule
+Workers & Full & Compact & Change \\
+\midrule
+1 & 9.864 (9.826--9.977) & 9.913 (9.856--9.981) & 0.49\% \\
+2 & 9.689 (9.635--9.705) & 9.818 (9.755--9.859) & 1.34\% \\
+4 & 8.767 (8.726--8.850) & 9.054 (8.908--9.107) & 3.27\% \\
+8 & 7.456 (7.326--7.534) & 7.873 (7.753--7.929) & 5.60\% \\
+16 & 5.313 (5.227--5.354) & 5.675 (5.647--5.708) & 6.82\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textit{[Measured]} With one worker the compact layout led in eight of fourteen rounds, and its quartile range overlaps the full layout's range (Table~\ref{table:layout}). At sixteen workers it led in all fourteen rounds. \textit{[Derived]} The median gain there was $6.82\%$. Both the layout and the search path changed, so this experiment cannot assign the gain to either one alone.
+
+\subsection{Who benefits from concurrent replacement?}
 
 \begin{figure*}[t]
 \centering
 \resizebox{0.98\textwidth}{!}{\input{shared-memory-throughput.tex}}
-\caption{Fixing the total object count narrows the gap for sequential fit. \textit{[Measured]} Each marker shows the median of seven rates from Table~\ref{table:rates}. The horizontal ticks double the process count. The vertical scale is logarithmic. Labels at the right give the sixteen-process medians.}
-\Description{Sequential fit leads with one worker. Nested slot boxes lead at two, four, eight and sixteen workers in both panels. At sixteen workers sequential fit rises from 0.051 to 0.633 million replacements per second between panels.}
+\caption{Cxlalloc leads both tests, but the gap narrows when the consumer releases the object. \textit{[Measured]} Left, aggregate mixed-size replacements on a logarithmic scale. Right, verified transfers on a linear scale. Each point is a median of twelve runs. Tables~\ref{table:competition} and~\ref{table:release} give the quartiles.}
+\Description{The left panel compares one and sixteen workers. Only Cxlalloc increases its aggregate rate. The right panel compares consumer release at 23 and 600 bytes. Cxlalloc leads Boost sequential fit and nested slot boxes at both lengths.}
 \label{figure:rates}
 \end{figure*}
 
 \begin{table*}[t]
-\caption{Sequential fit leads at one worker and nested slot boxes lead at all higher measured counts. \textit{[Measured]} Rates are median (lower--upper quartile) in millions of replacements per second across all workers. Bold marks the highest median in each row. Each panel uses 105 runs.}
+\caption{Cxlalloc leads each worker count. \textit{[Measured]} Aggregate mixed-size replacements per second in millions with 1,024 positions across the arena. Each cell shows the median above the lower and upper quartiles for twelve runs. Bold marks the highest median per column.}
+\label{table:competition}
+\centering\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccccc@{}}
+\toprule
+Configuration & 1 worker & 2 workers & 4 workers & 8 workers & 16 workers \\
+\midrule
+Nested slot boxes & 10.222 & 9.940 & 9.347 & 8.184 & 6.179 \\
+ & \scriptsize 10.169--10.247 & \scriptsize 9.860--9.952 & \scriptsize 9.253--9.457 & \scriptsize 8.114--8.394 & \scriptsize 5.824--6.243 \\
+Binary buddy & 2.553 & 1.391 & 1.002 & 0.896 & 0.814 \\
+ & \scriptsize 2.539--2.555 & \scriptsize 1.339--1.408 & \scriptsize 0.996--1.009 & \scriptsize 0.871--0.909 & \scriptsize 0.806--0.816 \\
+Cxlalloc & \textbf{31.231} & \textbf{64.217} & \textbf{123.020} & \textbf{197.735} & \textbf{170.583} \\
+ & \scriptsize 31.065--31.377 & \scriptsize 63.942--64.599 & \scriptsize 121.845--124.945 & \scriptsize 157.626--203.646 & \scriptsize 137.508--177.461 \\
+Lightning extract & 7.425 & 7.482 & 7.406 & 7.242 & 5.987 \\
+ & \scriptsize 7.359--7.471 & \scriptsize 7.267--7.502 & \scriptsize 7.299--7.464 & \scriptsize 7.099--7.285 & \scriptsize 4.907--6.695 \\
+Boost tree best fit & 4.646 & 1.427 & 0.973 & 0.872 & 0.662 \\
+ & \scriptsize 4.642--4.648 & \scriptsize 1.416--1.450 & \scriptsize 0.964--0.981 & \scriptsize 0.861--0.889 & \scriptsize 0.504--0.705 \\
+Boost sequential fit & 24.971 & 1.020 & 0.801 & 0.690 & 0.639 \\
+ & \scriptsize 24.032--25.099 & \scriptsize 1.014--1.027 & \scriptsize 0.790--0.810 & \scriptsize 0.686--0.694 & \scriptsize 0.529--0.645 \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\textit{[Measured]} In Table~\ref{table:competition}, Cxlalloc rises from 31.231 million replacements per second at one worker to 197.735 at eight, then falls to 170.583 at sixteen. Nested slot boxes decline from 10.222 to 6.179. Boost sequential fit beats nested slot boxes with one worker and trails them at all higher counts. At sixteen workers the quartile ranges for nested slot boxes and the Lightning extract overlap.
+
+\textit{[Derived]} At sixteen workers nested slot boxes retain $60.45\%$ of their single-worker rate. They achieve $7.59$ times the wrapped buddy's median and $9.33$ times the faster Boost median. Cxlalloc delivers $27.60$ times the nested rate. Figure~\ref{figure:rates} contrasts these endpoints with a workload where another process releases each object.
+
+\textit{[Inference]} A worker that both allocates and releases may reuse objects through its own slabs in Cxlalloc. Every nested update acquires the same Head mutex. Isolating these costs would require counts of local reuses and time spent waiting for the mutex. The measurements contain neither.
+
+\subsection{What changes when the consumer releases?}
+
+\begin{table*}[t]
+\caption{Cxlalloc ranks first and Boost sequential fit second at all four lengths under both release policies. \textit{[Measured]} Millions of verified transfers per second between two processes. Each median sits above the lower and upper quartiles for twelve runs. Bold marks the highest median per column within a panel.}
+\label{table:release}
+\centering\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+Configuration & 23 bytes & 504 bytes & 505 bytes & 600 bytes \\
+\midrule
+\multicolumn{5}{@{}l}{(a) Producer releases after acknowledgment} \\
+\midrule
+Nested slot boxes & 8.436 & 5.934 & 6.537 & 6.142 \\
+ & \scriptsize 8.392--8.495 & \scriptsize 5.884--5.959 & \scriptsize 6.526--6.572 & \scriptsize 6.091--6.191 \\
+Binary buddy & 3.834 & 3.513 & 3.509 & 3.453 \\
+ & \scriptsize 3.763--3.878 & \scriptsize 3.497--3.522 & \scriptsize 3.493--3.518 & \scriptsize 3.418--3.461 \\
+Cxlalloc & \textbf{12.217} & \textbf{8.209} & \textbf{8.164} & \textbf{7.719} \\
+ & \scriptsize 12.175--12.257 & \scriptsize 8.155--8.248 & \scriptsize 8.139--8.229 & \scriptsize 7.684--7.765 \\
+Lightning extract & 1.413 & 1.344 & 1.329 & 1.330 \\
+ & \scriptsize 1.410--1.416 & \scriptsize 1.338--1.345 & \scriptsize 1.320--1.332 & \scriptsize 1.326--1.333 \\
+Boost tree best fit & 6.578 & 5.063 & 5.017 & 4.851 \\
+ & \scriptsize 6.560--6.601 & \scriptsize 5.018--5.086 & \scriptsize 4.983--5.074 & \scriptsize 4.815--4.873 \\
+Boost sequential fit & 11.284 & 7.684 & 7.674 & 7.223 \\
+ & \scriptsize 11.175--11.340 & \scriptsize 7.616--7.794 & \scriptsize 7.591--7.739 & \scriptsize 7.115--7.256 \\
+\midrule
+\multicolumn{5}{@{}l}{(b) Consumer releases before acknowledgment} \\
+\midrule
+Nested slot boxes & 8.181 & 5.679 & 6.346 & 5.571 \\
+ & \scriptsize 8.121--8.224 & \scriptsize 5.601--5.727 & \scriptsize 6.239--6.429 & \scriptsize 5.498--5.620 \\
+Binary buddy & 3.629 & 3.433 & 3.436 & 3.346 \\
+ & \scriptsize 3.590--3.670 & \scriptsize 3.417--3.450 & \scriptsize 3.417--3.447 & \scriptsize 3.272--3.358 \\
+Cxlalloc & \textbf{11.169} & \textbf{7.699} & \textbf{7.649} & \textbf{7.300} \\
+ & \scriptsize 11.109--11.278 & \scriptsize 7.641--7.747 & \scriptsize 7.625--7.747 & \scriptsize 7.149--7.332 \\
+Lightning extract & 1.361 & 1.308 & 1.302 & 1.300 \\
+ & \scriptsize 1.354--1.364 & \scriptsize 1.303--1.312 & \scriptsize 1.298--1.306 & \scriptsize 1.299--1.305 \\
+Boost tree best fit & 6.242 & 5.068 & 4.987 & 5.019 \\
+ & \scriptsize 6.221--6.289 & \scriptsize 5.052--5.109 & \scriptsize 4.939--5.034 & \scriptsize 4.975--5.028 \\
+Boost sequential fit & 10.708 & 7.579 & 7.546 & 6.907 \\
+ & \scriptsize 10.661--10.751 & \scriptsize 7.537--7.626 & \scriptsize 7.514--7.575 & \scriptsize 6.804--6.950 \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\textit{[Measured]} At 600 bytes, moving release to the consumer changes the nested median from 6.142 to 5.571 million transfers per second (Table~\ref{table:release}). With consumer release, Cxlalloc reaches 7.300 and Boost sequential fit reaches 6.907. The nested layout ranks third at every size under both policies.
+
+\textit{[Derived]} The nested median decreases by $9.30\%$ at 600 bytes when the consumer releases. At 23, 504 and 505 bytes the corresponding decreases are $3.03\%$, $4.29\%$ and $2.93\%$. With consumer release Cxlalloc achieves $1.21$ to $1.37$ times the nested median across these lengths. Comparing this range with Table~\ref{table:competition} changes the trace, concurrency, verification and communication as well as ownership.
+
+\textit{[Derived]} At the 504-to-505 boundary, the nested consumer-release rate rises by $11.74\%$ despite the extra byte. Equation~\eqref{equation:rounding} replaces a 63-slot leaf run with one parent slot. \textit{[Inference]} Avoiding a leaf visit could contribute to this difference. The transfer also changes the amount and alignment of data written and checked. These timings cannot isolate the cost of a tree visit.
+
+\subsection{How sensitive was the full layout to occupancy?}
+
+The remaining performance controls use the full-record layout for nested slot boxes. Their longer runs and earlier software environment preclude pooling them with the compact samples.
+
+\begin{table*}[t]
+\caption{Among these three configurations, sequential fit leads at one worker and full-record nested slot boxes lead at higher counts. \textit{[Measured]} Rates are median (lower--upper quartile) in millions of replacements per second across all workers. Bold marks the highest median in each row. Each panel uses 105 runs.}
 \label{table:rates}
 \centering\small
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}rlll@{}}
@@ -35,7 +171,7 @@ Processes & Nested slot boxes & Boost tree best fit & Boost sequential fit \\
 \end{tabular*}
 \end{table*}
 
-\textit{[Measured]} The ordering in Figure~\ref{figure:rates} is the same under both policies. Sequential fit leads at one worker. Nested slot boxes lead at every higher count we tested. Their aggregate rate nevertheless falls as workers join the arena.
+\textit{[Measured]} The ordering in Table~\ref{table:rates} is the same under both policies. Sequential fit leads at one worker. Nested slot boxes lead at every higher count we tested. Their aggregate rate nevertheless falls as workers join the arena.
 
 \textit{[Derived]} In Table~\ref{table:rates}(a), sequential fit delivered $1.95$ times the nested slot box rate at one worker. At eight workers, nested slot boxes delivered $8.49$ times the tree best-fit rate and $60.62$ times the sequential-fit rate. At sixteen workers they retained only $52.65\%$ of their own one-worker rate. In panel (b) at sixteen workers they delivered $8.08$ times the rate of tree best fit, the faster Boost algorithm.
 
@@ -48,7 +184,7 @@ Processes & Nested slot boxes & Boost tree best fit & Boost sequential fit \\
 \subsection{What do shared recent-box hints contribute?}
 
 \begin{table}[t]
-\caption{The build with hints has a higher median at every measured count. \textit{[Measured]} The two builds each contribute 35 runs. Rates use the units and quartiles of Table~\ref{table:rates}. \textit{[Derived]} Gain divides the difference in medians by the median without hints.}
+\caption{The full-record build with hints has a higher median at every measured count. \textit{[Measured]} The two builds each contribute 35 runs. Rates use the units and quartiles of Table~\ref{table:rates}. \textit{[Derived]} Gain divides the difference in medians by the median without hints.}
 \label{table:hints}
 \centering
 \resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
@@ -64,14 +200,14 @@ Workers & Control & Without hints & Gain \\
 \end{tabular}}
 \end{table}
 
-\textit{[Cited]} The variant in the benchmark guide makes \nolinkurl{nestedslotboxmalloc_remember_box} return immediately. The hint indices then remain zero, so both lookup and placement use the tree. The record layout, preferred-child policy, summaries and mutex remain unchanged. Each worker retains 1,024 objects. We alternate which build runs first across rounds.
+\textit{[Cited]} The full-record variant in the benchmark guide makes \nolinkurl{nestedslotboxmalloc_remember_box} return immediately. The hint indices then remain zero, so both lookup and placement use the tree. The record layout, preferred-child policy, summaries and mutex remain unchanged. Each worker retains 1,024 objects. We alternate which build runs first across rounds.
 
 \textit{[Derived]} In Table~\ref{table:hints}, the gain was $12.23\%$ at one worker, $3.91\%$ at eight and $4.97\%$ at sixteen. The experiment cannot distinguish time saved by bypassing a traversal from changes in the sequence of placements. It provides no breakdown of the difference between allocators in Table~\ref{table:rates}.
 
 \subsection{When does sending an offset help?}
 
 \begin{table}[t]
-\caption{Copying wins at 64 bytes. Offsets win at both larger sizes. \textit{[Measured]} The 42 runs measure millions of verified transfers per second, shown as median (lower--upper quartile). \textit{[Derived]} The ratio divides the offset median by the copy median.}
+\caption{Copying wins at 64 bytes. Full-record offsets win at both larger sizes. \textit{[Measured]} The 42 runs measure millions of verified transfers per second, shown as median (lower--upper quartile). \textit{[Derived]} The ratio divides the offset median by the copy median.}
 \label{table:handoff}
 \centering
 \resizebox{\columnwidth}{!}{\begin{tabular}{@{}rllr@{}}
@@ -95,10 +231,10 @@ Timing starts after the producer receives the readiness signal and ends when it 
 
 \textit{[Measured]} We ran \nolinkurl{01_basic} and \nolinkurl{18_model_check} \texttt{8 50000} on an Apple M4 running macOS 26.3 with Apple Clang 21.0.0, C11, \texttt{-O3 -DNDEBUG}. Both passed. The latter runs deterministic boundary cases after the concurrent phases. The Linux test target runs \nolinkurl{18_model_check} \texttt{4 10000} and also exercises owner death. These are correctness checks, separate from the timing samples.
 
-\paragraph{Metadata exhaustion.}
-\textit{[Measured]} In \nolinkurl{check_node_exhaustion} a 2~MiB Body with a 968-byte node pool admitted a 512-byte object. After its release, an eight-byte request failed. A second 512-byte request succeeded at the original offset.
+\paragraph{Metadata exhaustion and reuse.}
+\textit{[Measured]} In \nolinkurl{check_shared_pool_reuse}, a 2~MiB Body with three records admitted forty 504-byte objects and rejected the next. Releasing leaves 17 through 39 left leaf 16 live. A 32,256-byte request still failed. After releasing leaf 16 the request succeeded at offset 33,280. The record that had described leaves 16 through 39 now served as a parent. The test later returned that record to its original role and verified the capacities of all sixteen surviving objects.
 
-\textit{[Derived]} Equations~\eqref{equation:span} and~\eqref{equation:rounding} put the root at level three. Two records suffice to reach level two. An eight-byte request needs a third record even with an empty Body. The pool holds only $\lfloor968/(480+2)\rfloor=2$.
+\textit{[Derived]} The root and one level-two parent consume two records. The first 16 leaves fit inline and the next 24 share the third record. One remaining object in that group pins the record. Even with other root slots free, a run of $63\cdot512$ bytes needs a second parent because the first has fewer than 63 available slots.
 
 \paragraph{Disconnected slots.}
 \textit{[Derived]} In \texttt{0x80000000ffffffff}, an isolated high bit contributes no start for a run of 33 despite the presence of 32 adjacent low bits. Equation~\eqref{equation:bitmap} predicts a longest run of 32.

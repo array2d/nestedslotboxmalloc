@@ -2,7 +2,7 @@
 
 \subsection{From slot indices to byte offsets}
 
-Each box has one \emph{nodehead}, a record stored in the Head, and one \emph{nodebody}, the interval of the Body that it describes. A child nodebody occupies exactly one slot of its parent. Creating a child consumes one nodehead and subdivides bytes that already belong to the parent. Table~\ref{table:notation} defines the notation.
+Each box has one \emph{nodehead}, a logical description stored in the Head, and one \emph{nodebody}, the interval of the Body that it describes. A child nodebody occupies exactly one slot of its parent. Several nodeheads can share one physical record. A child subdivides bytes that already belong to the parent. Table~\ref{table:notation} defines the notation.
 
 \begin{table}[t]
 \caption{A path through the tree specifies a byte interval. \textit{[Cited]} The implementation fixes $N$ and $u$ for the whole arena.}
@@ -39,7 +39,7 @@ A remapping changes $a_p$ but leaves $o$ unchanged. The allocator never relocate
 \begin{figure*}[t]
 \centering
 \resizebox{0.94\textwidth}{!}{\input{slot-tree.tex}}
-\caption{Two nodeheads describe a nested pair of intervals. \textit{[Derived]} Blue records live in the Head. Orange intervals occupy the Body. The lower row magnifies the first root slot. Parentheses give the capacity after rounding. Offsets follow from Equation~\eqref{equation:address}.}
+\caption{Two nodeheads describe a nested pair of intervals. \textit{[Derived]} Both blue descriptions fit in one Head record. Orange intervals occupy the Body. The lower row magnifies the first root slot. Parentheses give the capacity after rounding. Offsets follow from Equation~\eqref{equation:address}.}
 \Description{The root divides a 32 KiB region into 64 slots. Slot zero contains a child box whose slots 61 through 63 hold A. Root slots 62 and 63 hold B.}
 \label{figure:tree}
 \end{figure*}
@@ -71,7 +71,7 @@ The boundary stays fixed after initialization. Both modes use the same allocatio
 \centering
 \resizebox{0.9\textwidth}{!}{\input{node-pool.tex}}
 \caption{In a contiguous mapping the displacement from the mapping base includes the Head length. \textit{[Derived]} With a 4,272-byte Head, A begins 4,760 bytes from the mapping base and 488 bytes from the Body base. Widths are schematic.}
-\Description{The low prefix holds the mutex, pool metadata, recent-box hints and a pool of eight records. The high suffix contains only application bytes.}
+\Description{The low prefix holds the mutex, pool metadata, recent-box hints and a pool of nine records, one of which contains the root and the leaf in slot zero. The high suffix contains only application bytes.}
 \label{figure:pool}
 \end{figure*}
 
@@ -79,7 +79,22 @@ The Head contains a fixed-size record pool managed by \texttt{blockmalloc}. An i
 
 \textit{[Cited]} The example in Figure~\ref{figure:pool} uses the field layout of \nolinkurl{nestedslotboxmalloc.h} and the pool sizing rule in \nolinkurl{blocks_init} in \texttt{blockmalloc} 0.2.0. We assume the Linux layout with a 40-byte mutex and eight-byte alignment. These sizes depend on the platform.
 
-\textit{[Derived]} The 20-byte signature, four alignment bytes, the mutex and the eight-byte Body length occupy 72 bytes. Adding 64 bytes of pool metadata and 40 bytes of hints gives a 176-byte prefix. A record uses 32 bytes before its slot arrays, then 64 bytes of states, 128 bytes of child capacities and 256 bytes of indices, for 480 bytes in total. A 4,096-byte pool uses two-byte headers and holds $\lfloor4096/(480+2)\rfloor=8$ records. The array begins $4096-8\cdot480=256$ bytes into the pool, leaving 240 bytes between the headers and the array. The first two records begin at Head offsets 432 and 912.
+\textit{[Measured]} On the Linux host in Section~\ref{section:experiments} the prefix occupies 176 bytes. Each pool record takes 432 bytes. A 512-byte leaf uses only two 64-bit words of slot state. The smallest Body still needs one full root record.
+
+\textit{[Derived]} With two-byte block headers, the 4,096-byte pool in Figure~\ref{figure:pool} holds $\lfloor4096/(432+2)\rfloor=9$ records. The array begins at Head offset $176+4096-9\cdot432=384$. The first record contains both the root and the leaf for A, and the next record begins at offset 816.
+
+\subsection{Sharing the pool between parents and leaves}\label{section:leaves}
+
+\textit{[Cited]} At levels above two, each record has space for 64 child indices. A level-two box has only leaves as children. In place of the child array it stores 16 pairs of masks and two four-byte indices for additional groups. Child slots 0 through 15 use these inline pairs. Slots 16 through 39 share one additional record and slots 40 through 63 share another. Each group draws a record from the same pool when its first leaf appears. A failed search can return a group to the pool once all its leaves are empty. The record can then serve as a parent elsewhere.
+
+\textit{[Derived]} One 128~MiB Body has $64^3$ potential leaves. A dense tree uses one root, 64 level-three parents and $64^2$ level-two parents with two additional records each. With four-byte block headers, the record count $P$ and pool cost $D$ are
+\begin{equation}\label{equation:cost}
+\begin{aligned}
+P &= 1+64+3\cdot64^2 = 12{,}353,\\
+D &= P(432+4) = 5{,}385{,}908\ \text{bytes}.
+\end{aligned}
+\end{equation}
+Dividing $D$ by $64^3$ gives 20.55 bytes per leaf before the prefix and pool alignment. The 16-byte mask pair is only part of this cost. A sparse group can consume a whole record for one live leaf.
 
 \subsection{The cost of changing levels}
 
@@ -105,3 +120,8 @@ An empty candidate set means that the request exceeds the maximum object size $(
 \textit{[Derived]} The two thresholds in Figure~\ref{figure:rounding} have different causes. The last run of eight-byte slots holds $63\cdot8=504$ bytes. A 505-byte request changes level but still fits in one 512-byte slot. A 513-byte request needs two such slots, leaving 511 bytes unused. In Figure~\ref{figure:tree}, B would need 75 eight-byte slots. Its two 512-byte slots leave 424 bytes unused. An application that needs the original length must retain it separately.
 
 A fan-out of 64 fits the free-slot map into one 64-bit word. This engineering choice trades shallower paths against coarser rounding at a level change. The experiments keep the fan-out fixed and do not establish an optimal value.
+
+\paragraph{Comparison with binary buddies.}
+\textit{[Derived]} A binary buddy with minimum unit $u$ rounds to $C_b(r)=u\,2^{\lceil\log_2\max(1,r/u)\rceil}$~\cite{wilson,buddy}. For any positive request representable by both schemes, $C(r)\leq C_b(r)$. At level one this follows from divisibility by $u$. At a higher level, minimality of $k$ implies $r>63w_k/64>w_k/2$. As $w_k$ is a power of two, $C_b(r)$ is at least $w_k$ and is an integer multiple of it. Equation~\eqref{equation:rounding} picks the smallest such multiple that covers $r$.
+
+A run can also cross a buddy boundary. With slots 0 and 3 occupied and slots 1 and 2 free, a 16-byte request fits those two adjacent leaf slots. They belong to different aligned buddy pairs. Neither observation guarantees a larger live set, since metadata, run placement and earlier allocations constrain the remaining capacity.
