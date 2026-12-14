@@ -6,7 +6,7 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-The [paper](doc/overleaf/main.tex) covers the allocation model, non-overlap argument and two Boost.Interprocess algorithms on the [earlier Head layout](https://github.com/array2d/nestedslotboxmalloc/tree/caaa59d). See the [compact leaf measurements](benchmark/README.md#compact-leaves) for the current layout.
+The [paper](doc/overleaf/main.tex) explains how parents and leaves share metadata, derives a rounding bound against binary buddies and compares [six shared-memory configurations](benchmark/README.md#six-shared-memory-configurations) under contention and cross-process release.
 
 ## How a nested slot box works
 
@@ -104,7 +104,7 @@ ctest --test-dir build --output-on-failure
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
 
-The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). When updating results, check the plot medians against the [measured results](benchmark/README.md#recompute-the-paper-tables). The timing tables and chart use three decimal places. To update the previews from the repository root, run the following commands.
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). When updating results, check the plot medians against the [measured results](benchmark/README.md#six-shared-memory-configurations). The chart uses the three-decimal medians from the six-way comparison. To update the previews from the repository root, run the following commands.
 
 ```bash
 npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5

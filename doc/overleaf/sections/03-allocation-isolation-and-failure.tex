@@ -2,7 +2,16 @@
 
 \subsection{Selecting a run}
 
-\textit{[Cited]} The node record in \nolinkurl{nestedslotboxmalloc.h} stores a word $F$ with bit $i$ set precisely when slot $i$ is free. A second word identifies children. For a live object, its first slot records the run length. A lookup can thus distinguish a start from an interior slot even when both are occupied.
+\textit{[Cited]} In \nolinkurl{nestedslotboxmalloc.h}, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
+
+\textit{[Derived]} Let $T=F\lor S\lor J$. For a start $s$ with $S_s=1$, the next boundary $e$ and the run length $m$ are
+\begin{equation}\label{equation:boundary}
+\begin{aligned}
+e &= \min\bigl(\{i:s<i<N,\ T_i=1\}\cup\{N\}\bigr),\\
+m &= e-s.
+\end{aligned}
+\end{equation}
+Interior slots have no boundary bit. The slot after an object must be free, begin another object, begin a child, or fall at the box end. A lookup at slot 62 of A in Figure~\ref{figure:tree} fails because only slot 61 has a start bit. At slot 61, $e=64$, so release restores exactly three bits. The implementation subtracts the start bit from the next boundary bit using unsigned arithmetic. At the right edge, zero represents $2^{64}$ modulo $2^{64}$.
 
 Let $R_m$ mark every legal start of a run of $m$ free slots. Each of the next $m-1$ bits must agree with the start bit. With zero-filling right shifts and bitwise conjunction $\wedge$,
 \begin{equation}\label{equation:bitmap}
@@ -19,15 +28,15 @@ A nodehead advertises the maximum of its own longest usable run and its children
 
 \textit{[Cited]} The search order is defined by \nolinkurl{nestedslotboxmalloc_place_object} and \nolinkurl{nestedslotboxmalloc_find_allocation}. A process first checks the size bound and computes $(k,m)$ using Equation~\eqref{equation:rounding}. It then holds the process-shared Head mutex across the following steps.
 \begin{enumerate}
-\item Try the shared recent box at level $k$ when one is recorded. The Head stores a node index and a Body offset for each of the lowest three levels.
+\item Try the shared recent box at level $k$ when one is recorded. For each of the lowest three levels the Head stores a record index and a Body offset. A nested leaf uses its parent index and its own offset.
 \item If necessary, search from the root when its summary permits the request. At the target level, try a run. At higher levels, visit qualifying children in cyclic order starting with the preferred child. A successful child becomes the preferred one.
-\item When no existing child succeeds, subdivide the lowest free slot if the pool can supply the entire missing path. A descent from level $j$ to level $k$ needs $j-k$ new records along that path.
+\item When no existing child succeeds, subdivide the lowest free slot if the pool can supply the entire missing path. A new path from $j>2$ needs $j-\max(k,2)$ parent or target records. Its first leaf fits inline. Within an existing level-two box the search also checks whether a free slot needs a new group record (Section~\ref{section:leaves}).
 \item If placement fails, let the search return before reclaiming empty descendants from the leaves upward. Retry from the root once if reclamation freed any parent slots.
 \end{enumerate}
 
-Placement clears the selected free bits and records the length at the first slot. Release restores exactly those bits and clears the marker. Both operations propagate changes in available capacity until a summary stops changing or the root is reached. Successful tree searches and releases update eligible recent-box hints. Before recycling a record, reclamation invalidates any hint naming it. Waiting for the search to return prevents a suspended recursive call from retaining a reference to a recycled record.
+Placement clears the selected free bits and sets a single start bit. Release applies Equation~\eqref{equation:boundary}, restores the free bits and clears that start. Both operations propagate changes in available capacity until a summary stops changing or the root is reached. Successful tree searches and releases update eligible recent-box hints. Before recycling a record, reclamation invalidates any hint naming it. Waiting for the search to return prevents a suspended recursive call from retaining a reference to a recycled record.
 
-\textit{[Derived]} All processes use the same hints. For lookup, an exact start in a hinted box suffices. Otherwise the slot indices in Equation~\eqref{equation:address} determine a unique path of at most $K$ records. Allocation can visit siblings. With fixed fan-out, a full search can visit all $M$ active nodes, and a reclamation pass can visit them again. This $O(M)$ bound on search visits excludes waiting for the mutex.
+\textit{[Derived]} All processes use the same hints. A lookup begins at a hinted record if its interval contains the offset, or at the root otherwise. Equation~\eqref{equation:address} determines a unique path through at most $K$ boxes. The final test requires slot alignment and a start bit. Allocation can visit siblings. With fixed fan-out, a full search can visit all $M$ active nodes, and a reclamation pass can visit them again. This $O(M)$ bound on search visits excludes waiting for the mutex.
 
 \subsection{Why live intervals stay disjoint}
 

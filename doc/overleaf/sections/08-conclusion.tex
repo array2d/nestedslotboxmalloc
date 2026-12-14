@@ -1,13 +1,11 @@
 \section{Conclusion}\label{section:conclusion}
 
-The partition argument in Section~\ref{section:allocation} explains why offsets remain valid across mappings. The application still controls object lifetime. The failure cases in Section~\ref{section:failures} show why sizing the metadata pool matters even when the data region is empty.
+\textit{[Derived]} A pair of bitmaps records a leaf, but the dense cost also includes parents, shared records and pool headers. For the 128~MiB Body of Equation~\eqref{equation:cost}, this cost is 20.55 bytes per leaf before the prefix and alignment. At equal budgets, nested slot boxes hold $31.25\%$ more 23-byte objects than a binary buddy and the same number of 257-byte objects (Table~\ref{table:density}). Whether another run fits inside the box determines whether reduced padding helps.
 
-\textit{[Measured]} On the host and trace of Section~\ref{section:experiments}, sequential fit led at one worker. Nested slot boxes led at each higher measured count under both policies, even as their own throughput declined (Table~\ref{table:rates}). In the separate transfer experiment, offsets helped at the two larger sizes and cost throughput at 64 bytes (Table~\ref{table:handoff}).
-
-\textit{[Derived]} At sixteen workers the two sequential-fit medians differed by a factor of $12.35$ (Table~\ref{table:rates}). The experiments differ in live count, reuse distance and collection procedure. On this trace the ordering held under both policies. Predicting the size of the gap for a particular application requires a workload that reflects its object lifetimes and reuse pattern.
+\textit{[Measured]} At sixteen workers the compact layout reached 6.179 million replacements per second against 0.814 for the locked buddy and 170.583 for Cxlalloc (Table~\ref{table:competition}). When a consumer released every object, Cxlalloc and Boost sequential fit led nested slot boxes at all four sizes (Table~\ref{table:release}). Keeping allocation records outside the data region and supporting independent mappings can matter to an application even where a different allocator delivers more throughput.
 
 \paragraph{Data and reproducibility.}
-\textit{[Measured]} The companion repository contains 147 timing rows in \nolinkurl{benchmark/shared-memory.csv} and 175 in \nolinkurl{benchmark/shared-memory-ablation.csv}. Section~\ref{section:provenance} identifies the rows behind each table. The benchmark guide gives build commands, fingerprints and a procedure to recover the round and row of each reported quartile.
+\textit{[Measured]} The companion benchmark directory contains the six-way driver, commands and 936 timing observations. The files \nolinkurl{leaf-capacity.csv} and \nolinkurl{leaf-throughput.csv} add 40 capacity and 140 timing rows. The historical controls contribute 147 timing rows from \nolinkurl{shared-memory.csv} and 175 from \nolinkurl{shared-memory-ablation.csv}. Section~\ref{section:provenance} identifies the source of each table.
 
 \paragraph{Writing and research tools.}
 OpenAI Codex assisted with implementation, experimental setup and execution, data analysis, figure generation and manuscript drafting. The performance tables use recorded executions of the accompanying programs.
