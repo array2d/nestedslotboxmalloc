@@ -29,7 +29,7 @@ add_subdirectory(tutorial)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/benchmark")
 foreach(program IN ITEMS
     02_bench 07_bench_concurrent 08_bench_pure 10_bench_diag 11_bench_shallow
-    13_bench_diag2 14_bench_alloc_only 15_bench_dedicated allocator-comparison shared-memory)
+    13_bench_diag2 14_bench_alloc_only 15_bench_dedicated allocator-comparison shared-memory large-shared-memory)
     add_executable(${program} benchmark/${program}.c)
     target_link_libraries(${program} PRIVATE nestedslotboxmalloc Threads::Threads)
 endforeach()
