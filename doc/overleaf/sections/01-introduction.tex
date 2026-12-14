@@ -12,7 +12,7 @@ This paper makes three claims.
 \begin{enumerate}
 \item The partition determines the first start bit and permits a lock in a 16-byte leaf without weakening the interval invariant (Section~\ref{section:allocation}).
 \item Finer rounding increases capacity for some sizes under an equal metadata budget, while a box boundary can erase the benefit (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
-\item Independent boxes support concurrent replacement. The gain depends on the workload, especially whether another process verifies and releases the object (Tables~\ref{table:competition}, \ref{table:duration} and~\ref{table:release}).
+\item On a mixed workload with sixteen producers and sixteen separate consumers, the throughput gap with Cxlalloc is larger during allocation than during release (Tables~\ref{table:fresh} and~\ref{table:fresh-phases}).
 \end{enumerate}
 
 We distinguish measurements, derivations and cited implementation facts throughout. Section~\ref{section:provenance} maps each experiment to its data.

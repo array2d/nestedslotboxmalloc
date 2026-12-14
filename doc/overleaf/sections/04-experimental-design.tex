@@ -20,15 +20,43 @@ Each run requests one fixed length until failure, keeps every successful allocat
 \end{description}
 These budgets differ. The rate comparisons measure complete call paths. Only Section~\ref{section:budget} fixes both budgets.
 
-\subsection{Replacement and handoff}\label{section:protocol}
+\subsection{Cross-process release without reuse}\label{section:protocol}
 
-\textit{[Cited]} Worker $i$, numbered from zero, seeds a 32-bit xorshift generator with $123456789+i$. Each step updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of byte requests.
+\textit{[Cited]} Cxlalloc assigns a slab to an owner. Its C interface initializes a thread-local allocator. An owner can return a block to its local bitmap. A different thread updates the slab's remote counter~\cite{cxlalloc}. The pinned C interface and build features expose no switch to disable owner-local allocation. We retain the default recovery features and distinct thread identifiers. We control which operations each process may perform in all six configurations.
+
+\textit{[Measured]} In our primary experiment, each sample starts with a fresh arena and two disjoint groups of $p$ processes, where $p\in\{1,8,16\}$. Only one group operates at a time. For example, $16\to16$ uses 32 worker processes, with at most 16 active in a phase. Each producer $i$ is pinned to logical processor $i$ and each consumer $i$ to $(i+1)\bmod16$, starting at zero. Each pair covers a consecutive range of $32{,}768/p$ positions. The controller maps a shared offset array and waits for every process to attach. All processes remain alive through the final release.
+
+Each sample uses 32,768 requests. The two fixed lengths are 23 and 600 bytes. For the mixed workload the controller generates one sequence with seed 123456789 before creating workers. All configurations and process counts use that same sequence.
+
+\textit{[Cited]} The 32-bit xorshift generator updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of byte requests.
 \[
 \begin{gathered}
 8,\ 23,\ 64,\ 128,\ 256,\ 504,\ 505,\\
 512,\ 513,\ 600,\ 1024,\ 2048,\ 4096.
 \end{gathered}
 \]
+
+\textit{[Measured]} Four phases run in order. Each has a process-shared barrier at entry and exit.
+\begin{enumerate}
+\item Producers allocate all objects, storing a 64-bit offset or segment handle for each position.
+\item Producers fill each requested byte with the low byte of the index, then write the full 32-bit index in the first four bytes.
+\item Consumers reconstruct the expected contents and verify every byte. Any mismatch fails the run.
+\item Consumers release all objects. No subsequent allocation is allowed in that arena.
+\end{enumerate}
+
+\textit{[Derived]} Let $A$ and $F$ be the sets of allocation and release calls for the measured objects. Each object has distinct allocating and releasing processes, and
+\begin{equation}\label{equation:no-reuse}
+\max_{a\in A} t_{\mathrm{end}}(a)
+<
+\min_{f\in F} t_{\mathrm{start}}(f).
+\end{equation}
+This ordering rules out reuse of released objects during a sample. An allocator can still use a private descriptor or draw fresh blocks from a slab it owns. A remote release counts when the call returns. Eventual reclamation of a slab is outside this definition.
+
+\textit{[Measured]} Each configuration runs twelve times without an in-arena warm-up. Allocator order rotates one position per round. We also rotate process counts and request patterns. The controller uses a monotonic clock across each pair of barriers. The total includes all four phases, page faults during those phases, offset conversion, verification and synchronization. It excludes process creation, attachment and teardown. We report allocation and release separately using the first and fourth intervals. For the combined allocator rate we divide 32,768 by the sum of those two intervals in each sample. Section~\ref{section:fresh-results} gives the results.
+
+\subsection{Controls with reuse}\label{section:reuse-controls}
+
+These controls retain earlier measurements of applications that recycle storage. They use different process counts and timers and relax Equation~\eqref{equation:no-reuse}. Each worker $i$ in the mixed replacement control generates its own trace with seed $123456789+i$.
 
 \textit{[Measured]} For replacement, $p\in\{1,2,4,8,16\}$ workers share 1,024 positions equally. Each worker fills its positions, warms up for 8,192 requests and waits for a common start signal. A worker checks both endpoints of 16 live objects, releases them individually, allocates 16 replacements individually and marks their endpoints. Workers repeat their own traces. Each fixed-count sample completes 262,144 replacements in total. A monotonic timer runs from the parent's start signal to the last worker's finish timestamp. Final verification and cleanup follow the timer. Workers can run on logical processors 0--15. Each worker releases its own allocations. A replacement counts one release and one allocation.
 
@@ -50,5 +78,7 @@ We also use a paired study of two versions of Nested Slot Boxes on the same host
 x_j=1000n_j/t_j.
 \end{equation}
 We sort rates within each configuration. Tables give the median and the medians of the lower and upper halves, excluding the central value for an odd sample count. We report rates to three decimal places and compute ratios before rounding. The quartiles describe run variation.
+
+\textit{[Measured]} The 648 rows of \nolinkurl{cross-process-release.csv} cover six allocators, three group sizes, three request patterns and twelve rounds. Each row gives the four elapsed intervals and their sum. A request length of zero denotes the mixed trace.
 
 \textit{[Measured]} In \nolinkurl{shared-allocator-comparison.csv}, zero-window rows give 360 fixed-count worker runs and 576 handoffs (12 rounds per configuration). The 72 positive-window rows give the duration controls. The columns identify the allocator, worker count, request, releasing process, group size, warm-up, completed count, elapsed time, live positions and target window. For handoff, the batch specifies the live set. The 280 rows of \nolinkurl{box-lock-throughput.csv} supply the implementation control. The 72 rows of \nolinkurl{leaf-capacity.csv} cover three repetitions per size and budget.
