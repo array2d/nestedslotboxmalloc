@@ -65,13 +65,13 @@ H&=T-B_K,\\
 \mathrm{Body}&=[R-B_K,R).
 \end{aligned}
 \end{equation}
-The boundary stays fixed after initialization. Both modes use the same allocation algorithm and store offsets relative to the Body. The shared records contain no process-local pointers.
+The boundary stays fixed after initialization. Both modes use the same allocation algorithm and store offsets relative to the Body. The tree links are pool indices and search hints are Body offsets.
 
 \begin{figure*}[t]
 \centering
 \resizebox{0.9\textwidth}{!}{\input{node-pool.tex}}
-\caption{In a contiguous mapping the displacement from the mapping base includes the Head length. \textit{[Derived]} With a 4,272-byte Head, A begins 4,760 bytes from the mapping base and 488 bytes from the Body base. Widths are schematic.}
-\Description{The low prefix holds the mutex, pool metadata, recent-box hints and a pool of nine records, one of which contains the root and the leaf in slot zero. The high suffix contains only application bytes.}
+\caption{In a contiguous mapping the displacement from the mapping base includes the Head length. \textit{[Derived]} With a 6,288-byte Head, A begins 6,776 bytes from the mapping base and 488 bytes from the Body base. Widths are schematic.}
+\Description{The low prefix holds a pool lock, access records, control data and a pool of ten records, one of which contains the root and the leaf in slot zero. The high suffix contains only application bytes.}
 \label{figure:pool}
 \end{figure*}
 
@@ -79,9 +79,9 @@ The Head contains a fixed-size record pool managed by \texttt{blockmalloc}. An i
 
 \textit{[Cited]} The example in Figure~\ref{figure:pool} uses the field layout of \nolinkurl{nestedslotboxmalloc.h} and the pool sizing rule in \nolinkurl{blocks_init} in \texttt{blockmalloc} 0.2.0. We assume the Linux layout with a 40-byte mutex and eight-byte alignment. These sizes depend on the platform.
 
-\textit{[Measured]} On the Linux host in Section~\ref{section:experiments} the prefix occupies 176 bytes. Each pool record takes 432 bytes. A 512-byte leaf uses only two 64-bit words of slot state. The smallest Body still needs one full root record.
+\textit{[Measured]} On the Linux host in Section~\ref{section:experiments} the prefix occupies 2,192 bytes. Its first 64 bytes include the signature and pool lock. The next 2,048 bytes contain 32 shared access records. The last 80 bytes hold the failure flag, Body length and pool descriptor. Each pool record occupies 384 bytes. A 512-byte leaf uses only two 64-bit words of slot state. The smallest Body still needs one full root record.
 
-\textit{[Derived]} With two-byte block headers, the 4,096-byte pool in Figure~\ref{figure:pool} holds $\lfloor4096/(432+2)\rfloor=9$ records. The array begins at Head offset $176+4096-9\cdot432=384$. The first record contains both the root and the leaf for A, and the next record begins at offset 816.
+\textit{[Derived]} With two-byte block headers, the 4,096-byte pool in Figure~\ref{figure:pool} holds $\lfloor4096/(384+2)\rfloor=10$ records. The array begins at Head offset $2192+4096-10\cdot384=2448$. The first record contains both the root and the leaf for A, and the next record begins at offset 2,832.
 
 \subsection{Sharing the pool between parents and leaves}\label{section:leaves}
 
@@ -91,10 +91,10 @@ The Head contains a fixed-size record pool managed by \texttt{blockmalloc}. An i
 \begin{equation}\label{equation:cost}
 \begin{aligned}
 P &= 1+64+3\cdot64^2 = 12{,}353,\\
-D &= P(432+4) = 5{,}385{,}908\ \text{bytes}.
+D &= P(384+4) = 4{,}792{,}964\ \text{bytes}.
 \end{aligned}
 \end{equation}
-Dividing $D$ by $64^3$ gives 20.55 bytes per leaf before the prefix and pool alignment. The 16-byte mask pair is only part of this cost. A sparse group can consume a whole record for one live leaf.
+Dividing $D$ by $64^3$ gives 18.28 bytes per leaf before the prefix and pool alignment. The 16-byte mask pair is only part of this cost. A sparse group can consume a whole record for one live leaf.
 
 \subsection{The cost of changing levels}
 

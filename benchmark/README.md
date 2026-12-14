@@ -1,8 +1,314 @@
 # Allocation and release under contention
 
-[Full 8 GiB Body](#full-8-gib-shared-body) · [Shared-memory samples](shared-memory.csv) · [Shared-memory driver](shared-memory.c) · [v0.2.0 samples](results.csv) · [Heap comparison](allocator-comparison.c) · [Shared-memory handoff](../tutorial/05_multiprocess.c) · [Allocator design](../README.md)
+[Current measurements](shared-allocator-comparison.csv) · [Six-way driver](shared-allocator-comparison.cpp) · [Capacity](leaf-capacity.csv) · [8 GiB](#full-8-gib-shared-body) · [Lock comparison](#one-lock-bit-per-box) · [Paper](../doc/overleaf/main.tex)
 
-A shared arena lets one process allocate an object and another release it using only its Body offset. Two experiments isolate different costs. The first keeps objects within a worker and measures competition for one allocator. The second hands each object to a different process and measures the cost of delivering its contents.
+## Six shared-memory configurations
+
+Keep the same six configurations and three headline columns for each new comparison. Each cell below is the median of twelve runs in **millions of operations per second** on one Ubuntu host. The first two columns count mixed-size replacements. The third counts complete transfers between two processes, including the write, message, verification, consumer release and acknowledgment. Read down a column to compare allocators.
+
+| Allocator | 1 process | 16 processes | 600 bytes, consumer release |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 10.772 | 30.104 | 5.158 |
+| Binary buddy | 2.503 | 0.742 | 3.296 |
+| Cxlalloc | 31.355 | 153.940 | 7.307 |
+| Lightning | 7.467 | 5.665 | 1.299 |
+| Boost tree best fit | 4.508 | 0.673 | 4.916 |
+| Boost sequential fit | 25.137 | 0.640 | 6.878 |
+
+Nested Slot Boxes ranked second with sixteen workers and third for the 600-byte handoff. Cxlalloc led all three columns. Lightning refers to the extracted allocator with logging, excluding its object store. Binary buddy uses a process-shared mutex. These results use local shared memory on one machine.
+
+![Six allocators compared at one and sixteen workers and with a consumer releasing 23-byte and 600-byte objects](../doc/overleaf/extra/shared-memory-throughput.svg)
+
+### What changed from the Head lock?
+
+The [historical campaign](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/shared-allocator-comparison.csv) used the same sizes, counts and release policies with the earlier Head lock. Its three medians for Nested Slot Boxes were 10.222, 6.179 and 5.571. The current sixteen-process rate is **4.87×** the earlier observation. The 600-byte handoff rate is **7.41% lower**. These are separate sessions. Cxlalloc also changed from 170.583 to 153.940 at sixteen processes. The [alternating comparison](#one-lock-bit-per-box) controls session order for the nested implementation change.
+
+<details>
+<summary>Previous six-way measurements at df30580</summary>
+
+| Allocator | 1 process | 16 processes | 600 bytes, consumer release |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 10.222 | 6.179 | 5.571 |
+| Binary buddy | 2.553 | 0.814 | 3.346 |
+| Cxlalloc | 31.231 | 170.583 | 7.300 |
+| Lightning | 7.425 | 5.987 | 1.300 |
+| Boost tree best fit | 4.646 | 0.662 | 5.019 |
+| Boost sequential fit | 24.971 | 0.639 | 6.907 |
+
+[Previous protocol and driver](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#six-shared-memory-configurations)
+
+</details>
+
+### Workers release their own objects
+
+Each run shares 1,024 positions equally across the workers. Worker numbers start at zero. Each repeats an 8,192-entry xorshift trace seeded with 123456789 plus its number. Each group verifies the endpoints of 16 objects, releases all 16 and issues 16 individual requests. After 8,192 warm-up requests per worker, the timer covers 262,144 replacements across the arena. See the [trace and timing rules](../doc/overleaf/sections/04-experimental-design.tex).
+
+| Allocator | 1 | 2 | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nested Slot Boxes | 10.772 | 18.226 | 30.744 | 38.566 | 30.104 |
+| Binary buddy | 2.503 | 1.353 | 1.002 | 0.888 | 0.742 |
+| Cxlalloc | 31.355 | 64.134 | 124.160 | 196.172 | 153.940 |
+| Lightning | 7.467 | 7.481 | 7.452 | 7.279 | 5.665 |
+| Boost tree best fit | 4.508 | 1.390 | 0.974 | 0.873 | 0.673 |
+| Boost sequential fit | 25.137 | 1.020 | 0.808 | 0.689 | 0.640 |
+
+### Two-second sensitivity check
+
+The median sixteen-worker fixed-count interval was 1.711 ms for Cxlalloc and 8.709 ms for Nested Slot Boxes. We repeated the sixteen-worker trace for at least two seconds per run, alternating between 64 and 1,024 live positions per process. Each worker tests the common deadline every 1,024 replacements. Rates divide all completed replacements by the time through the last worker's finish. The longest run took 2.246 seconds. Cells show median (lower–upper quartile) across six rotating rounds in millions of replacements per second.
+
+| Allocator | 1,024 total positions | 16,384 total positions |
+| --- | ---: | ---: |
+| Nested Slot Boxes | 34.569 (32.163–37.460) | 32.784 (30.563–35.505) |
+| Binary buddy | 0.806 (0.805–0.809) | 0.665 (0.623–0.699) |
+| Cxlalloc | 239.800 (224.875–249.586) | 254.707 (251.439–258.043) |
+| Lightning | 3.520 (3.273–3.814) | 2.818 (2.595–3.159) |
+| Boost tree best fit | 0.771 (0.759–0.784) | 0.766 (0.750–0.775) |
+| Boost sequential fit | 0.642 (0.638–0.645) | 0.069 (0.068–0.070) |
+
+Cxlalloc's lead over Nested Slot Boxes grew from 5.11× to 6.94× when the window increased at the same occupancy. With 16,384 positions the ratio was 7.77×. Boost sequential fit fell from 0.642 to 0.069 as the live set grew. The absolute rates depend on both the measurement window and the live set.
+
+### The consumer releases the objects
+
+A producer on logical processor 0 fills a batch of 64 objects and sends their offsets to a consumer on processor 1. The consumer checks every byte and releases the objects before acknowledging the batch. One run warms up with 4,096 objects and transfers 262,144 timed objects. The two processes alternate. Allocator calls do not overlap.
+
+| Allocator | 23 bytes | 504 bytes | 505 bytes | 600 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Nested Slot Boxes | 6.968 | 5.573 | 5.862 | 5.158 |
+| Binary buddy | 3.598 | 3.378 | 3.389 | 3.296 |
+| Cxlalloc | 11.200 | 7.746 | 7.766 | 7.307 |
+| Lightning | 1.359 | 1.309 | 1.303 | 1.299 |
+| Boost tree best fit | 6.148 | 5.031 | 5.044 | 4.916 |
+| Boost sequential fit | 10.611 | 7.528 | 7.487 | 6.878 |
+
+<details>
+<summary>Control with producer release after acknowledgment</summary>
+
+The consumer verifies the same payload and sends the same reply. The producer releases the batch after the reply. The 5.571 rate below is the current producer control. The previous campaign happened to report the same rounded number for consumer release.
+
+| Allocator | 23 bytes | 504 bytes | 505 bytes | 600 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Nested Slot Boxes | 7.141 | 5.678 | 5.948 | 5.571 |
+| Binary buddy | 3.744 | 3.433 | 3.425 | 3.344 |
+| Cxlalloc | 12.247 | 8.200 | 8.186 | 7.655 |
+| Lightning | 1.413 | 1.345 | 1.327 | 1.330 |
+| Boost tree best fit | 6.546 | 5.061 | 4.904 | 4.752 |
+| Boost sequential fit | 11.246 | 7.728 | 7.646 | 7.167 |
+
+</details>
+
+### Hardware, versions and memory budgets
+
+The [paper](../doc/overleaf/sections/05-evaluation.tex) compares [Nested Slot Boxes with box locks](https://github.com/array2d/nestedslotboxmalloc/tree/40dc346d7b0f87cdbe49e682f714e0831db8afd1) with a locked [binary buddy](https://github.com/spaskalev/buddy_alloc/tree/a217813f7b518e3560b43fec087579780c6a593e), [Cxlalloc](https://github.com/nwtnni/cxlalloc/tree/eba659a27ebd580cc72069dfb0bce625ef0580ca), an adapted [Lightning allocator](https://github.com/nwtnni/lightning/tree/15ac77b54fbbd5c503146c622ddf1084e6a45bfc) and two Boost.Interprocess algorithms. All timings use one Intel Core i9-9900KF on Ubuntu 22.04.5 with Linux 6.8.0-149-generic, GNU C and C++ 11.4.0, Rust 1.88.0 and Boost 1.74.0. Cxlalloc uses local shared memory. No experiment uses a Compute Express Link device or multiple hosts.
+
+**Memory and portability.** Only the [capacity experiment](#capacity-at-a-fixed-budget) fixes both budgets. The timed tests use a 128 MiB Body plus a 4 MiB pool and prefix for the nested layout, 128 MiB plus external metadata for the buddy, and a 128 MiB segment including metadata for each Boost algorithm. The buddy needs the same inherited address and an added process-shared mutex. Lightning uses 128 MiB after its store header and retains undo logging. Cxlalloc starts with a 128 MiB small heap and can grow other mappings.
+
+<details>
+<summary>Recompute all 90 medians and quartile pairs</summary>
+
+The [1,008 measurements](shared-allocator-comparison.csv) include 360 fixed-count worker runs, 576 transfer runs and 72 two-second worker runs. The CSV has SHA-256 `e72b1e5d11d9bc551f86a08f9af8d33cc4d28cb04eb4da7a6863e963cea7a43e`. Each row identifies the round, configuration, process count, request size (zero for mixed), releasing process, group or batch size, warm-up count, completions, elapsed nanoseconds, total worker positions and target window. Handoff has zero worker positions. Fixed-count runs have zero target window.
+
+```python
+import csv
+from collections import defaultdict
+from statistics import median
+
+groups = defaultdict(list)
+with open("benchmark/shared-allocator-comparison.csv") as samples:
+    for row in csv.DictReader(samples):
+        key = tuple(row[field] for field in ("allocator", "processes", "request_bytes",
+                                             "released_by", "positions", "window_nanoseconds"))
+        groups[key].append(1000 * int(row["objects"]) / int(row["elapsed_nanoseconds"]))
+assert len(groups) == 90
+for key, observations in sorted(groups.items()):
+    rates = sorted(observations)
+    assert len(rates) == (12 if key[-1] == "0" else 6)
+    half = len(rates) // 2
+    print(*key, f"{median(rates):.3f} ({median(rates[:half]):.3f}--{median(rates[half:]):.3f})")
+```
+
+</details>
+
+<details>
+<summary>Build and run the six-way experiment on Ubuntu 22.04</summary>
+
+Run the Bash block from the repository root with a C++17 toolchain, Rust 1.88.0 through rustup, Git, GitHub CLI, jq, curl and logical processors 0–15 available. It copies the [driver](shared-allocator-comparison.cpp) and downloads pinned sources into a temporary directory. The 1,008-sample campaign took 251.914 seconds of wall time on the test host, excluding the build. The script rotates allocator order, rotates lengths and reverses release-policy order after six rounds.
+
+The Cxlalloc archive lacks the submodule used by its standalone recovery executable. We exclude only that executable from the workspace. The linked library keeps its default recovery features. The two Lightning index corrections bound initialization to the 40 free-list heads and avoid forming a pointer from a negative index. Its fixed table has 65,536 entries instead of 40,000,000. This tests the extracted allocator and its transaction path, excluding the rest of the store.
+
+```bash
+set -euo pipefail
+./ci/deps.sh
+work=$(mktemp -d)
+cp -R src include "$work"
+mkdir -p "$work/build/dependencies"
+cp -R build/dependencies/include "$work/build/dependencies/"
+cp benchmark/shared-allocator-comparison.cpp "$work/comparison.cpp"
+cd "$work"
+echo 'c5e2a1ef9009062f0cacf6fa4a5fbc457b7ad906329a3fb3fe52c50fc79deed8  comparison.cpp' | sha256sum -c
+apt-get download libboost1.74-dev
+dpkg-deb -x libboost1.74-dev*.deb boost
+curl -fsSL https://raw.githubusercontent.com/spaskalev/buddy_alloc/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h -o buddy_alloc.h
+mkdir cxlalloc lightning
+curl -fsSL https://codeload.github.com/nwtnni/cxlalloc/tar.gz/eba659a27ebd580cc72069dfb0bce625ef0580ca | tar -xz --strip-components=1 -C cxlalloc
+curl -fsSL https://codeload.github.com/nwtnni/lightning/tar.gz/15ac77b54fbbd5c503146c622ddf1084e6a45bfc | tar -xz --strip-components=1 -C lightning
+sed -i '/^    "cxlalloc-recover",/d' cxlalloc/Cargo.toml
+(cd cxlalloc && CARGO_NET_GIT_FETCH_WITH_CLI=true cargo +1.88.0 build --release -p cxlalloc-static)
+sed -i 's/^#define MAX_NUM_OBJECTS 40000000$/#define MAX_NUM_OBJECTS 65536/' lightning/inc/memory.h
+sed -i -e 's/i <= 40/i < 40/g' -e 's/= \&header_->memory_entries\[buddy_mem_entry_index\];/= buddy_mem_entry_index < 0 ? nullptr : \&header_->memory_entries[buddy_mem_entry_index];/g' lightning/src/malloc.cc
+mkdir -p objects
+cc -std=c11 -O3 -march=native -DNDEBUG -pthread -Iinclude -Ibuild/dependencies/include -c src/nestedslotboxmalloc.c -o objects/nested.o
+cc -std=c11 -O3 -march=native -DNDEBUG -DBUDDY_ALLOC_IMPLEMENTATION -x c -c buddy_alloc.h -o objects/buddy.o
+for source in allocator log_disk malloc object_log; do
+  g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -iquote lightning/inc -c "lightning/src/$source.cc" -o "objects/$source.o"
+done
+g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . comparison.cpp objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o comparison
+{
+allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
+requests=(23 504 505 600)
+echo 'round,allocator,processes,request_bytes,released_by,batch,warmup,objects,elapsed_nanoseconds,positions,window_nanoseconds'
+for round in {1..12}; do
+  for workers in 1 2 4 8 16; do
+    for position in {0..5}; do
+      allocator=${allocators[(position+round-1)%6]}
+      timeout 30 taskset -c 0-15 ./comparison "$allocator" "$workers" worker "$round"
+    done
+  done
+  owners=(producer consumer)
+  if (( round > 6 )); then owners=(consumer producer); fi
+  for step in {0..3}; do
+    bytes=${requests[(step+round-1)%4]}
+    for owner in "${owners[@]}"; do
+      for position in {0..5}; do
+        allocator=${allocators[(position+round-1)%6]}
+        timeout 30 ./comparison "$allocator" "$bytes" "$owner" "$round"
+      done
+    done
+  done
+done
+for round in {1..6}; do
+  windows=(sustained expanded)
+  if (( round % 2 == 0 )); then windows=(expanded sustained); fi
+  for window in "${windows[@]}"; do
+    for position in {0..5}; do
+      allocator=${allocators[(position+round-1)%6]}
+      timeout 30 taskset -c 0-15 ./comparison "$allocator" 16 "$window" "$round"
+    done
+  done
+done
+} > "$work/shared-allocator-comparison.csv"
+echo "$work/shared-allocator-comparison.csv"
+```
+
+</details>
+
+## Capacity at a fixed budget
+
+The two external-metadata configurations accept the same 128 MiB Body and 8,388,882-byte metadata budget. This structural test stops at the first failure and checks disjointness and reuse. The [72 observations](leaf-capacity.csv) cover three identical repetitions and a smaller 4 MiB pool for Nested Slot Boxes. The [paper](../doc/overleaf/sections/05-evaluation.tex) explains why 23-byte requests benefit and 257-byte requests tie. This test gives no throughput ranking.
+
+<details>
+<summary>Reproduce the capacity checks</summary>
+
+Continue in the temporary working directory from the six-way build.
+
+```bash
+cat > "capacity.c" <<'END'
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+
+int main(int count, char **arguments) {
+    assert(count == 2);
+    const size_t body = 128u << 20;
+    const size_t budgets[] = {nestedslotboxmalloc_metadata_size(4u << 20), 8388882};
+    const size_t requests[] = {8, 23, 257, 504, 505, 513, 600, 1025};
+    for (size_t budget = 0; budget < 2; ++budget) {
+        for (size_t index = 0; index < sizeof(requests) / sizeof(*requests); ++index) {
+            size_t request = requests[index], bytes = budgets[budget];
+            unsigned char *occupied = calloc(body / 8, 1);
+            void *head = calloc(1, bytes);
+            assert(head && occupied);
+            assert(!nestedslotboxmalloc_initialize(head, bytes, body, NESTEDSLOTBOXMALLOC_SEPARATE));
+            uint64_t first = nestedslotboxmalloc_allocate(head, request);
+            assert(first != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE);
+            size_t capacity = nestedslotboxmalloc_allocated_size(head, first);
+            assert(capacity >= request && capacity <= body && capacity % 8 == 0);
+            size_t live = 0;
+            for (uint64_t offset = first; offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
+                 offset = nestedslotboxmalloc_allocate(head, request)) {
+                assert(offset % 8 == 0 && offset <= body - capacity);
+                assert(nestedslotboxmalloc_allocated_size(head, offset) == capacity);
+                for (size_t slot = offset / 8; slot < (offset + capacity) / 8; ++slot) {
+                    assert(!occupied[slot]);
+                    occupied[slot] = 1;
+                }
+                ++live;
+            }
+            nestedslotboxmalloc_free(head, first);
+            assert(nestedslotboxmalloc_allocate(head, request) == first);
+            printf("%s,%zu,%zu,%zu,%zu,%zu,%zu\n", arguments[1], body, bytes, request, capacity, live, capacity * live);
+            nestedslotboxmalloc_destroy(head);
+            free(head);
+            free(occupied);
+        }
+    }
+}
+END
+cat > "buddy.c" <<'END'
+#define BUDDY_ALLOC_IMPLEMENTATION
+#include "buddy_alloc.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {
+    const size_t bytes = 128u << 20, metadata = buddy_sizeof_alignment(bytes, 8);
+    const size_t requests[] = {8, 23, 257, 504, 505, 513, 600, 1025};
+    unsigned char *body = malloc(bytes);
+    for (size_t index = 0; index < sizeof(requests) / sizeof(*requests); ++index) {
+        size_t request = requests[index], live = 0;
+        unsigned char *occupied = calloc(bytes / 8, 1), *head = calloc(1, metadata);
+        assert(body && occupied && head);
+        struct buddy *pool = buddy_init_alignment(head, body, bytes, 8);
+        assert(pool && buddy_arena_size(pool) == bytes);
+        unsigned char *first = buddy_malloc(pool, request);
+        assert(first);
+        size_t capacity = buddy_alloc_size(pool, first);
+        assert(capacity >= request && capacity <= bytes && capacity % 8 == 0);
+        for (unsigned char *object = first; object; object = buddy_malloc(pool, request)) {
+            size_t offset = object - body;
+            assert(offset % 8 == 0 && offset <= bytes - capacity);
+            assert(buddy_alloc_size(pool, object) == capacity);
+            for (size_t slot = offset / 8; slot < (offset + capacity) / 8; ++slot) {
+                assert(!occupied[slot]);
+                occupied[slot] = 1;
+            }
+            ++live;
+        }
+        buddy_free(pool, first);
+        assert(buddy_malloc(pool, request) == first);
+        printf("binary_buddy,%zu,%zu,%zu,%zu,%zu,%zu\n", bytes, metadata, request, capacity, live, capacity * live);
+        free(head);
+        free(occupied);
+    }
+    free(body);
+}
+END
+cc -std=c11 -O3 -DNDEBUG -pthread -Iinclude -Ibuild/dependencies/include -c src/nestedslotboxmalloc.c -o allocator.o
+cc -std=c11 -O2 -pthread -Iinclude capacity.c allocator.o -o probe
+cc -std=c11 -O2 buddy.c -o buddy
+for repetition in 1 2 3; do
+    ./probe box_lock > "capacity-$repetition.csv"
+    ./buddy >> "capacity-$repetition.csv"
+    cmp capacity-1.csv "capacity-$repetition.csv"
+done
+{
+  echo 'layout,body_bytes,head_bytes,request_bytes,capacity_bytes,live_objects,occupied_bytes,repetition'
+  for repetition in 1 2 3; do sed "s/$/,$repetition/" "capacity-$repetition.csv"; done
+} > "leaf-capacity.csv"
+```
+
+</details>
 
 ## Full 8 GiB shared Body
 
@@ -100,9 +406,9 @@ Each row gives the median (lower–upper quartile) in **millions of replacements
 | fixed_total | 8 | 8.450 (8.284–8.507) | 30.379 (27.570–40.423) | 3.59× | 14/14 |
 | fixed_total | 16 | 6.675 (6.644–6.727) | 32.037 (27.482–36.006) | 4.80× | 14/14 |
 
-The largest median at 1,024 positions per worker occurs at eight processes. At sixteen processes the median declines to 33.676 million/s. The host has eight physical cores. Run variation also grows at eight and sixteen workers. These measurements cover the combined implementation changes and exclude cross-process release, recovery and reclamation latency. Use the two rows for one worker as separate runs of the same workload. The older six-way study below uses a different driver and run length.
+The largest median at 1,024 positions per worker occurs at eight processes. At sixteen processes the median declines to 33.676 million/s. The host has eight physical cores. Run variation also grows at eight and sixteen workers. These measurements cover the combined implementation changes and exclude cross-process release, recovery and reclamation latency. Use the two rows for one worker as separate runs of the same workload. The six-way study above uses a different driver and run length.
 
-**Capacity with equal total budgets.** On Apple M4 with Apple Clang 21.0.0, the two implementations used the same 128 MiB Body and the same 4,194,504-byte Head. The slot-boundary checks in the [capacity probe](#reproduce-the-compact-leaf-comparison) use an external occupancy array. Three runs per build returned identical counts.
+**Capacity with equal total budgets.** On Apple M4 with Apple Clang 21.0.0, the two implementations used the same 128 MiB Body and the same 4,194,504-byte Head. The slot-boundary checks in the [capacity probe](#capacity-at-a-fixed-budget) use an external occupancy array. Three runs per build returned identical counts.
 
 | Request in bytes | Head lock | Box locks |
 | ---: | ---: | ---: |
@@ -162,578 +468,12 @@ For each positions policy, layout and process count, sort the 14 values of `1000
 
 </details>
 
-The remaining sections describe earlier implementations. To reproduce the six-way and compact-leaf results, use [revision df30580](https://github.com/array2d/nestedslotboxmalloc/tree/df30580bc096974c8f37b5978c15f4e9dc329095).
-
-## Six shared-memory configurations
-
-The [paper](../doc/overleaf/sections/05-evaluation.tex) compares the [compact layout](https://github.com/array2d/nestedslotboxmalloc/tree/6e27800b54187d32bc5c08d01c5bf04683c47aa0) with a locked [binary buddy](https://github.com/spaskalev/buddy_alloc/tree/a217813f7b518e3560b43fec087579780c6a593e), [Cxlalloc](https://github.com/nwtnni/cxlalloc/tree/eba659a27ebd580cc72069dfb0bce625ef0580ca), an adapted [Lightning allocator](https://github.com/nwtnni/lightning/tree/15ac77b54fbbd5c503146c622ddf1084e6a45bfc) and two Boost.Interprocess algorithms. All timings use one Intel Core i9-9900KF on Ubuntu 22.04.5 with Linux 6.8.0-149-generic, GNU C and C++ 11.4.0, Rust 1.88.0 and Boost 1.74.0. Cxlalloc uses local shared memory. No experiment uses a Compute Express Link device or multiple hosts.
-
-![Mixed replacement rates with one and sixteen workers, and verified consumer releases at 23 and 600 bytes](../doc/overleaf/extra/shared-memory-throughput.svg)
-
-### Workers release their own objects
-
-Each sample replaces 262,144 objects across 1,024 positions **in total**, split equally among the workers. Each worker warms up with 8,192 replacements, verifies both endpoints, releases 16 objects individually and allocates 16 replacements individually. The mixed request trace and seed are in the [protocol](../doc/overleaf/sections/04-experimental-design.tex). The table gives median **millions of replacements per second** over twelve runs.
-
-| Configuration | 1 worker | 2 workers | 4 workers | 8 workers | 16 workers |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Nested slot boxes | 10.222 | 9.940 | 9.347 | 8.184 | 6.179 |
-| Binary buddy with shared mutex | 2.553 | 1.391 | 1.002 | 0.896 | 0.814 |
-| Cxlalloc | 31.231 | 64.217 | 123.020 | 197.735 | 170.583 |
-| Lightning extract | 7.425 | 7.482 | 7.406 | 7.242 | 5.987 |
-| Boost tree best fit | 4.646 | 1.427 | 0.973 | 0.872 | 0.662 |
-| Boost sequential fit | 24.971 | 1.020 | 0.801 | 0.690 | 0.639 |
-
-With sixteen workers the nested layout achieved 7.59 times the locked buddy rate. Cxlalloc achieved 27.60 times the nested rate. Here each process can reuse the objects it releases. Every nested allocation or release takes the shared Head mutex.
-
-### The consumer releases the objects
-
-Two processes use logical processors 0 and 1. The producer sends 64 offsets in one pipe write. The consumer verifies every byte, releases the batch and acknowledges it. Each run warms up with 4,096 objects, then transfers 262,144. The table gives median **millions of verified transfers per second** over twelve runs.
-
-| Configuration | 23 bytes | 504 bytes | 505 bytes | 600 bytes |
-| --- | ---: | ---: | ---: | ---: |
-| Nested slot boxes | 8.181 | 5.679 | 6.346 | 5.571 |
-| Binary buddy with shared mutex | 3.629 | 3.433 | 3.436 | 3.346 |
-| Cxlalloc | 11.169 | 7.699 | 7.649 | 7.300 |
-| Lightning extract | 1.361 | 1.308 | 1.302 | 1.300 |
-| Boost tree best fit | 6.242 | 5.068 | 4.987 | 5.019 |
-| Boost sequential fit | 10.708 | 7.579 | 7.546 | 6.907 |
-
-The [evaluation](../doc/overleaf/sections/05-evaluation.tex) also gives the quartiles and a control in which the producer releases the objects after acknowledgment. At 600 bytes the nested median falls from 6.142 to 5.571 when the consumer takes over release. The pipe serializes the two processes' allocator calls. The rates include writing, checking, messaging and synchronization.
-
-**Memory and portability.** Only the [capacity experiment](#how-many-objects-fit) fixes both budgets. The timed tests use a 128 MiB Body plus a 4 MiB pool and prefix for the nested layout, 128 MiB plus external metadata for the buddy, and a 128 MiB segment including metadata for each Boost algorithm. The buddy needs the same inherited address and an added process-shared mutex. Lightning uses 128 MiB after its store header and retains undo logging. Cxlalloc starts with a 128 MiB small heap and can grow other mappings.
-
-<details>
-<summary>Recompute all 78 medians and quartile pairs from 936 elapsed times</summary>
-
-Run from the repository root. The [936 original rows](shared-allocator-comparison.csv) contain 360 worker measurements and 576 transfer measurements. Each row gives the round, allocator, process count, request size (zero for the mixed trace), release policy, batch, warm-up count, timed operations and elapsed nanoseconds. Each of the 78 groups has twelve rounds. The file has SHA-256 `3b446218b2e824cfed34a0f7f49f88f473fed7b31fb06829102e77697ae77c5b`.
-
-```python
-import csv
-from collections import defaultdict
-from statistics import median
-
-groups = defaultdict(list)
-with open("benchmark/shared-allocator-comparison.csv") as samples:
-    for row in csv.DictReader(samples):
-        key = (row["allocator"], row["processes"], row["request_bytes"], row["released_by"])
-        groups[key].append(1000 * int(row["objects"]) / int(row["elapsed_nanoseconds"]))
-for key, observations in sorted(groups.items()):
-    rates = sorted(observations)
-    print(*key, f"{median(rates):.3f} ({median(rates[:6]):.3f}--{median(rates[6:]):.3f})")
-```
-
-</details>
-
-<details>
-<summary>Build and run the six-way experiment on Ubuntu 22.04</summary>
-
-Run the Bash block from the repository root with a C++17 toolchain, Rust 1.88.0 through rustup, Git, GitHub CLI, jq, curl and logical processors 0–15 available. It copies the [driver](shared-allocator-comparison.cpp) and downloads pinned sources into a temporary directory. The timed campaign took 100.899 seconds of wall time on the test host, excluding the build. The script rotates allocator order, rotates lengths and reverses release-policy order after six rounds.
-
-The Cxlalloc archive lacks the submodule used by its standalone recovery executable. We exclude only that executable from the workspace. The linked library keeps its default recovery features. The two Lightning index corrections bound initialization to the 40 free-list heads and avoid forming a pointer from a negative index. Its fixed table has 65,536 entries instead of 40,000,000. This tests the extracted allocator and its transaction path, excluding the rest of the store.
-
-```bash
-set -euo pipefail
-./ci/deps.sh
-work=$(mktemp -d)
-cp -R src include "$work"
-mkdir -p "$work/build/dependencies"
-cp -R build/dependencies/include "$work/build/dependencies/"
-cp benchmark/shared-allocator-comparison.cpp "$work/comparison.cpp"
-cd "$work"
-echo '5f9d101c4d5005ee64daa441982538506b21389af72953961535bde17df44c09  comparison.cpp' | sha256sum -c
-apt-get download libboost1.74-dev
-dpkg-deb -x libboost1.74-dev*.deb boost
-curl -fsSL https://raw.githubusercontent.com/spaskalev/buddy_alloc/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h -o buddy_alloc.h
-mkdir cxlalloc lightning
-curl -fsSL https://codeload.github.com/nwtnni/cxlalloc/tar.gz/eba659a27ebd580cc72069dfb0bce625ef0580ca | tar -xz --strip-components=1 -C cxlalloc
-curl -fsSL https://codeload.github.com/nwtnni/lightning/tar.gz/15ac77b54fbbd5c503146c622ddf1084e6a45bfc | tar -xz --strip-components=1 -C lightning
-sed -i '/^    "cxlalloc-recover",/d' cxlalloc/Cargo.toml
-(cd cxlalloc && CARGO_NET_GIT_FETCH_WITH_CLI=true cargo +1.88.0 build --release -p cxlalloc-static)
-sed -i 's/^#define MAX_NUM_OBJECTS 40000000$/#define MAX_NUM_OBJECTS 65536/' lightning/inc/memory.h
-sed -i -e 's/i <= 40/i < 40/g' -e 's/= \&header_->memory_entries\[buddy_mem_entry_index\];/= buddy_mem_entry_index < 0 ? nullptr : \&header_->memory_entries[buddy_mem_entry_index];/g' lightning/src/malloc.cc
-mkdir -p objects
-cc -std=c11 -O3 -march=native -DNDEBUG -pthread -Iinclude -Ibuild/dependencies/include -c src/nestedslotboxmalloc.c -o objects/nested.o
-cc -std=c11 -O3 -march=native -DNDEBUG -DBUDDY_ALLOC_IMPLEMENTATION -x c -c buddy_alloc.h -o objects/buddy.o
-for source in allocator log_disk malloc object_log; do
-  g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -iquote lightning/inc -c "lightning/src/$source.cc" -o "objects/$source.o"
-done
-g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . comparison.cpp objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o comparison
-allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
-requests=(23 504 505 600)
-echo 'round,allocator,processes,request_bytes,released_by,batch,warmup,objects,elapsed_nanoseconds'
-for round in {1..12}; do
-  for workers in 1 2 4 8 16; do
-    for position in {0..5}; do
-      allocator=${allocators[(position+round-1)%6]}
-      timeout 30 taskset -c 0-15 ./comparison "$allocator" "$workers" worker "$round"
-    done
-  done
-  owners=(producer consumer)
-  if (( round > 6 )); then owners=(consumer producer); fi
-  for step in {0..3}; do
-    bytes=${requests[(step+round-1)%4]}
-    for owner in "${owners[@]}"; do
-      for position in {0..5}; do
-        allocator=${allocators[(position+round-1)%6]}
-        timeout 30 ./comparison "$allocator" "$bytes" "$owner" "$round"
-      done
-    done
-  done
-done
-```
-
-</details>
-
-## Compact leaves
-
-[Issue #19](https://github.com/array2d/nestedslotboxmalloc/issues/19) changes how the Head represents leaves. Both experiments compare the [merged baseline](https://github.com/array2d/nestedslotboxmalloc/commit/caaa59d591416aa6b6ac2af9d944b26e7660b114) with the compact layout. Sections 1–6 below preserve the earlier experiments, including the paper’s Boost comparison.
-
-### How many objects fit?
-
-Each run fills a separate 128 MiB Body with objects of one size until the first failed allocation. The [40 capacity rows](leaf-capacity.csv) give counts of simultaneously live objects. Three runs on Apple M4, macOS 26.3, Apple Clang 21.0.0 produced identical output. The probes check every returned capacity, reject overlapping eight-byte units and verify that releasing the first object permits reuse of that offset. Its occupancy array sits outside the measured arena. These are address-space capacities, independent of how many pages the operating system commits.
-
-| Request (occupied bytes) | Baseline, 4 MiB pool | Compact, 4 MiB pool | Baseline, 8,388,882-byte Head | Compact, 8,388,882-byte Head |
-| ---: | ---: | ---: | ---: | ---: |
-| 8 (8) | 545,728 | 13,063,168 | 1,091,712 | 16,777,216 |
-| 23 (24) | 179,067 | 4,286,352 | 358,218 | 5,505,024 |
-| 257 (264) | 8,527 | 204,112 | 17,058 | 262,144 |
-| 504 (504) | 8,527 | 204,112 | 17,058 | 262,144 |
-| 505 (512) | 262,144 | 262,144 | 262,144 | 262,144 |
-| 513 (1,024) | 131,072 | 131,072 | 131,072 | 131,072 |
-| 600 (1,024) | 131,072 | 131,072 | 131,072 | 131,072 |
-| 1,025 (1,536) | 86,016 | 86,016 | 86,016 | 86,016 |
-
-The first budget adds the platform prefix to a 4 MiB pool, giving a 4,194,504-byte Head on this Mac. The second fixes the entire Head to the external metadata size reported by [buddy_alloc](https://github.com/spaskalev/buddy_alloc/blob/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h) for the same Body and eight-byte minimum unit. Both columns at each budget measure nestedslotboxmalloc. The last eight rows of the data file give the buddy counts at the larger budget. The compact layout and the buddy tie at six sizes. At 23 and 1,025 bytes the compact layout holds 31.25% more objects. At 257 bytes the nested layout reserves only 264 bytes, but a second 257-byte object cannot fit in the 248 bytes left in that leaf.
-
-**Why 504 and 505 now tie at the larger budget.** A 504-byte request occupies 63 of the 64 slots in a leaf. A 505-byte request takes one parent slot. The old layout ran out of leaf records first. The compact layout can describe all 262,144 leaves with 4,096 parents, two additional blocks per parent and 65 upper nodes. At 432 bytes per record plus four bytes per block header, this accounts for 12,353 × 436 = 5,385,908 bytes, about 20.55 bytes per leaf before prefix and pool alignment. That estimate assumes dense occupancy. A single live leaf in an additional group can keep its entire block in use.
-
-### Mixed replacements in shared memory
-
-The [140 timing rows](leaf-throughput.csv) use the per-worker trace from section 1. Both layouts use the same 4 MiB pool, 128 MiB Body and process-shared mutex. Each worker keeps 1,024 live objects. A sample completes 1,048,576 replacements overall. The two binaries run in alternating order over 14 rounds on Ubuntu 22.04.5, Linux 6.8.0-149-generic, Intel Core i9-9900KF, GCC 11.4.0, with logical processors 0–15 available. The timed region excludes pipe transfers.
-
-| Processes | Baseline, millions/s | Compact, millions/s | Change | Rounds with higher compact rate |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 9.864 | 9.913 | +0.49% | 8/14 |
-| 2 | 9.689 | 9.818 | +1.34% | 13/14 |
-| 4 | 8.767 | 9.054 | +3.27% | 13/14 |
-| 8 | 7.456 | 7.873 | +5.60% | 13/14 |
-| 16 | 5.313 | 5.675 | +6.82% | 14/14 |
-
-For each layout and process count, take the median of `objects × 1000 / elapsed_nanoseconds`. The change divides the compact median by the baseline median and subtracts one. The single-worker difference is small and varies in sign. These runs measure the combined effect of the new layout and lookup path on one machine. Increasing the process count also increases the total live set.
-
-### Reproduce the compact leaf comparison
-
-Run each Bash block at the repository root after `./ci/deps.sh`, with the baseline commit available locally. Both print comma-separated samples to standard output. The compact header used here has SHA-256 `334f61f3c08ee53326924c90bb92cade29f66474ecf259843e475ec127f664da`.
-
-<details>
-<summary>Fixed-size capacity on macOS</summary>
-
-```bash
-set -euo pipefail
-work=$(mktemp -d)
-git archive caaa59d591416aa6b6ac2af9d944b26e7660b114 include | tar -xf - -C "$work"
-cat > "$work/capacity.c" <<'END'
-#include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
-
-int main(int count, char **arguments) {
-    assert(count == 2);
-    const size_t body = 128u << 20;
-    const size_t budgets[] = {nestedslotboxmalloc_metadata_size(4u << 20), 8388882};
-    const size_t requests[] = {8, 23, 257, 504, 505, 513, 600, 1025};
-    for (size_t budget = 0; budget < 2; ++budget) {
-        for (size_t index = 0; index < sizeof(requests) / sizeof(*requests); ++index) {
-            size_t request = requests[index], bytes = budgets[budget];
-            unsigned char *occupied = calloc(body / 8, 1);
-            void *head = calloc(1, bytes);
-            assert(head && occupied);
-            assert(!nestedslotboxmalloc_initialize(head, bytes, body, NESTEDSLOTBOXMALLOC_SEPARATE));
-            uint64_t first = nestedslotboxmalloc_allocate(head, request);
-            assert(first != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE);
-            size_t capacity = nestedslotboxmalloc_allocated_size(head, first);
-            assert(capacity >= request && capacity <= body && capacity % 8 == 0);
-            size_t live = 0;
-            for (uint64_t offset = first; offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
-                 offset = nestedslotboxmalloc_allocate(head, request)) {
-                assert(offset % 8 == 0 && offset <= body - capacity);
-                assert(nestedslotboxmalloc_allocated_size(head, offset) == capacity);
-                for (size_t slot = offset / 8; slot < (offset + capacity) / 8; ++slot) {
-                    assert(!occupied[slot]);
-                    occupied[slot] = 1;
-                }
-                ++live;
-            }
-            nestedslotboxmalloc_free(head, first);
-            assert(nestedslotboxmalloc_allocate(head, request) == first);
-            printf("%s,%zu,%zu,%zu,%zu,%zu,%zu\n", arguments[1], body, bytes, request, capacity, live, capacity * live);
-            nestedslotboxmalloc_destroy(head);
-            free(head);
-            free(occupied);
-        }
-    }
-}
-END
-echo 'layout,body_bytes,head_bytes,request_bytes,capacity_bytes,live_objects,occupied_bytes'
-for layout in baseline compact; do
-  headers=include
-  if [[ "$layout" == baseline ]]; then headers="$work/include"; fi
-  cc -std=c11 -O3 -DNDEBUG -pthread -I"$headers" -Ibuild/dependencies/include \
-     -c src/nestedslotboxmalloc.c -o "$work/allocator.o"
-  cc -std=c11 -O2 -pthread -I"$headers" "$work/capacity.c" "$work/allocator.o" -o "$work/probe"
-  "$work/probe" "$layout"
-done
-curl -fsSL https://raw.githubusercontent.com/spaskalev/buddy_alloc/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h -o "$work/buddy_alloc.h"
-cat > "$work/buddy.c" <<'END'
-#define BUDDY_ALLOC_IMPLEMENTATION
-#include "buddy_alloc.h"
-#include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-int main(void) {
-    const size_t bytes = 128u << 20, metadata = buddy_sizeof_alignment(bytes, 8);
-    const size_t requests[] = {8, 23, 257, 504, 505, 513, 600, 1025};
-    unsigned char *body = malloc(bytes);
-    for (size_t index = 0; index < sizeof(requests) / sizeof(*requests); ++index) {
-        size_t request = requests[index], live = 0;
-        unsigned char *occupied = calloc(bytes / 8, 1), *head = calloc(1, metadata);
-        assert(body && occupied && head);
-        struct buddy *pool = buddy_init_alignment(head, body, bytes, 8);
-        assert(pool && buddy_arena_size(pool) == bytes);
-        unsigned char *first = buddy_malloc(pool, request);
-        assert(first);
-        size_t capacity = buddy_alloc_size(pool, first);
-        assert(capacity >= request && capacity <= bytes && capacity % 8 == 0);
-        for (unsigned char *object = first; object; object = buddy_malloc(pool, request)) {
-            size_t offset = object - body;
-            assert(offset % 8 == 0 && offset <= bytes - capacity);
-            assert(buddy_alloc_size(pool, object) == capacity);
-            for (size_t slot = offset / 8; slot < (offset + capacity) / 8; ++slot) {
-                assert(!occupied[slot]);
-                occupied[slot] = 1;
-            }
-            ++live;
-        }
-        buddy_free(pool, first);
-        assert(buddy_malloc(pool, request) == first);
-        printf("binary_buddy,%zu,%zu,%zu,%zu,%zu,%zu\n", bytes, metadata, request, capacity, live, capacity * live);
-        free(head);
-        free(occupied);
-    }
-    free(body);
-}
-END
-cc -std=c11 -O2 "$work/buddy.c" -o "$work/buddy"
-"$work/buddy"
-```
-
-</details>
-
-<details>
-<summary>Alternating mixed replacements on Ubuntu</summary>
-
-```bash
-set -euo pipefail
-work=$(mktemp -d)
-git archive caaa59d591416aa6b6ac2af9d944b26e7660b114 include | tar -xf - -C "$work"
-sed -e 's/int main(void)/int main(int count, char **arguments)/' \
-    -e 's/unsigned round = 1; round <= 7/unsigned round = atoi(arguments[1]); round <= (unsigned)atoi(arguments[1])/' \
-    -e '/^        const size_t sizes\[\] = {64, 4096, 65536};/,/^        }/d' benchmark/shared-memory.c > "$work/driver.c"
-for mode in baseline compact; do
-  headers=include
-  if [[ "$mode" == baseline ]]; then headers="$work/include"; fi
-  cc -O3 -DNDEBUG -std=c11 -pthread -fPIC -shared -I"$headers" -Ibuild/dependencies/include \
-     src/nestedslotboxmalloc.c -o "$work/$mode.so"
-  cc -O3 -DNDEBUG -std=c11 -pthread -Iinclude "$work/driver.c" "$work/$mode.so" -o "$work/$mode-test"
-done
-{
- echo 'layout,round,operation,processes,object_bytes,objects,elapsed_nanoseconds,million_objects_per_second'
- for round in {1..14}; do
-   order=(baseline compact)
-   if (( round % 2 == 0 )); then order=(compact baseline); fi
-   for layout in "${order[@]}"; do
-     taskset -c 0-15 "$work/$layout-test" "$round" | sed "1d;s/^/$layout,/"
-   done
- done
-}
-```
-
-</details>
-
-## 1. Shared allocation compared with Boost.Interprocess
-
-These historical controls use the full-record layout. With one process, Boost’s `simple_seq_fit` completed **1.95×** as many replacements per second as nestedslotboxmalloc. At every higher process count tested, `rbtree_best_fit` was the faster Boost algorithm and nestedslotboxmalloc led both. The ratio peaked at **9.02×** with four processes.
-
-The table reports **millions of object replacements per second** across all workers. Each rate is the median of seven rounds. The last column divides nestedslotboxmalloc’s median by the higher of the two Boost medians, using the [unrounded measurements](shared-memory.csv).
-
-| Processes | nestedslotboxmalloc | Boost `rbtree_best_fit` | Boost `simple_seq_fit` | Ratio to faster Boost |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 10.00 | 3.73 | **19.52** | 0.51× |
-| 2 | **9.65** | 1.42 | 0.50 | 6.81× |
-| 4 | **8.82** | 0.98 | 0.25 | 9.02× |
-| 8 | **7.41** | 0.87 | 0.12 | 8.49× |
-| 16 | **5.27** | 0.79 | 0.05 | 6.66× |
-
-**At eight processes**, nestedslotboxmalloc’s throughput was 8.49× that of `rbtree_best_fit` and 60.62× that of `simple_seq_fit`. Its own throughput fell from 10.00 million at one process to 5.27 million at sixteen. One mutex still serializes updates to the Head. Each additional worker also adds 1,024 live objects, so this experiment cannot isolate the cost of lock contention.
-
-The [paper](../doc/overleaf/sections/05-evaluation.tex) repeats this comparison with 1,024 live objects across the entire arena. The ranking stays the same. At sixteen workers, sequential fit reaches 0.633 million replacements per second in that experiment, compared with 0.051 million here. The [additional samples](shared-memory-ablation.csv) also cover a build with shared recent-box hints disabled.
-
-### How the allocators manage shared space
-
-| Allocator | How it finds space | Where the metadata lives |
-| --- | --- | --- |
-| nestedslotboxmalloc | Searches slot bitmaps and skips subtrees whose capacity is too small. | A separate Head with a 4 MiB node pool. The 128 MiB Body holds only application data. |
-| Boost `rbtree_best_fit` | Searches a red-black tree for the smallest free block that fits. | Inside the 128 MiB shared segment. |
-| Boost `simple_seq_fit` | Scans a linked list of free blocks in sequence. | Inside the 128 MiB shared segment. |
-
-The [Boost.Interprocess adapter](boost-interprocess.cpp) uses `basic_managed_external_buffer` with `mutex_family` for both algorithms. It converts allocated addresses to segment handles and back. nestedslotboxmalloc returns offsets relative to the Body. Each configuration shares one pool across its workers. The separate Head gives nestedslotboxmalloc a larger total mapping, so these rates alone cannot establish which allocator uses less memory.
-
-### What the comparison measures
-
-The [C driver](shared-memory.c) forks workers that share a mapping. Each worker cycles through its own 1,024 live objects in groups of 16. It checks the old markers, releases 16 objects, obtains 16 replacements and marks their first and last bytes. Every allocator handles one object per call. Each case completes 1,048,576 replacements across all workers. Section 2 measures delivery to another process separately.
-
-Each worker generates 8,192 requests from the mixed-size list in section 5 using seed 123456789 plus its worker number. All three allocators receive the same per-worker sequence. Workers run the trace once before signaling readiness. The parent starts the clock before releasing them and uses the last worker’s finish time. Setup, final verification and teardown fall outside the timed interval.
-
-## 2. Passing an offset or copying an object
-
-Copying wins at 64 bytes. Passing an offset wins at 4 KiB and 64 KiB. At 64 KiB the consumer completes **3.68 times as many transfers**. Rates are millions of objects per second.
-
-| Object size | Copy | Offset | Offset / copy |
-| ---: | ---: | ---: | ---: |
-| 64 bytes | 3.202 | 2.116 | 0.66× |
-| 4 KiB | 1.204 | 1.498 | 1.24× |
-| 64 KiB | 0.083 | 0.305 | 3.68× |
-
-A producer fills every byte. A consumer checks every byte against an independent reference. Both paths use the same pipe for delivery and a second pipe for acknowledgments after every 64 objects. The clock starts after the consumer is ready and stops at the last acknowledgment. Throughput counts fully verified objects per second. Each round transfers 65,536 small objects or 64 MiB for each larger size. The order of the two paths alternates between rounds.
-
-* **Copy** uses the process heap on both sides. The producer sends all bytes through the pipe and frees its object. The consumer reads into a separate allocation, verifies it and frees it.
-* **Offset** uses the shared allocator. The producer sends an eight-byte Body offset. The consumer reads the same bytes directly and releases the object. The pipe provides publication and ownership transfer in this example. Applications must supply their own synchronization for Body access.
-
-These measurements include pipe traffic, allocation, initialization, verification and release. Applications with a different transport, queue depth or payload distribution can have a different crossover point.
-
-## 3. Individual replacements in v0.2.0
-
-The [original 280 samples](results.csv) use a different order of operations. A worker selects a shuffled position, verifies and frees one live object, immediately allocates its replacement and writes its first and last bytes. The following tables report **median millions of completed pairs per second** over seven rounds. Compare rates within each experiment.
-
-### Processes sharing one arena
-
-All workers map one Head and one 128 MiB Body with `MAP_SHARED`. Each worker owns 1024 live objects and replaces them in a deterministic, shuffled order. Both revisions use the same nested boxes and one root for the entire Body. The [baseline](https://github.com/array2d/nestedslotboxmalloc/commit/cb25fb92067ace1ecc85e0a168daadc7f72d289d) uses an atomic spin lock. The v0.2.0 design uses a robust process-shared mutex on Linux, bounded backoff and shared lookup hints updated on release.
-
-| Mixed-size workers | Baseline | v0.2.0 | v0.2.0 range | Change |
-| --- | ---: | ---: | ---: | ---: |
-| 4 processes | 4.80 | 8.16 | 7.82–8.34 | 1.70× |
-| 8 processes | 3.30 | 6.94 | 6.64–6.99 | 2.10× |
-| 1 thread | 12.01 | 9.74 | 9.71–9.82 | 0.81× |
-
-Eight processes still complete fewer pairs per second than four. One Head serializes their metadata updates. Backoff reduces repeated attempts to acquire a busy mutex. The measurements include the changes to the lookup path and cannot isolate the contribution of each change. The throughput test keeps each object's lifetime within a worker. The separate handoff test checks allocation by one process and release by another.
-
-## 4. General-purpose allocators
-
-The following comparison uses threads in one process. Each general-purpose allocator manages its usual process heap with default settings. nestedslotboxmalloc manages the same shared arena as above. Ordinary process heaps do not provide the shared-offset contract used in section 3.
-
-| Workload | Threads | nestedslotboxmalloc | glibc | jemalloc | mimalloc | TCMalloc |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Reuse one 64-byte object | 1 | 17.93 | 96.14 | 93.21 | 103.68 | **136.71** |
-| Scattered 64-byte objects | 1 | 8.83 | 83.49 | 102.55 | **143.19** | 141.41 |
-| Mixed sizes | 1 | 9.74 | 30.22 | 67.71 | 88.23 | **106.98** |
-| Large objects | 1 | 10.24 | 5.02 | 2.91 | 6.73 | **32.44** |
-| Mixed sizes | 4 | 8.25 | 113.38 | 261.67 | **347.23** | 325.09 |
-| Mixed sizes | 8 | 7.10 | 223.87 | 516.47 | **662.50** | 576.98 |
-
-The largest gap occurs with many threads and small objects. General-purpose allocators can reuse memory locally. All nestedslotboxmalloc workers coordinate through the Head. The large-object workload favors reuse of a preallocated Body. Here nestedslotboxmalloc reached 2.04 times glibc's rate, but TCMalloc was faster. The test touches only the two endpoints of an object. Copying the entire payload would measure a different workload.
-
-### Live capacity
-
-The single-thread mixed workload ends with 793,680 requested bytes. Median usable capacities were 863,288 bytes for nestedslotboxmalloc, 801,744 for glibc, 808,024 for both jemalloc and mimalloc, and 803,224 for TCMalloc. The 8.77% excess for nestedslotboxmalloc is concentrated at one slot-width transition. Replaying the single-thread trace gives the following breakdown of the final 1,024 objects. All other sizes in this trace fit exactly.
-
-| Requested (occupied) bytes | Objects | Padding per object | Total padding |
-| --- | ---: | ---: | ---: |
-| 23 (24) | 76 | 1 | 76 |
-| 505 (512) | 97 | 7 | 679 |
-| 513 (1024) | 75 | 511 | 38,325 |
-| 600 (1024) | 72 | 424 | 30,528 |
-
-The 513- and 600-byte requests account for **68,853 of 69,608 padding bytes (98.92%)**. A 504-byte object fits in 63 eight-byte slots. A 505-byte request moves up to a 512-byte slot, and 513 bytes require two such slots. The frequency of these requests matters when sizing a Body for a particular application.
-
-These figures describe live allocations only. They exclude allocator metadata, retained free space and resident memory.
-
-## 5. Measurement protocol for the original samples
-
-- Ubuntu 22.04.5, Linux 6.8.0-110-generic, Intel Core i9-9900KF, GCC 11.4.0, CMake Release. The CPU affinity mask was 0–7 and 15. Workers could move within this set.
-- glibc 2.35, jemalloc 5.2.1, mimalloc 2.0.5 built in Release mode, and the minimal TCMalloc library from gperftools 2.9.1. Ubuntu's packaged mimalloc reported debug level 2, so the recorded run uses the matching source build.
-- Each round rotates the allocator order. Each allocator runs in a fresh process for that round. The driver verifies the providers of `malloc`, `free` and `malloc_usable_size` on Linux. Each nestedslotboxmalloc case gets a fresh 4 MiB node pool and 128 MiB Body.
-- Each worker generates a fixed trace of 8192 requests with seed 123456789 plus the worker index. It fills its live set and warms up for one full trace before the start signal. The clock stops at the last worker's finish time. Setup, capacity queries and final release are outside the timed interval. Allocation failure or a mismatched marker aborts the run.
-- Reuse and scattered workloads have 1 and 1024 live objects respectively. Mixed workloads draw from 8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048 and 4096 bytes. Large requests use powers of two from 32 KiB through 1 MiB with 32 objects live.
-- In the CSV, `cb25fb9` identifies the baseline. The other rows identify v0.2.0 or the selected system library. Compute throughput as `pairs * 1000 / elapsed_nanoseconds`. Group by allocator, workload, worker type and worker count.
-
-## 6. Reproduce on Ubuntu 22.04 x86-64
-
-### Shared-memory samples with Boost.Interprocess
-
-Use the [baseline tree](https://github.com/array2d/nestedslotboxmalloc/tree/caaa59d) to reproduce the historical controls and their source fingerprints.
-
-The published comparison uses 70 Boost samples and 35 nestedslotboxmalloc samples from separate runs on the same host. The other 42 samples measure pipe transfers in section 2. A full run of the command below rotates the three allocators across rounds.
-
-The shared-memory run uses the same Ubuntu host described above with all 16 logical processors available, GCC and G++ 11.4.0 and Boost 1.74.0 headers. Run the following commands from the repository root with the Boost development headers installed. The output goes to the build directory. Omitting `-DCOMPARE_BOOST_INTERPROCESS=ON` gives a C11-only run with 77 samples. The full comparison has 147 samples. The main library always builds as C11.
-
-```bash
-./ci/deps.sh
-cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DCOMPARE_BOOST_INTERPROCESS=ON
-cmake --build build/comparison --target shared-memory --parallel
-taskset -c 0-15 build/comparison/benchmark/shared-memory > build/comparison/shared-memory.csv
-```
-
-In [shared-memory.csv](shared-memory.csv), a zero in `object_bytes` denotes a mixed-size trace. Group by operation, process count and object size. Each sample reports `objects * 1000 / elapsed_nanoseconds` in millions of objects per second. For the handoff rows, the two processes are one producer and one consumer.
-
-<details>
-<summary>Source and data fingerprints (SHA-256)</summary>
-
-```text
-e2d2620bfba44fb7baa52a6f513faba3cf8bb20af5c44ddb026c46f603865051  include/nestedslotboxmalloc/nestedslotboxmalloc.h
-3e1cf6d46b4e75d56d1a57f7097f71e1634cf0852a850939c7dbdd6b6682685e  build/dependencies/include/blockmalloc/blockmalloc.h
-8423d981d1ccf4c1e8f77a6349337cd2982fcc7551bbc622ac012859b06cef00  benchmark/shared-memory.c
-53d96b3f6a8b344e5c88cad3931ca50a4596fccc14a1f33689adecc4940dea5b  benchmark/boost-interprocess.cpp
-9ff302b4ee2bb8b3f03aba679bf35541e792aa8ca60ed3e197fb50b2d506b358  benchmark/shared-memory.csv
-c851e791557a3a36cd7aec57fe25360e97292b03bed9a8e2d8e57b26d089bd3d  benchmark/shared-memory-ablation.csv
-```
-
-These identify the source snapshot used for the additional experiments and the data analyzed here. The original Boost run predates the four-argument native initializer. The Boost path uses its own external buffer.
-
-</details>
-
-### Fixed-total and hint experiments
-
-The Bash recipe below builds temporary variants from the same source files. The fixed-total build splits 1,024 live positions evenly across workers and runs one worker count at a time. The hint experiment changes only the body of `nestedslotboxmalloc_remember_box` in a temporary copy of the header. The driver accepts a round number so the shell can alternate the builds. Both variants omit the pipe experiments. Compilation and all 175 additional samples took 94.355 seconds of wall time on the evaluation host, with dependencies already available. This duration is separate from the per-sample timers.
-
-<details>
-<summary>Run the additional experiments and write build/shared-memory-ablation.csv</summary>
-
-```bash
-set -euo pipefail
-work=$(mktemp -d)
-header=include/nestedslotboxmalloc/nestedslotboxmalloc.h
-mkdir -p "$work/without/nestedslotboxmalloc"
-sed '/^    if (level > 3) return;$/s/.*/    return;/' "$header" > "$work/without/nestedslotboxmalloc/nestedslotboxmalloc.h"
-flags=(-O3 -DNDEBUG -pthread)
-for mode in control without; do
-  cc "${flags[@]}" -std=c11 -fPIC -shared -I"$work/$mode" -Iinclude \
-     -Ibuild/dependencies/include src/nestedslotboxmalloc.c -o "$work/$mode.so"
-done
-sed -e 's/int main(void)/int main(int count, char **arguments)/' \
-    -e 's/unsigned round = 1; round <= 7/unsigned round = atoi(arguments[1]); round <= (unsigned)atoi(arguments[1])/' \
-    -e '/^        const size_t sizes\[\] = {64, 4096, 65536};/,/^        }/d' \
-    benchmark/shared-memory.c > "$work/driver.c"
-cc "${flags[@]}" -std=c11 -Iinclude -c "$work/driver.c" -o "$work/driver.o"
-for mode in control without; do
-  cc "${flags[@]}" "$work/driver.o" "$work/$mode.so" -o "$work/$mode-test"
-done
-c++ "${flags[@]}" -c benchmark/boost-interprocess.cpp -o "$work/boost.o"
-for workers in 1 2 4 8 16; do
-  sed -e "s/live_count = 1024/live_count = $((1024 / workers))/" \
-      -e "s/workers = 1; workers <= maximum_workers/workers = $workers; workers <= $workers/" \
-      "$work/driver.c" > "$work/fixed.c"
-  cc "${flags[@]}" -std=c11 -Iinclude -DCOMPARE_BOOST_INTERPROCESS \
-     -c "$work/fixed.c" -o "$work/fixed.o"
-  c++ "${flags[@]}" "$work/fixed.o" "$work/boost.o" "$work/control.so" -o "$work/fixed-$workers"
-done
-sample() {
-  taskset -c 0-15 "$work/$1" "$round" | sed "1d;s/^/$2,/"
-}
-{
-  echo 'experiment,round,operation,processes,object_bytes,objects,elapsed_nanoseconds,million_objects_per_second'
-  for round in {1..7}; do
-    order=(control without)
-    if (( round % 2 == 0 )); then order=(without control); fi
-    for mode in "${order[@]}"; do sample "$mode-test" "$mode"; done
-    for workers in 1 2 4 8 16; do sample "fixed-$workers" fixed_total; done
-  done
-} > build/shared-memory-ablation.csv
-```
-
-</details>
-
-### Recompute the historical tables
-
-The historical controls use 322 timing rows. The [six-way experiment](#six-shared-memory-configurations) and [layout comparison](#compact-leaves) have separate samples. The two data files together contain 46 groups of seven rounds. The original file uses `operation`, `processes` and `object_bytes` as a group key. The additional file adds `experiment`. The Python program below prints tuples of (rate, round, source file, line) for the median, lower quartile and upper quartile in that order. It counts the header as line 1 and uses the original object counts and elapsed times. See the [experimental design](../doc/overleaf/sections/04-experimental-design.tex) for the estimator and the [results](../doc/overleaf/sections/05-evaluation.tex) for the tables.
-
-```python
-import csv
-from collections import defaultdict
-from pathlib import Path
-
-groups = defaultdict(list)
-for name in ("shared-memory.csv", "shared-memory-ablation.csv"):
-    path = Path("benchmark") / name
-    with path.open() as samples:
-        for line, row in enumerate(csv.DictReader(samples), start=2):
-            key = (row.get("experiment", "original"), row["operation"],
-                   int(row["processes"]), int(row["object_bytes"]))
-            rate = 1000 * int(row["objects"]) / int(row["elapsed_nanoseconds"])
-            groups[key].append((rate, int(row["round"]), name, line))
-for key, samples in sorted(groups.items()):
-    samples.sort()
-    print(key, samples[3], samples[1], samples[5])
-```
-
-**Trace a reported ratio.** Select `simple_seq_fit`, 16 processes and `object_bytes = 0` in both files. Each sample covers 1,048,576 replacements in groups of 16. Round 7 independently ranks fourth in each group. The elapsed times at [line 142 of the per-worker run](shared-memory.csv#L142) and [line 176 of the fixed-total run](shared-memory-ablation.csv#L176) are 20,455,756,252 and 1,656,366,738 nanoseconds. Equal operation counts cancel in the ratio of rates. Dividing the first duration by the second gives **12.35×** after rounding. This compares two configurations of Boost sequential fit. The reuse interval and collection procedure also differ.
-
-**Check the failure cases.** The [model test](../tutorial/18_model_check.c) exercises metadata exhaustion and disconnected runs. The [Ubuntu check at revision 97278f8](https://github.com/array2d/nestedslotboxmalloc/actions/runs/49198191223) also exercises lock-owner death in the Linux-only part of the test. Run the following commands after the configuration step in section 6. The test target uses four threads and 10,000 iterations. The last command repeats the model check at the larger setting used in the paper.
-
-```bash
-cmake --build build/comparison --target 01_basic 05_multiprocess 18_model_check --parallel
-ctest --test-dir build/comparison --output-on-failure -R '^(01_basic|05_multiprocess|18_model_check)$'
-build/comparison/tutorial/18_model_check 8 50000
-```
-
-### Original heap and shared-arena samples
-
-Check out v0.2.0 in a working tree containing the baseline commit. Use Bash, a C compiler, CMake, an authenticated GitHub CLI, jq, curl and the Ubuntu jemalloc runtime. Adjust the CPU mask for a different host. The commands use a temporary build directory and leave the published CSV intact.
-
-```bash
-set -euo pipefail
-./ci/deps.sh
-work=$(mktemp -d)
-cmake -S . -B "$work/build" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$work/build" --target allocator-comparison --parallel
-mkdir -p "$work/baseline/build" "$work/allocators"
-git archive cb25fb9 | tar -x -C "$work/baseline"
-cp -R build/dependencies "$work/baseline/build/"
-cd "$work"
-cmake -S baseline -B baseline-build -DCMAKE_BUILD_TYPE=Release
-cmake --build baseline-build --target allocator-comparison --parallel
-cd allocators
-apt-get download libtcmalloc-minimal4
-dpkg-deb -x libtcmalloc-minimal4_*.deb .
-archive=mimalloc_2.0.5+ds.orig.tar.xz
-curl -fsSL "https://archive.ubuntu.com/ubuntu/pool/universe/m/mimalloc/$archive" -o "$archive"
-echo "a6cdd5d3b52d84d44288abcfee7ea241bd455295e40867f0c1d3f385ae258f7d  $archive" | sha256sum -c -
-mkdir -p mimalloc-source
-tar -xf "$archive" --strip-components=1 -C mimalloc-source
-cmake -S mimalloc-source -B mimalloc-release -DCMAKE_BUILD_TYPE=Release -DMI_BUILD_TESTS=OFF -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=OFF
-cmake --build mimalloc-release --parallel 4
-ls -l mimalloc-release/libmimalloc*
-cd ..
-binary=./build/benchmark/allocator-comparison
-directory="$PWD/allocators/usr/lib/x86_64-linux-gnu"
-libraries=(baseline nestedslotboxmalloc libc.so.6 libjemalloc.so.2 libmimalloc.so.2.0 libtcmalloc_minimal.so.4.5.9)
-"$binary" > results.csv
-for round in {1..7}; do
-  for ((position=0; position<6; ++position)); do
-    library=${libraries[$(((round - 1 + position) % 6))]}
-    case "$library" in
-      baseline) taskset -c 0-7,15 ./baseline-build/benchmark/allocator-comparison nestedslotboxmalloc "$round" | sed 's/,nestedslotboxmalloc,/,cb25fb9,/' >> results.csv; continue ;;
-      nestedslotboxmalloc|libc.so.6) preload="" ;;
-      libjemalloc.so.2) preload="$library" ;;
-      libmimalloc.so.2.0) preload="$PWD/allocators/mimalloc-release/$library" ;;
-      *) preload="$directory/$library" ;;
-    esac
-    taskset -c 0-7,15 env LD_PRELOAD="$preload" "$binary" "$library" "$round" >> results.csv
-  done
-  echo "round $round complete"
-done
-wc -l results.csv
-```
-
-The numbered C programs in this directory cover individual allocation patterns and locks. CMake places their executables in `build/benchmark/`. Running `python3 benchmark/bench_csv.py` collects their rate lines in `build/benchmark/samples.csv`.
+## Historical experiments
+
+Earlier comparisons use different allocation layouts, budgets or kernels. These links preserve their original reproduction commands and measurements.
+
+- [Compact leaves and the full-record baseline](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#compact-leaves) · [capacity](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/leaf-capacity.csv) · [throughput](leaf-throughput.csv)
+- [Earlier Boost comparisons and occupancy controls](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#1-shared-allocation-compared-with-boostinterprocess) · [samples](shared-memory.csv) · [ablation](shared-memory-ablation.csv)
+- [Passing an offset or copying an object](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#2-passing-an-offset-or-copying-an-object)
+- [General-purpose allocators and original v0.2.0 results](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#4-general-purpose-allocators) · [samples](results.csv)
+- [Ubuntu reproduction guide for those experiments](https://github.com/array2d/nestedslotboxmalloc/blob/df30580bc096974c8f37b5978c15f4e9dc329095/benchmark/README.md#6-reproduce-on-ubuntu-2204-x86-64)

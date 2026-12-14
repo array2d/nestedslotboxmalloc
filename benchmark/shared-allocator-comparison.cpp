@@ -182,7 +182,13 @@ static long long transfer(size_t bytes, bool remote) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
 }
 
-constexpr unsigned replacements = 262144, group_size = 16, positions = 1024, trace_size = 8192;
+constexpr unsigned replacements = 262144, group_size = 16, trace_size = 8192;
+constexpr long long sustained_window = 2000000000;
+
+struct Measurement {
+    long long elapsed;
+    unsigned completed;
+};
 
 static long long nanoseconds() {
     using namespace std::chrono;
@@ -190,7 +196,7 @@ static long long nanoseconds() {
 }
 
 template<class Allocator>
-static long long replace(unsigned workers) {
+static Measurement replace(unsigned workers, unsigned positions, long long window) {
     Allocator pool;
     int ready[2], start[2], done[2], finish[2];
     if (pipe(ready) || pipe(start) || pipe(done) || pipe(finish)) std::abort();
@@ -205,9 +211,9 @@ static long long replace(unsigned workers) {
         }
         pool.attach(worker, workers);
         constexpr unsigned sizes[] = {8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048, 4096};
-        unsigned trace[trace_size], lengths[positions];
-        uint64_t offsets[positions];
-        unsigned char markers[positions];
+        unsigned trace[trace_size], lengths[1024];
+        uint64_t offsets[1024];
+        unsigned char markers[1024];
         uint32_t seed = 123456789 + worker;
         for (auto &size : trace) {
             seed ^= seed << 13;
@@ -226,18 +232,27 @@ static long long replace(unsigned workers) {
             if (memory[0] != markers[index] || memory[lengths[index] - 1] != markers[index]) std::abort();
         };
         for (unsigned index = 0; index < live; ++index) place(index, trace[index], worker * group_size + index);
-        for (unsigned base = 0; base < trace_size + replacements / workers; base += group_size) {
-            if (base == trace_size) {
-                send(ready[1], signal);
-                receive(start[0], signal);
-            }
+        auto replace_group = [&](unsigned base) {
             unsigned first = base % live;
             for (unsigned index = first; index < first + group_size; ++index) check(index);
             for (unsigned index = first; index < first + group_size; ++index) pool.release(offsets[index]);
             for (unsigned index = 0; index < group_size; ++index)
                 place(first + index, trace[(base + index) % trace_size], markers[first + index] + 1);
+        };
+        for (unsigned base = 0; base < trace_size; base += group_size) replace_group(base);
+        send(ready[1], signal);
+        long long deadline;
+        receive(start[0], deadline);
+        unsigned completed = 0;
+        if (window) {
+            do {
+                for (unsigned index = 0; index < 1024; index += group_size) replace_group(completed + index);
+                completed += 1024;
+            } while (nanoseconds() < deadline);
+        } else {
+            for (; completed < replacements / workers; completed += group_size) replace_group(completed);
         }
-        send(done[1], nanoseconds());
+        send(done[1], Measurement{nanoseconds(), completed});
         receive(finish[0], signal);
         for (unsigned index = 0; index < live; ++index) {
             check(index);
@@ -246,24 +261,30 @@ static long long replace(unsigned workers) {
         _exit(0);
     }
     unsigned char signals[16] = {};
+    long long deadlines[16];
+    unsigned completed = 0;
     long long begin = nanoseconds(), end = begin;
-    if (write(start[1], signals, workers) != workers) std::abort();
+    for (unsigned index = 0; index < workers; ++index) deadlines[index] = begin + window;
+    size_t length = workers * sizeof(*deadlines);
+    if (write(start[1], deadlines, length) != ssize_t(length)) std::abort();
     for (unsigned index = 0; index < workers; ++index) {
-        long long time;
-        receive(done[0], time);
-        if (time > end) end = time;
+        Measurement result;
+        receive(done[0], result);
+        if (result.elapsed > end) end = result.elapsed;
+        completed += result.completed;
     }
     if (write(finish[1], signals, workers) != workers) std::abort();
     for (unsigned index = 0; index < workers; ++index) {
         int status;
         if (wait(&status) < 0 || status) std::abort();
     }
-    return end - begin;
+    return {end - begin, completed};
 }
 
 template<class Allocator>
-static long long measure(unsigned workers, size_t bytes, bool remote) {
-    return bytes ? transfer<Allocator>(bytes, remote) : replace<Allocator>(workers);
+static Measurement measure(unsigned workers, size_t bytes, bool remote, unsigned positions, long long window) {
+    if (bytes) return {transfer<Allocator>(bytes, remote), objects};
+    return replace<Allocator>(workers, positions, window);
 }
 
 int main(int count, char **arguments) {
@@ -272,21 +293,29 @@ int main(int count, char **arguments) {
     size_t bytes = std::stoul(arguments[2]);
     std::string owner = arguments[3];
     unsigned workers = 2;
-    if (owner == "worker") {
+    long long window = 0;
+    unsigned positions = 0;
+    if (owner == "worker" || owner == "sustained" || owner == "expanded") {
+        if (owner != "worker") {
+            if (bytes != 16) return 2;
+            window = sustained_window;
+        }
+        positions = owner == "expanded" ? 16384 : 1024;
+        owner = "worker";
         if (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8 && bytes != 16) return 2;
         workers = bytes;
         bytes = 0;
     } else if ((owner != "consumer" && owner != "producer") || !bytes || bytes > 4096) return 2;
     bool remote = owner == "consumer";
-    long long elapsed;
-    if (allocator == "nestedslotboxmalloc") elapsed = measure<Nested>(workers, bytes, remote);
-    else if (allocator == "binary_buddy") elapsed = measure<Buddy>(workers, bytes, remote);
-    else if (allocator == "tree_best_fit") elapsed = measure<Boost<rbtree_best_fit<mutex_family>>>(workers, bytes, remote);
-    else if (allocator == "sequential_fit") elapsed = measure<Boost<simple_seq_fit<mutex_family>>>(workers, bytes, remote);
-    else if (allocator == "lightning") elapsed = measure<Lightning>(workers, bytes, remote);
-    else if (allocator == "cxlalloc") elapsed = measure<Cxlalloc>(workers, bytes, remote);
+    Measurement result;
+    if (allocator == "nestedslotboxmalloc") result = measure<Nested>(workers, bytes, remote, positions, window);
+    else if (allocator == "binary_buddy") result = measure<Buddy>(workers, bytes, remote, positions, window);
+    else if (allocator == "tree_best_fit") result = measure<Boost<rbtree_best_fit<mutex_family>>>(workers, bytes, remote, positions, window);
+    else if (allocator == "sequential_fit") result = measure<Boost<simple_seq_fit<mutex_family>>>(workers, bytes, remote, positions, window);
+    else if (allocator == "lightning") result = measure<Lightning>(workers, bytes, remote, positions, window);
+    else if (allocator == "cxlalloc") result = measure<Cxlalloc>(workers, bytes, remote, positions, window);
     else return 2;
-    std::printf("%s,%s,%u,%zu,%s,%u,%u,%u,%lld\n", arguments[4], allocator.c_str(), workers, bytes,
+    std::printf("%s,%s,%u,%zu,%s,%u,%u,%u,%lld,%u,%lld\n", arguments[4], allocator.c_str(), workers, bytes,
                 owner.c_str(), bytes ? batch : group_size, bytes ? warmup : trace_size,
-                bytes ? objects : replacements, elapsed);
+                result.completed, result.elapsed, positions, window);
 }
