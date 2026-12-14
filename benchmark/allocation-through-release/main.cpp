@@ -1,4 +1,4 @@
-#include "../workload.hpp"
+#include "../common/workload.hpp"
 
 static unsigned next_request(uint32_t &seed) {
     constexpr unsigned sizes[] = {8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048, 4096};

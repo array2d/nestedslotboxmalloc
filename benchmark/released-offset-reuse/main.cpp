@@ -1,4 +1,4 @@
-#include "../workload.hpp"
+#include "../common/workload.hpp"
 
 int main(int count, char **arguments) {
     if (count != 3) return 2;
