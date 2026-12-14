@@ -1,10 +1,242 @@
 # Allocation and release under contention
 
-[Current measurements](shared-allocator-comparison.csv) · [Six-way driver](shared-allocator-comparison.cpp) · [Capacity](leaf-capacity.csv) · [8 GiB](#full-8-gib-shared-body) · [Lock comparison](#one-lock-bit-per-box) · [Paper](../doc/overleaf/main.tex)
+[Cross-process release](cross-process-release.csv) · [Controls with reuse](shared-allocator-comparison.csv) · [Six-way driver](shared-allocator-comparison.cpp) · [Capacity](leaf-capacity.csv) · [8 GiB](#full-8-gib-shared-body) · [Lock comparison](#one-lock-bit-per-box) · [Paper](../doc/overleaf/main.tex)
 
 ## Six shared-memory configurations
 
-Keep the same six configurations and three headline columns for each new comparison. Each cell below is the median of twelve runs in **millions of operations per second** on one Ubuntu host. The first two columns count mixed-size replacements. The third counts complete transfers between two processes, including the write, message, verification, consumer release and acknowledgment. Read down a column to compare allocators.
+### Cross-process release without reuse
+
+Every allocator receives the same work. Each sample starts a new executable with a fresh arena. One group allocates all 32,768 objects, then writes them. A separate group checks every byte before releasing any object. No new request can consume a released object. The arrow shows the producer and consumer counts. At **16 → 16**, 32 workers participate and at most 16 perform work in a phase.
+
+All rates below are **millions of objects per second**, reported as the median (lower–upper quartile) of twelve runs. The first table times all four phases together, counting each object once.
+
+| Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 | 600 bytes, 1 → 1 |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 2.189 (2.019–2.212) | 5.607 (4.425–5.945) | 2.131 (2.124–2.160) |
+| Binary buddy | 1.534 (1.484–1.552) | 0.789 (0.687–0.805) | 1.694 (1.670–1.704) |
+| Cxlalloc | 2.766 (2.704–2.774) | 10.827 (10.102–11.017) | 3.731 (3.716–3.768) |
+| Lightning | 0.632 (0.629–0.636) | 0.646 (0.637–0.650) | 0.796 (0.794–0.804) |
+| Boost tree best fit | 1.959 (1.915–1.973) | 0.574 (0.541–0.586) | 2.532 (2.486–2.541) |
+| Boost sequential fit | 2.284 (2.042–2.353) | 0.805 (0.768–0.881) | 3.052 (3.024–3.097) |
+
+**What is held constant.** Each group has 1, 8 or 16 processes. Each producer and its corresponding consumer cover the same consecutive range of indices. Producer index `i` runs on logical processor `i` and consumer index `i` on `(i + 1) % 16`. The controller generates the same mixed sequence for every run with seed 123456789, or uses a fixed length of 23 or 600 bytes. All workers attach before timing and stay alive until the end. There is no warm-up in the measured arena.
+
+1. Producers store each allocation's 64-bit offset or handle in a shared array.
+2. Producers fill the requested bytes with the low byte of the object index and put the full index in the first four bytes.
+3. Consumers reconstruct and compare every requested byte. A mismatch aborts the sample.
+4. Consumers release every object. Each release runs in a different process from the allocation.
+
+The controller times each phase across its entry and exit barriers. The clock includes synchronization, offset conversion and page faults during the phases. Process startup, attachment and teardown fall outside it. We rotate allocator order, group sizes and lengths. See [experimental design](../doc/overleaf/sections/04-experimental-design.tex) for the generator and [evaluation](../doc/overleaf/sections/05-evaluation.tex) for the results.
+
+**What remains different.** The pinned Cxlalloc [C interface](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc-static/src/lib.rs#L32-L39) and [build features](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/Cargo.toml) expose no switch for turning off its thread-local allocator. We keep default recovery and give each worker a distinct identity. An owner can draw fresh blocks from [its own slab](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L227-L240) before any release occurs. A [remote release](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L329-L407) can update a slab counter. The timer stops at call completion. This experiment cannot establish when another process can reuse that space. Each allocator retains its own synchronization, bookkeeping and [memory budget](#hardware-versions-and-memory-budgets).
+
+### Which phase accounts for the gap?
+
+Mixed requests, 16 → 16. The last column uses each run's object count divided by its allocation time plus release time. The first four columns time one phase each. The last column excludes the write and verification phases.
+
+| Allocator | Allocate | Write | Verify | Release | Allocate and release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nested Slot Boxes | 16.205 (13.064–18.239) | 14.457 (11.146–15.634) | 25.738 (23.634–26.808) | 79.833 (59.573–93.337) | 13.653 (10.656–15.116) |
+| Binary buddy | 1.573 (1.391–1.591) | 13.104 (10.832–13.321) | 21.170 (19.141–21.545) | 2.001 (1.917–2.040) | 0.873 (0.794–0.892) |
+| Cxlalloc | 115.063 (100.976–121.385) | 25.169 (24.869–25.448) | 28.540 (27.356–29.658) | 109.020 (91.502–127.242) | 56.886 (48.348–58.464) |
+| Lightning | 0.924 (0.919–0.927) | 15.079 (14.916–15.380) | 24.737 (20.451–25.543) | 2.801 (2.744–2.858) | 0.695 (0.690–0.700) |
+| Boost tree best fit | 1.246 (1.191–1.285) | 24.314 (24.036–24.614) | 28.678 (27.837–29.450) | 1.159 (1.083–1.180) | 0.599 (0.564–0.614) |
+| Boost sequential fit | 2.256 (1.976–2.330) | 24.701 (24.228–25.543) | 34.025 (32.594–34.402) | 1.484 (1.309–1.604) | 0.859 (0.834–0.946) |
+
+Cxlalloc processes **1.93 times** as many objects per second as Nested Slot Boxes over the full workload, **4.17 times** as many over the two allocator phases, **7.10 times** as many during allocation and **1.37 times** as many during release. Focus first on finding and reserving a run. These measurements cannot separate search time, shared access records, locking, first touches or owner-local allocation.
+
+### Release after verification
+
+Only the final phase is timed below. All objects are 600 bytes.
+
+| Allocator | 1 → 1 | 8 → 8 | 16 → 16 |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 30.182 (30.012–30.297) | 128.364 (117.382–157.159) | 79.058 (65.060–100.767) |
+| Binary buddy | 11.737 (11.319–11.796) | 3.129 (3.024–3.281) | 2.204 (2.157–2.269) |
+| Cxlalloc | 41.934 (41.492–42.346) | 148.426 (135.994–158.868) | 147.242 (134.323–155.769) |
+| Lightning | 4.186 (4.136–4.217) | 3.730 (3.556–3.824) | 3.217 (2.931–3.298) |
+| Boost tree best fit | 13.904 (13.277–14.593) | 3.211 (2.948–3.446) | 1.339 (1.151–1.433) |
+| Boost sequential fit | 19.031 (17.988–19.375) | 0.429 (0.287–0.490) | 1.513 (1.400–1.607) |
+
+With 23-byte objects the ranking changes. These are release rates under the same protocol.
+
+| Allocator | 1 → 1 | 8 → 8 | 16 → 16 |
+| --- | ---: | ---: | ---: |
+| Nested Slot Boxes | 31.910 (31.626–32.649) | 145.520 (140.586–154.808) | 101.316 (74.974–139.182) |
+| Binary buddy | 14.453 (14.226–14.511) | 3.257 (3.239–3.302) | 2.489 (2.471–2.514) |
+| Cxlalloc | 46.103 (45.772–48.354) | 53.194 (51.416–57.446) | 74.769 (69.284–81.888) |
+| Lightning | 4.809 (4.731–4.846) | 4.293 (4.047–4.430) | 3.586 (3.426–3.690) |
+| Boost tree best fit | 33.316 (31.667–33.576) | 1.927 (1.626–1.987) | 1.333 (1.139–1.449) |
+| Boost sequential fit | 57.365 (55.866–58.520) | 1.091 (0.639–1.684) | 2.509 (2.292–3.063) |
+
+At 8 → 8, Nested Slot Boxes leads on 23-byte releases alone. Counting all four phases gives 23.851 million objects per second for Nested Slot Boxes and 32.334 for Cxlalloc. A faster release phase does not guarantee a faster transfer.
+
+<details>
+<summary>Recompute the six rates for every configuration without reuse</summary>
+
+The [648 observations](cross-process-release.csv) cover six allocators, three group sizes, three request patterns and twelve rounds. Zero request bytes selects the mixed trace. The SHA-256 digest is `e7835be7a4661d8017fa61fcefc255e3e49bd25f2c7878e944bc9cdc59c022b3`. Run from the repository root.
+
+```python
+import csv
+from collections import defaultdict
+from statistics import median
+
+groups = defaultdict(list)
+with open("benchmark/cross-process-release.csv") as samples:
+    for row in csv.DictReader(samples):
+        key = row["allocator"], row["producers"], row["request_bytes"]
+        assert row["consumers"] == row["producers"]
+        times = [int(row[phase + "_nanoseconds"]) for phase in ("allocate", "write", "verify", "release")]
+        assert sum(times) == int(row["total_nanoseconds"])
+        for phase, elapsed in zip(("allocate", "write", "verify", "release", "total", "allocator"),
+                                  times + [sum(times), times[0] + times[3]]):
+            groups[key + (phase,)].append(1000 * int(row["objects"]) / elapsed)
+assert len(groups) == 324
+for key, values in sorted(groups.items()):
+    rates = sorted(values)
+    assert len(rates) == 12
+    print(*key, f"{median(rates):.3f} ({median(rates[:6]):.3f}--{median(rates[6:]):.3f})")
+```
+
+</details>
+
+### Can a third process reuse the released offsets?
+
+A release can complete before the space becomes available to another process. We ran a separate **untimed** check with all six adapters on the same Ubuntu host. Each of the 36 configurations returned exactly the same count in three rounds. The table counts **distinct matching starting offsets** in the next allocation batch.
+
+1. Start three distinct processes on logical processors 0, 1 and 2, with a fresh arena. Keep all three alive until the last step.
+2. The first process allocates and writes 32,768 objects of one size. The second verifies every byte, then releases either all objects or all except indices divisible by 64 or 8, counting from zero.
+3. The third process allocates as many objects of the same size as were released. Keep all replacements live and count the intersection of their starting offsets with the released offsets. Verify both the surviving and replacement payloads before cleanup.
+
+| Allocator | 23 bytes, none kept | 23 bytes, keep 1/64 | 23 bytes, keep 1/8 | 600 bytes, none kept | 600 bytes, keep 1/64 | 600 bytes, keep 1/8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Replacements requested** | **32,768** | **32,256** | **28,672** | **32,768** | **32,256** | **28,672** |
+| Nested Slot Boxes | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Binary buddy | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Cxlalloc | 32,760 | 0 | 0 | 32,724 | 5,076 | 0 |
+| Lightning | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Boost tree best fit | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Boost sequential fit | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+
+All six satisfied every request. With 600-byte objects and one survivor per 64, Nested Slot Boxes and four other configurations reused all 32,256 released offsets. Cxlalloc reused 5,076 (15.74%). All other replacements used different starting offsets. The counts measure placement in a single refill. They cannot establish resident memory, leakage, latency or a general bound on fragmentation.
+
+The [Cxlalloc size classes](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/size/small.rs#L39-L68) and [remote release counter](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L369-L407) explain this pattern. A 32,768-byte slab holds 54 blocks of 600 bytes. The first batch fills 606 slabs and leaves 44 objects in a partial slab. The 512 survivors at stride 64 occupy distinct full slabs. That leaves (606 − 512) × 54 = 5,076 blocks in completely released full slabs. At stride 8, every full slab retains an object. For a 23-byte request the 24-byte class fits 1,365 blocks per slab, so both strides leave survivors in every full slab.
+
+<details>
+<summary>Reproduce the 108 offset checks in the same Ubuntu build directory</summary>
+
+Run after the build below, in the directory containing `comparison.cpp` and `objects/`. The pipeline uses the driver up to its entry point and supplies the untimed test. It writes allocator, request length, retention stride (zero means release all), replacement count and distinct matches, in execution order. The three rounds rotate the allocator order by one place. The raw output had SHA-256 `eb19910f8c9be9ce241ea968a581815ec4c1ca33b126095511d9a0fa20b25dc4`.
+
+```bash
+set -euo pipefail
+ulimit -c 0
+{
+  sed '/^int main(/,$d' comparison.cpp
+  cat <<'PROGRAM'
+#include <set>
+template<class Allocator>
+int reuse(const char *name, unsigned length, unsigned period) {
+    Allocator pool;
+    auto *original = reinterpret_cast<uint64_t *>(shared(fresh_objects * sizeof(uint64_t)));
+    int ready[2], finish[2];
+    if (pipe(ready) || pipe(finish)) std::abort();
+    unsigned char signal = 1;
+    auto retained = [&](unsigned index) { return period && index % period == 0; };
+    for (unsigned process = 0; process < 3; ++process) {
+        auto child = fork();
+        if (child < 0) std::abort();
+        if (child) {
+            receive(ready[0], signal);
+            continue;
+        }
+        cpu_set_t affinity;
+        CPU_ZERO(&affinity);
+        CPU_SET(process, &affinity);
+        if (sched_setaffinity(0, sizeof(affinity), &affinity)) std::abort();
+        pool.attach(process, 3);
+        auto check = [&](uint64_t offset, unsigned index) {
+            unsigned char expected[600];
+            fill_object(expected, index, length);
+            if (std::memcmp(expected, pool.address(offset), length)) std::abort();
+        };
+        if (process == 0) {
+            for (unsigned index = 0; index < fresh_objects; ++index) {
+                original[index] = pool.allocate(length);
+                fill_object(pool.address(original[index]), index, length);
+            }
+        }
+        if (process == 1) {
+            for (unsigned index = 0; index < fresh_objects; ++index) check(original[index], index);
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (!retained(index)) pool.release(original[index]);
+        }
+        if (process == 2) {
+            std::set<uint64_t> released;
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (!retained(index)) released.insert(original[index]);
+            unsigned count = released.size(), hits = 0;
+            uint64_t replacement[fresh_objects];
+            for (unsigned index = 0; index < count; ++index) {
+                replacement[index] = pool.allocate(length);
+                hits += released.erase(replacement[index]);
+                fill_object(pool.address(replacement[index]), fresh_objects + index, length);
+            }
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (retained(index)) check(original[index], index);
+            for (unsigned index = 0; index < count; ++index) check(replacement[index], fresh_objects + index);
+            std::printf("%s,%u,%u,%u,%u\n",name,length,period,count,hits);
+            std::fflush(stdout);
+            for (unsigned index = 0; index < count; ++index) pool.release(replacement[index]);
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (retained(index)) pool.release(original[index]);
+        }
+        send(ready[1], signal);
+        receive(finish[0], signal);
+        _exit(0);
+    }
+    for (unsigned index = 0; index < 3; ++index) send(finish[1], signal);
+    for (unsigned index = 0; index < 3; ++index) {
+        int status;
+        if (wait(&status) < 0 || status) std::abort();
+    }
+    return 0;
+}
+int main(int count, char **arguments) {
+    if (count != 4) return 2;
+    std::string allocator = arguments[1];
+    unsigned length = std::stoul(arguments[2]), period = std::stoul(arguments[3]);
+    if ((length != 23 && length != 600) || (period != 0 && period != 8 && period != 64)) return 2;
+    if (allocator == "nestedslotboxmalloc") return reuse<Nested>(arguments[1], length, period);
+    if (allocator == "binary_buddy") return reuse<Buddy>(arguments[1], length, period);
+    if (allocator == "cxlalloc") return reuse<Cxlalloc>(arguments[1], length, period);
+    if (allocator == "lightning") return reuse<Lightning>(arguments[1], length, period);
+    if (allocator == "tree_best_fit") return reuse<Boost<rbtree_best_fit<mutex_family>>>(arguments[1], length, period);
+    if (allocator == "sequential_fit") return reuse<Boost<simple_seq_fit<mutex_family>>>(arguments[1], length, period);
+    return 2;
+}
+PROGRAM
+} | g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Wall -Wextra -Werror -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . -x c++ - -x none objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o reuse
+{
+allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
+for round in {1..3}; do
+  for length in 23 600; do
+    for period in 0 8 64; do
+      for position in {0..5}; do
+        allocator=${allocators[(position+round-1)%6]}
+        timeout 25 taskset -c 0-15 ./reuse "$allocator" "$length" "$period"
+      done
+    done
+  done
+done
+} > reuse.csv
+sort reuse.csv | uniq -c
+```
+
+</details>
+
+### Controls with reuse
+
+The [earlier runs](shared-allocator-comparison.csv) permit allocation after release. The live set, verification work and timing boundaries also change. Comparing the two experiments cannot isolate the benefit of reusing objects. Each cell below is the median of twelve runs in **millions of operations per second** on one Ubuntu host. The first two columns count mixed-size replacements. The third counts complete transfers between two processes, including the write, message, verification, consumer release and acknowledgment. Read down a column to compare allocators.
 
 | Allocator | 1 process | 16 processes | 600 bytes, consumer release |
 | --- | ---: | ---: | ---: |
@@ -103,7 +335,7 @@ The [paper](../doc/overleaf/sections/05-evaluation.tex) compares [Nested Slot Bo
 **Memory and portability.** Only the [capacity experiment](#capacity-at-a-fixed-budget) fixes both budgets. The timed tests use a 128 MiB Body plus a 4 MiB pool and prefix for the nested layout, 128 MiB plus external metadata for the buddy, and a 128 MiB segment including metadata for each Boost algorithm. The buddy needs the same inherited address and an added process-shared mutex. Lightning uses 128 MiB after its store header and retains undo logging. Cxlalloc starts with a 128 MiB small heap and can grow other mappings.
 
 <details>
-<summary>Recompute all 90 medians and quartile pairs</summary>
+<summary>Recompute the 90 control medians and quartile pairs</summary>
 
 The [1,008 measurements](shared-allocator-comparison.csv) include 360 fixed-count worker runs, 576 transfer runs and 72 two-second worker runs. The CSV has SHA-256 `e72b1e5d11d9bc551f86a08f9af8d33cc4d28cb04eb4da7a6863e963cea7a43e`. Each row identifies the round, configuration, process count, request size (zero for mixed), releasing process, group or batch size, warm-up count, completions, elapsed nanoseconds, total worker positions and target window. Handoff has zero worker positions. Fixed-count runs have zero target window.
 
@@ -131,7 +363,7 @@ for key, observations in sorted(groups.items()):
 <details>
 <summary>Build and run the six-way experiment on Ubuntu 22.04</summary>
 
-Run the Bash block from the repository root with a C++17 toolchain, Rust 1.88.0 through rustup, Git, GitHub CLI, jq, curl and logical processors 0–15 available. It copies the [driver](shared-allocator-comparison.cpp) and downloads pinned sources into a temporary directory. The 1,008-sample campaign took 251.914 seconds of wall time on the test host, excluding the build. The script rotates allocator order, rotates lengths and reverses release-policy order after six rounds.
+Run the Bash block from the repository root with a C++17 toolchain, Rust 1.88.0 through rustup, Git, GitHub CLI, jq, curl and logical processors 0–15 available. It copies the [driver](shared-allocator-comparison.cpp) and downloads pinned sources into a temporary directory. The 648 samples without reuse took 22.688 seconds excluding the build. The second block reruns the controls. The original 1,008 controls took 251.914 seconds with the [earlier driver and recipe](https://github.com/array2d/nestedslotboxmalloc/blob/1ec9d071b980d01fb43a6f59b8262110110ecb12/benchmark/README.md#hardware-versions-and-memory-budgets).
 
 The Cxlalloc archive lacks the submodule used by its standalone recovery executable. We exclude only that executable from the workspace. The linked library keeps its default recovery features. The two Lightning index corrections bound initialization to the 40 free-list heads and avoid forming a pointer from a negative index. Its fixed table has 65,536 entries instead of 40,000,000. This tests the extracted allocator and its transaction path, excluding the rest of the store.
 
@@ -144,7 +376,7 @@ mkdir -p "$work/build/dependencies"
 cp -R build/dependencies/include "$work/build/dependencies/"
 cp benchmark/shared-allocator-comparison.cpp "$work/comparison.cpp"
 cd "$work"
-echo 'c5e2a1ef9009062f0cacf6fa4a5fbc457b7ad906329a3fb3fe52c50fc79deed8  comparison.cpp' | sha256sum -c
+echo '0a81492f0947087ae1248ddf94dbf1302ecd7c8106078eca46aa79f1433b399d  comparison.cpp' | sha256sum -c
 apt-get download libboost1.74-dev
 dpkg-deb -x libboost1.74-dev*.deb boost
 curl -fsSL https://raw.githubusercontent.com/spaskalev/buddy_alloc/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h -o buddy_alloc.h
@@ -161,7 +393,27 @@ cc -std=c11 -O3 -march=native -DNDEBUG -DBUDDY_ALLOC_IMPLEMENTATION -x c -c budd
 for source in allocator log_disk malloc object_log; do
   g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -iquote lightning/inc -c "lightning/src/$source.cc" -o "objects/$source.o"
 done
-g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . comparison.cpp objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o comparison
+g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Wall -Wextra -Werror -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . comparison.cpp objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o comparison
+{
+allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
+groups=(1 8 16)
+requests=(0 23 600)
+echo 'round,allocator,producers,consumers,request_bytes,objects,allocate_nanoseconds,write_nanoseconds,verify_nanoseconds,release_nanoseconds,total_nanoseconds'
+for round in {1..12}; do
+  for group in {0..2}; do
+    workers=${groups[(group+round-1)%3]}
+    for step in {0..2}; do
+      bytes=${requests[(step+group+round-1)%3]}
+      for position in {0..5}; do
+        allocator=${allocators[(position+round-1)%6]}
+        timeout 30 taskset -c 0-15 ./comparison "$allocator" "$workers" cross_process "$round" "$bytes"
+      done
+    done
+  done
+done
+} > "$work/cross-process-release.csv"
+echo "$work/cross-process-release.csv"
+
 {
 allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
 requests=(23 504 505 600)

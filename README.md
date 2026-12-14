@@ -10,18 +10,18 @@ One process can allocate an object and pass its offset to another process. The s
 
 ## Shared-memory performance
 
-Median millions of operations per second over twelve runs on one Intel Core i9-9900KF. The first two columns measure mixed-size replacements. The last column includes a producer writing 600-byte objects and a consumer verifying and releasing them.
+Each run starts with a fresh arena. Producers allocate **all 32,768 objects**, then write them. A separate group verifies every byte before releasing any object. No further allocation occurs. The arrow shows the number of producers and consumers, with one group active at a time.
 
-| Allocator | 1 process | 16 processes | 600 bytes, consumer release |
+| Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 | 600 bytes, 1 → 1 |
 | --- | ---: | ---: | ---: |
-| Nested Slot Boxes | 10.772 | 30.104 | 5.158 |
-| Binary buddy | 2.503 | 0.742 | 3.296 |
-| Cxlalloc | 31.355 | 153.940 | 7.307 |
-| Lightning | 7.467 | 5.665 | 1.299 |
-| Boost tree best fit | 4.508 | 0.673 | 4.916 |
-| Boost sequential fit | 25.137 | 0.640 | 6.878 |
+| Nested Slot Boxes | 2.189 | 5.607 | 2.131 |
+| Binary buddy | 1.534 | 0.789 | 1.694 |
+| Cxlalloc | 2.766 | 10.827 | 3.731 |
+| Lightning | 0.632 | 0.646 | 0.796 |
+| Boost tree best fit | 1.959 | 0.574 | 2.532 |
+| Boost sequential fit | 2.284 | 0.805 | 3.052 |
 
-The [benchmark report](benchmark/README.md#six-shared-memory-configurations) gives both two-second controls, the smaller fixed-count windows and the exact [raw observations](benchmark/shared-allocator-comparison.csv). Binary buddy uses a process-shared mutex. Lightning measures an adapted allocator extract. All six use local shared memory.
+Rates are median **millions of objects per second** over twelve runs on one Intel Core i9-9900KF. All columns include allocation, writing, verification and cross-process release. Binary buddy uses a process-shared mutex. Lightning uses an adapted allocator extract. See the [benchmark report](benchmark/README.md#six-shared-memory-configurations) for phase timings, memory budgets, controls with reuse and the [648 observations](benchmark/cross-process-release.csv).
 
 ## How a nested slot box works
 

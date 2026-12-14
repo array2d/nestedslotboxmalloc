@@ -2,6 +2,7 @@
 #include <boost/interprocess/mem_algo/simple_seq_fit.hpp>
 #include <chrono>
 #include <cstdio>
+#include <pthread.h>
 #include <sched.h>
 #include <cstdlib>
 #include <cstring>
@@ -195,6 +196,14 @@ static long long nanoseconds() {
     return duration_cast<std::chrono::nanoseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+static unsigned next_request(uint32_t &seed) {
+    constexpr unsigned sizes[] = {8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048, 4096};
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return sizes[seed % 13];
+}
+
 template<class Allocator>
 static Measurement replace(unsigned workers, unsigned positions, long long window) {
     Allocator pool;
@@ -210,17 +219,11 @@ static Measurement replace(unsigned workers, unsigned positions, long long windo
             continue;
         }
         pool.attach(worker, workers);
-        constexpr unsigned sizes[] = {8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048, 4096};
         unsigned trace[trace_size], lengths[1024];
         uint64_t offsets[1024];
         unsigned char markers[1024];
         uint32_t seed = 123456789 + worker;
-        for (auto &size : trace) {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            size = sizes[seed % 13];
-        }
+        for (auto &size : trace) size = next_request(seed);
         auto place = [&](unsigned index, unsigned size, unsigned char marker) {
             lengths[index] = size;
             offsets[index] = pool.allocate(size);
@@ -281,17 +284,102 @@ static Measurement replace(unsigned workers, unsigned positions, long long windo
     return {end - begin, completed};
 }
 
-template<class Allocator>
-static Measurement measure(unsigned workers, size_t bytes, bool remote, unsigned positions, long long window) {
-    if (bytes) return {transfer<Allocator>(bytes, remote), objects};
-    return replace<Allocator>(workers, positions, window);
+constexpr unsigned fresh_objects = 32768;
+
+static void synchronize(pthread_barrier_t *barrier) {
+    int result = pthread_barrier_wait(barrier);
+    if (result && result != PTHREAD_BARRIER_SERIAL_THREAD) std::abort();
 }
 
-int main(int count, char **arguments) {
-    if (count != 5) return 2;
-    std::string allocator = arguments[1];
+static void fill_object(void *data, unsigned index, unsigned length) {
+    std::memset(data, index, length);
+    std::memcpy(data, &index, sizeof(index));
+}
+
+template<class Allocator>
+static void cross_process(unsigned workers, unsigned request, const char *round, const char *name) {
+    Allocator pool;
+    auto *offsets = reinterpret_cast<uint64_t *>(shared(fresh_objects * sizeof(uint64_t)));
+    auto *barriers = reinterpret_cast<pthread_barrier_t *>(shared(2 * sizeof(pthread_barrier_t)));
+    pthread_barrierattr_t attributes;
+    if (pthread_barrierattr_init(&attributes) ||
+        pthread_barrierattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED)) std::abort();
+    for (unsigned group = 0; group < 2; ++group)
+        if (pthread_barrier_init(barriers + group, &attributes, workers + 1)) std::abort();
+    if (pthread_barrierattr_destroy(&attributes)) std::abort();
+
+    unsigned lengths[fresh_objects];
+    uint32_t seed = 123456789;
+    for (unsigned &length : lengths) length = request ? request : next_request(seed);
+    int ready[2], finish[2];
+    if (pipe(ready) || pipe(finish)) std::abort();
+    unsigned char signal = 1;
+    for (unsigned process = 0; process < 2 * workers; ++process) {
+        pid_t child = fork();
+        if (child < 0) std::abort();
+        if (child) {
+            receive(ready[0], signal);
+            continue;
+        }
+        unsigned group = process / workers, rank = process % workers;
+        unsigned first = rank * (fresh_objects / workers), end = first + fresh_objects / workers;
+        cpu_set_t affinity;
+        CPU_ZERO(&affinity);
+        CPU_SET((rank + group) % 16, &affinity);
+        if (sched_setaffinity(0, sizeof(affinity), &affinity)) std::abort();
+        pool.attach(process, 2 * workers);
+        send(ready[1], signal);
+        auto phase = [&](auto operation) {
+            synchronize(barriers + group);
+            for (unsigned index = first; index < end; ++index) operation(index);
+            synchronize(barriers + group);
+        };
+        if (!group) {
+            phase([&](unsigned index) { offsets[index] = pool.allocate(lengths[index]); });
+            phase([&](unsigned index) { fill_object(pool.address(offsets[index]), index, lengths[index]); });
+        } else {
+            unsigned char expected[4096];
+            phase([&](unsigned index) {
+                fill_object(expected, index, lengths[index]);
+                if (std::memcmp(expected, pool.address(offsets[index]), lengths[index])) std::abort();
+            });
+            phase([&](unsigned index) { pool.release(offsets[index]); });
+        }
+        receive(finish[0], signal);
+        _exit(0);
+    }
+
+    long long elapsed[4];
+    long long begin = nanoseconds(), previous = begin;
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        synchronize(barriers + phase / 2);
+        synchronize(barriers + phase / 2);
+        long long end = nanoseconds();
+        elapsed[phase] = end - previous;
+        previous = end;
+    }
+    for (unsigned process = 0; process < 2 * workers; ++process) send(finish[1], signal);
+    for (unsigned process = 0; process < 2 * workers; ++process) {
+        int status;
+        if (wait(&status) < 0 || status) std::abort();
+    }
+    for (unsigned group = 0; group < 2; ++group)
+        if (pthread_barrier_destroy(barriers + group)) std::abort();
+    std::printf("%s,%s,%u,%u,%u,%u,%lld,%lld,%lld,%lld,%lld\n", round, name, workers, workers,
+                request, fresh_objects, elapsed[0], elapsed[1], elapsed[2], elapsed[3], previous - begin);
+}
+
+template<class Allocator>
+static int measure(int count, char **arguments) {
     size_t bytes = std::stoul(arguments[2]);
     std::string owner = arguments[3];
+    if (count == 6) {
+        unsigned long request = std::stoul(arguments[5]);
+        if (owner != "cross_process" || (bytes != 1 && bytes != 8 && bytes != 16) ||
+            (request != 0 && request != 23 && request != 600)) return 2;
+        cross_process<Allocator>(bytes, request, arguments[4], arguments[1]);
+        return 0;
+    }
     unsigned workers = 2;
     long long window = 0;
     unsigned positions = 0;
@@ -307,15 +395,22 @@ int main(int count, char **arguments) {
         bytes = 0;
     } else if ((owner != "consumer" && owner != "producer") || !bytes || bytes > 4096) return 2;
     bool remote = owner == "consumer";
-    Measurement result;
-    if (allocator == "nestedslotboxmalloc") result = measure<Nested>(workers, bytes, remote, positions, window);
-    else if (allocator == "binary_buddy") result = measure<Buddy>(workers, bytes, remote, positions, window);
-    else if (allocator == "tree_best_fit") result = measure<Boost<rbtree_best_fit<mutex_family>>>(workers, bytes, remote, positions, window);
-    else if (allocator == "sequential_fit") result = measure<Boost<simple_seq_fit<mutex_family>>>(workers, bytes, remote, positions, window);
-    else if (allocator == "lightning") result = measure<Lightning>(workers, bytes, remote, positions, window);
-    else if (allocator == "cxlalloc") result = measure<Cxlalloc>(workers, bytes, remote, positions, window);
-    else return 2;
-    std::printf("%s,%s,%u,%zu,%s,%u,%u,%u,%lld,%u,%lld\n", arguments[4], allocator.c_str(), workers, bytes,
+    Measurement result = bytes ? Measurement{transfer<Allocator>(bytes, remote), objects}
+                               : replace<Allocator>(workers, positions, window);
+    std::printf("%s,%s,%u,%zu,%s,%u,%u,%u,%lld,%u,%lld\n", arguments[4], arguments[1], workers, bytes,
                 owner.c_str(), bytes ? batch : group_size, bytes ? warmup : trace_size,
                 result.completed, result.elapsed, positions, window);
+    return 0;
+}
+
+int main(int count, char **arguments) {
+    if (count != 5 && count != 6) return 2;
+    std::string allocator = arguments[1];
+    if (allocator == "nestedslotboxmalloc") return measure<Nested>(count, arguments);
+    if (allocator == "binary_buddy") return measure<Buddy>(count, arguments);
+    if (allocator == "cxlalloc") return measure<Cxlalloc>(count, arguments);
+    if (allocator == "lightning") return measure<Lightning>(count, arguments);
+    if (allocator == "tree_best_fit") return measure<Boost<rbtree_best_fit<mutex_family>>>(count, arguments);
+    if (allocator == "sequential_fit") return measure<Boost<simple_seq_fit<mutex_family>>>(count, arguments);
+    return 2;
 }
