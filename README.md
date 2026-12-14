@@ -6,7 +6,7 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-The [paper](doc/overleaf/main.tex) explains how parents and leaves share metadata, derives a rounding bound against binary buddies and compares [six shared-memory configurations](benchmark/README.md#six-shared-memory-configurations) under contention and cross-process release.
+[One lock bit per box](benchmark/README.md#one-lock-bit-per-box) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) covers the allocation model and the [previous implementation](https://github.com/array2d/nestedslotboxmalloc/tree/df30580) with one Head mutex.
 
 ## How a nested slot box works
 
@@ -25,15 +25,23 @@ The smallest Body is 512 bytes. Each additional level multiplies its size by 64.
 
 ### How the Head stores leaves
 
-A 512-byte leaf uses two 64-bit masks. One marks free slots and the other marks object starts. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
+A 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
 
 Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. On a failed search, reclamation returns empty groups to the pool for either role. No pool split is fixed at initialization.
 
 The two masks cost 16 bytes per leaf. The total also includes parent records, block headers and any unused positions in a group. A 512-byte Body still reserves one root record.
 
+### What an operation locks
+
+An allocation, release or size query borrows one of 32 shared access records for the duration of its tree traversal. Each record stores a process-shared mutex and recent Body offsets for the lowest three levels. Any worker can use any record. These offsets guide the search and confer no ownership. When all records are busy, additional callers wait.
+
+A worker follows child links and locks the target box by atomically setting its lock bit. It checks the selected run under that lock. A child can still serve requests while its parent is locked. A failed search can take a parent lock to subdivide a free slot. The allocator publishes a new child only after initializing it. The node pool has its own lock. A release restores slots locally and leaves empty boxes attached.
+
+If the search fails across the arena, the caller gives up its access record, acquires all records in index order, recycles empty boxes and retries once. This pauses other operations during reclamation and prevents a record from changing roles during traversal. A search near exhaustion may visit every active box.
+
 ## Use the allocator
 
-Both builds require C11, POSIX threads and the [blockmalloc header](https://github.com/array2d/blockmalloc). From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
+Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and the [blockmalloc header](https://github.com/array2d/blockmalloc). From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
 
 ```sh
 ./ci/deps.sh
@@ -76,7 +84,7 @@ Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` on
 | `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 | `NESTEDSLOTBOXMALLOC_CONTIGUOUS` | Total length, divisible by eight | Last `body_size` bytes of the region |
 
-In [contiguous mode](doc/overleaf/extra/node-pool.svg) the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
+In contiguous mode the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
 
 ## Share an object safely
 
@@ -85,7 +93,7 @@ In [contiguous mode](doc/overleaf/extra/node-pool.svg) the Head occupies the low
 3. Wait for the last reader before calling `nestedslotboxmalloc_free(head, offset)`. An offset can be reused. `nestedslotboxmalloc_allocated_size` returns rounded capacity and gives no lifetime guarantee.
 4. After all users stop, call `nestedslotboxmalloc_destroy(head)` once and release the original mappings.
 
-**The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies while holding the lock can leave the arena unusable. See [failure handling](doc/overleaf/sections/03-allocation-isolation-and-failure.tex).
+**The allocator synchronizes the Head. The application synchronizes all Body access and object lifetimes.** Share a Head only across compatible library and platform layouts. A process that dies during a mutation can leave an inconsistent arena. On Linux, robust access and pool mutexes detect abandoned locks when acquired. A worker waiting on a box checks the access records periodically. Detection marks the Head unusable and aborts the caller. An unrelated operation can run before detection. On macOS a waiter can remain blocked. Supervise participants and rebuild from consistent data after a failure.
 
 ## Run the test suite
 
@@ -97,9 +105,9 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
+[Model checks](tutorial/18_model_check.c) cover slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
 
-**Migration.** The compact Head is incompatible with v0.2.0 and earlier layouts. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
+**Migration.** The box-lock Head is incompatible with the single-mutex compact layout and v0.2.0. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
 
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>

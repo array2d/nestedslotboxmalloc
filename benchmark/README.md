@@ -4,6 +4,91 @@
 
 A shared arena lets one process allocate an object and another release it using only its Body offset. Two experiments isolate different costs. The first keeps objects within a worker and measures competition for one allocator. The second hands each object to a different process and measures the cost of delivering its contents.
 
+## One lock bit per box
+
+[Issue #21](https://github.com/array2d/nestedslotboxmalloc/issues/21) compares the [shared Head lock](https://github.com/array2d/nestedslotboxmalloc/tree/df30580bc096974c8f37b5978c15f4e9dc329095) with one lock bit in each box. Both revisions use compact leaves. The new revision also removes capacity propagation, changes the search order and uses 32 shared access records to protect the lifetime of tree nodes.
+
+The [280 measurements](box-lock-throughput.csv) were collected on an Intel Core i9-9900KF with Ubuntu 22.04.5, Linux 6.8.0-149-generic, GNU C 11.4.0, C11, `-O3 -DNDEBUG` and logical processors 0–15 available. Both builds use a 128 MiB Body and a 4 MiB record pool plus the platform prefix. The [shared-memory driver](shared-memory.c) runs the same mixed trace for both builds. Worker numbers start at zero. Each worker seeds its 32-bit xorshift generator with 123456789 plus its number, warms up for 8,192 requests and replaces objects in groups of 16. Workers release their own objects. One timed sample includes 1,048,576 replacements across the arena.
+
+Each row gives the median (lower–upper quartile) in **millions of replacements per second** over 14 rounds. `per_worker` keeps 1,024 positions per worker. `fixed_total` splits 1,024 positions equally across the workers. Order alternates between rounds. The ratio divides the box-lock median by the Head-lock median. The last column counts paired rounds with a higher box-lock rate.
+
+| Positions | Processes | Head lock | Box locks | Ratio | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| per_worker | 1 | 9.977 (9.900–10.082) | 10.112 (10.095–10.279) | 1.01× | 13/14 |
+| per_worker | 2 | 9.784 (9.758–9.819) | 18.620 (18.501–18.732) | 1.90× | 14/14 |
+| per_worker | 4 | 8.988 (8.904–9.058) | 35.165 (34.693–35.496) | 3.91× | 14/14 |
+| per_worker | 8 | 7.921 (7.776–7.971) | 46.179 (35.431–62.691) | 5.83× | 14/14 |
+| per_worker | 16 | 5.697 (5.643–5.724) | 33.676 (30.870–34.976) | 5.91× | 14/14 |
+| fixed_total | 1 | 10.080 (9.989–10.091) | 10.355 (10.186–10.441) | 1.03× | 12/14 |
+| fixed_total | 2 | 9.896 (9.805–9.923) | 18.871 (18.753–18.947) | 1.91× | 14/14 |
+| fixed_total | 4 | 9.450 (9.305–9.503) | 33.054 (32.247–33.437) | 3.50× | 14/14 |
+| fixed_total | 8 | 8.450 (8.284–8.507) | 30.379 (27.570–40.423) | 3.59× | 14/14 |
+| fixed_total | 16 | 6.675 (6.644–6.727) | 32.037 (27.482–36.006) | 4.80× | 14/14 |
+
+The largest median at 1,024 positions per worker occurs at eight processes. At sixteen processes the median declines to 33.676 million/s. The host has eight physical cores. Run variation also grows at eight and sixteen workers. These measurements cover the combined implementation changes and exclude cross-process release, recovery and reclamation latency. Use the two rows for one worker as separate runs of the same workload. The older six-way study below uses a different driver and run length.
+
+**Capacity with equal total budgets.** On Apple M4 with Apple Clang 21.0.0, the two implementations used the same 128 MiB Body and the same 4,194,504-byte Head. The slot-boundary checks in the [capacity probe](#reproduce-the-compact-leaf-comparison) use an external occupancy array. Three runs per build returned identical counts.
+
+| Request in bytes | Head lock | Box locks |
+| ---: | ---: | ---: |
+| 8 | 13,063,168 | 14,670,336 |
+| 23 | 4,286,352 | 4,813,704 |
+| 257 or 504 | 204,112 | 229,224 |
+| 505 | 262,144 | 262,144 |
+| 513 or 600 | 131,072 | 131,072 |
+| 1,025 | 86,016 | 86,016 |
+
+The fixed prefix grows from 200 to 2,984 bytes on this Mac and from 176 to 2,192 bytes on Linux. A record shrinks from 432 to 384 bytes. The capacity advantage depends on the budget. At 8,388,882 Head bytes the counts match for all eight sizes. To reproduce the equal-budget runs, use the capacity probe with `{4194504, 8388882}` as the two Head sizes, building against `df30580` and the current header.
+
+<details>
+<summary>Reproduce the 280 timing samples</summary>
+
+After running `./ci/deps.sh`, run the following Bash block from the repository root. It builds both libraries and changes only the round selection, live count and test selection in temporary copies of the driver. The measured box-lock header has SHA-256 `9956aadceae77be7afbbfa899bdb88d2560e39c08de1a6dd1d4a1e8758c1d4fd`.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+mkdir "$work/baseline"
+git archive df30580bc096974c8f37b5978c15f4e9dc329095 include | tar -xf - -C "$work/baseline"
+sed -e 's/int main(void)/int main(int count, char **arguments)/' \
+    -e 's/unsigned round = 1; round <= 7/unsigned round = atoi(arguments[1]); round <= (unsigned)atoi(arguments[1])/' \
+    -e '/^        const size_t sizes\[\] = {64, 4096, 65536};/,/^        }/d' benchmark/shared-memory.c > "$work/driver.c"
+for mode in head_lock box_lock; do
+  headers=include
+  if [[ "$mode" == head_lock ]]; then headers="$work/baseline/include"; fi
+  cc -O3 -DNDEBUG -std=c11 -pthread -fPIC -shared -I"$headers" -Ibuild/dependencies/include \
+    src/nestedslotboxmalloc.c -o "$work/$mode.so"
+  cc -O3 -DNDEBUG -std=c11 -pthread -Iinclude "$work/driver.c" "$work/$mode.so" -o "$work/$mode"
+  for workers in 1 2 4 8 16; do
+    sed -e "s/live_count = 1024/live_count = $((1024 / workers))/" \
+        -e "s/workers = 1; workers <= maximum_workers/workers = $workers; workers <= $workers/" \
+        "$work/driver.c" > "$work/fixed.c"
+    cc -O3 -DNDEBUG -std=c11 -pthread -Iinclude "$work/fixed.c" "$work/$mode.so" -o "$work/$mode-$workers"
+  done
+done
+sample() {
+  taskset -c 0-15 "$work/$1" "$round" | sed "1d;s/^/$2,$mode,/"
+}
+{
+  echo 'positions,layout,round,operation,processes,object_bytes,objects,elapsed_nanoseconds,million_objects_per_second'
+  for round in {1..14}; do
+    order=(head_lock box_lock)
+    if (( round % 2 == 0 )); then order=(box_lock head_lock); fi
+    for mode in "${order[@]}"; do sample "$mode" per_worker; done
+    for workers in 1 2 4 8 16; do
+      for mode in "${order[@]}"; do sample "$mode-$workers" fixed_total; done
+    done
+  done
+} > "$work/box-lock-throughput.csv"
+echo "$work/box-lock-throughput.csv"
+```
+
+For each positions policy, layout and process count, sort the 14 values of `1000 × objects / elapsed_nanoseconds`. Average ranks 7 and 8 for the median. Ranks 4 and 11 give the two quartiles. Compute ratios before rounding.
+
+</details>
+
+The remaining sections describe earlier implementations. To reproduce the six-way and compact-leaf results, use [revision df30580](https://github.com/array2d/nestedslotboxmalloc/tree/df30580bc096974c8f37b5978c15f4e9dc329095).
+
 ## Six shared-memory configurations
 
 The [paper](../doc/overleaf/sections/05-evaluation.tex) compares the [compact layout](https://github.com/array2d/nestedslotboxmalloc/tree/6e27800b54187d32bc5c08d01c5bf04683c47aa0) with a locked [binary buddy](https://github.com/spaskalev/buddy_alloc/tree/a217813f7b518e3560b43fec087579780c6a593e), [Cxlalloc](https://github.com/nwtnni/cxlalloc/tree/eba659a27ebd580cc72069dfb0bce625ef0580ca), an adapted [Lightning allocator](https://github.com/nwtnni/lightning/tree/15ac77b54fbbd5c503146c622ddf1084e6a45bfc) and two Boost.Interprocess algorithms. All timings use one Intel Core i9-9900KF on Ubuntu 22.04.5 with Linux 6.8.0-149-generic, GNU C and C++ 11.4.0, Rust 1.88.0 and Boost 1.74.0. Cxlalloc uses local shared memory. No experiment uses a Compute Express Link device or multiple hosts.
