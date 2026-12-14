@@ -12,3 +12,5 @@ jobs:
         run: make build
       - name: 测试
         run: make test
+      - name: 核对统一评测结果
+        run: python3 benchmark/run.py check

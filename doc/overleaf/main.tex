@@ -13,7 +13,7 @@
 Sharing a data region without placing allocator records in it requires both a compact external representation and a way for processes to update it concurrently.
 Nested Slot Boxes uses the fact that an object cannot cross a box boundary to encode a lock in an existing bitmap and keep each leaf at 16 bytes.
 \textit{[Measured]} With equal external metadata budgets and 128~MiB of data, this representation held 5,505,024 objects of 23 bytes versus 4,194,304 for binary buddy, while both held 262,144 objects of 257 bytes.
-On one Linux host with sixteen producers and sixteen separate consumers processing a batch of 32,768 mixed-size objects without reuse, Nested Slot Boxes ranked second among six configurations at 5.607 million objects per second, behind Cxlalloc at 10.827 million.
+On one Linux host with sixteen producers and sixteen separate consumers processing a batch of 32,768 mixed-size objects without reuse, Nested Slot Boxes ranked second among seven configurations at 5.521 million objects per second, behind Cxlalloc at 10.758 million.
 \end{abstract}
 \keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
 \maketitle

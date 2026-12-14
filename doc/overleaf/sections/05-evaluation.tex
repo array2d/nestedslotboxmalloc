@@ -32,28 +32,45 @@ Bytes & Nested Slot Boxes & Binary buddy \\
 
 \subsection{Where does time go when another process releases every object?}\label{section:fresh-results}
 
-\textit{[Measured]} All six configurations follow Section~\ref{section:protocol}. Producers allocate the entire batch before writing it. A disjoint group verifies the batch before releasing any object. No worker allocates again. Table~\ref{table:fresh} counts each object once across these four phases.
+\textit{[Measured]} All seven shared configurations follow Section~\ref{section:protocol}. Producers allocate the entire batch before writing it. A disjoint group verifies the batch before releasing any object. No worker allocates again. Table~\ref{table:fresh} counts each object once across these four phases.
 
 \begin{table*}[t]
-\caption{Cxlalloc leads all three comparisons without reuse. \textit{[Measured]} Producers allocate all 32,768 objects and write them. Separate consumers verify and release them. The arrow gives the two group sizes. Entries are median millions of objects per second (lower--upper quartile) over twelve rounds. Lightning denotes the adapted allocator.}
+\caption{Cxlalloc has the highest median throughput in all nine tests. \textit{[Measured]} Each of the $p$ producers allocates and writes its share of 32,768 objects. A separate group of $p$ consumers verifies and releases them. Entries give millions of objects per second across all four phases, as the median (lower--upper quartile) of twelve runs. Lightning and nOS-V denote the extracted allocators.}
 \label{table:fresh}
 \centering\small
 \setlength{\tabcolsep}{3pt}
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrr@{}}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}rlrrr@{}}
 \toprule
-Allocator & Mixed $1\to1$ & Mixed $16\to16$ & 600 bytes $1\to1$ \\
+$p$ & Allocator & Mixed & 23 bytes & 600 bytes \\
 \midrule
-Nested Slot Boxes & 2.189 (2.019--2.212) & 5.607 (4.425--5.945) & 2.131 (2.124--2.160) \\
-Binary buddy & 1.534 (1.484--1.552) & 0.789 (0.687--0.805) & 1.694 (1.670--1.704) \\
-Cxlalloc & 2.766 (2.704--2.774) & 10.827 (10.102--11.017) & 3.731 (3.716--3.768) \\
-Lightning & 0.632 (0.629--0.636) & 0.646 (0.637--0.650) & 0.796 (0.794--0.804) \\
-Boost tree best fit & 1.959 (1.915--1.973) & 0.574 (0.541--0.586) & 2.532 (2.486--2.541) \\
-Boost sequential fit & 2.284 (2.042--2.353) & 0.805 (0.768--0.881) & 3.052 (3.024--3.097) \\
+1 & Nested Slot Boxes & 2.174 (2.159--2.198) & 8.681 (8.612--8.770) & 2.176 (2.137--2.186) \\
+1 & Binary buddy & 1.528 (1.518--1.540) & 3.969 (3.939--4.007) & 1.705 (1.689--1.710) \\
+1 & Cxlalloc & 2.635 (2.365--2.656) & 17.452 (16.682--17.871) & 3.633 (3.537--3.677) \\
+1 & Lightning & 0.593 (0.575--0.619) & 0.971 (0.942--1.036) & 0.743 (0.733--0.760) \\
+1 & Boost tree best fit & 1.947 (1.922--1.963) & 7.631 (7.553--7.794) & 2.531 (2.445--2.583) \\
+1 & Boost sequential fit & 2.311 (2.274--2.326) & 15.086 (14.803--15.642) & 3.043 (2.964--3.103) \\
+1 & nOS-V & 1.784 (1.743--1.798) & 17.358 (17.150--17.528) & 2.058 (2.021--2.092) \\
+\midrule
+8 & Nested Slot Boxes & 5.645 (5.078--5.781) & 22.489 (16.836--23.514) & 7.770 (7.671--7.934) \\
+8 & Binary buddy & 0.975 (0.973--0.980) & 1.286 (1.274--1.299) & 1.079 (1.069--1.088) \\
+8 & Cxlalloc & 10.037 (9.270--10.325) & 32.012 (31.186--34.271) & 13.262 (12.825--13.430) \\
+8 & Lightning & 0.594 (0.469--0.633) & 0.738 (0.574--0.804) & 0.657 (0.583--0.733) \\
+8 & Boost tree best fit & 0.447 (0.354--0.689) & 0.525 (0.420--0.581) & 0.485 (0.385--0.960) \\
+8 & Boost sequential fit & 0.375 (0.309--0.447) & 0.529 (0.431--0.881) & 0.268 (0.240--0.305) \\
+8 & nOS-V & 2.225 (1.948--2.591) & 18.894 (18.338--19.657) & 6.314 (5.797--6.821) \\
+\midrule
+16 & Nested Slot Boxes & 5.521 (5.057--5.960) & 19.063 (17.137--24.674) & 7.274 (6.689--7.518) \\
+16 & Binary buddy & 0.794 (0.785--0.805) & 1.036 (1.026--1.051) & 0.884 (0.871--0.892) \\
+16 & Cxlalloc & 10.758 (9.269--11.049) & 34.165 (24.798--39.578) & 12.733 (9.741--13.762) \\
+16 & Lightning & 0.499 (0.442--0.587) & 0.680 (0.546--0.834) & 0.606 (0.438--0.658) \\
+16 & Boost tree best fit & 0.457 (0.397--0.568) & 0.566 (0.474--0.615) & 0.442 (0.386--0.599) \\
+16 & Boost sequential fit & 0.788 (0.650--0.861) & 1.243 (1.093--1.689) & 0.830 (0.626--0.946) \\
+16 & nOS-V & 1.439 (1.224--1.471) & 8.657 (7.381--9.511) & 5.665 (4.359--6.750) \\
 \bottomrule
 \end{tabular*}
 \end{table*}
 
-\textit{[Measured]} Cxlalloc leads all three columns. Nested Slot Boxes ranks second for mixed requests at $16\to16$. Its median rises from 2.189 to 5.607 million objects per second as the groups grow from one to sixteen. For 600-byte objects at $1\to1$, both Boost algorithms also complete more objects per second than Nested Slot Boxes.
+\textit{[Measured]} At $8\to8$ and $16\to16$, Nested Slot Boxes ranks second to Cxlalloc for all three request patterns (Table~\ref{table:fresh}). For mixed requests its median rises from 2.174 million objects per second at $1\to1$ to 5.645 at $8\to8$, then falls to 5.521 at $16\to16$. Cxlalloc reaches 10.758 at $16\to16$.
 
 \begin{table*}[t]
 \caption{The gap between Cxlalloc and Nested Slot Boxes is larger during allocation than during release. Mixed requests at $16\to16$ without reuse. \textit{[Measured]} Median millions of objects per second (lower--upper quartile) over twelve rounds. The last column divides the object count by the sum of allocation and release times in each run. It excludes writes and verification.}
@@ -64,17 +81,18 @@ Boost sequential fit & 2.284 (2.042--2.353) & 0.805 (0.768--0.881) & 3.052 (3.02
 \toprule
 Allocator & Allocation & Release & Both phases \\
 \midrule
-Nested Slot Boxes & 16.205 (13.064--18.239) & 79.833 (59.573--93.337) & 13.653 (10.656--15.116) \\
-Binary buddy & 1.573 (1.391--1.591) & 2.001 (1.917--2.040) & 0.873 (0.794--0.892) \\
-Cxlalloc & 115.063 (100.976--121.385) & 109.020 (91.502--127.242) & 56.886 (48.348--58.464) \\
-Lightning & 0.924 (0.919--0.927) & 2.801 (2.744--2.858) & 0.695 (0.690--0.700) \\
-Boost tree best fit & 1.246 (1.191--1.285) & 1.159 (1.083--1.180) & 0.599 (0.564--0.614) \\
-Boost sequential fit & 2.256 (1.976--2.330) & 1.484 (1.309--1.604) & 0.859 (0.834--0.946) \\
+Nested Slot Boxes & 18.512 (16.480--19.259) & 65.426 (55.074--75.123) & 13.871 (11.434--15.158) \\
+Binary buddy & 1.554 (1.550--1.571) & 2.066 (1.988--2.073) & 0.882 (0.874--0.895) \\
+Cxlalloc & 108.692 (97.427--119.226) & 116.076 (112.254--124.023) & 56.733 (49.641--58.373) \\
+Lightning & 0.767 (0.644--0.867) & 1.886 (1.594--2.244) & 0.531 (0.474--0.625) \\
+Boost tree best fit & 0.929 (0.814--1.134) & 0.980 (0.824--1.237) & 0.474 (0.412--0.596) \\
+Boost sequential fit & 2.098 (1.697--2.330) & 1.400 (1.153--1.563) & 0.836 (0.713--0.914) \\
+nOS-V & 1.691 (1.498--1.708) & 99.706 (66.491--113.187) & 1.641 (1.462--1.676) \\
 \bottomrule
 \end{tabular*}
 \end{table*}
 
-\textit{[Derived]} At $16\to16$ the Cxlalloc median is $1.93$ times the nested rate over the full workload and $4.17$ times the nested rate over just the two allocator phases. The largest gap occurs during allocation ($7.10$ times), with a smaller gap during release ($1.37$ times, Table~\ref{table:fresh-phases}). Including payload writes and verification narrows the gap.
+\textit{[Derived]} At $16\to16$ the Cxlalloc median is $1.95$ times the nested rate over the full workload and $4.09$ times the nested rate over just the two allocator phases. The largest gap occurs during allocation ($5.87$ times), with a smaller gap during release ($1.77$ times, Table~\ref{table:fresh-phases}). Including payload writes and verification narrows the gap.
 
 \textit{[Cited]} Nested Slot Boxes acquires a shared access record, searches the hierarchy and locks a box to reserve a run. Cxlalloc can satisfy a request from a slab the calling thread already owns~\cite{cxlalloc}. \textit{[Derived]} Equation~\eqref{equation:no-reuse} excludes recycling a released object as an explanation for this allocation gap. It leaves ownership, search, synchronization and page faults in the measurement. The timings do not isolate their individual costs. They point to the search for free space and reservation of a run as the first operations to profile.
 
@@ -87,19 +105,77 @@ Boost sequential fit & 2.256 (1.976--2.330) & 1.484 (1.309--1.604) & 0.859 (0.83
 \toprule
 Allocator & $1\to1$ & $8\to8$ & $16\to16$ \\
 \midrule
-Nested Slot Boxes & 30.182 (30.012--30.297) & 128.364 (117.382--157.159) & 79.058 (65.060--100.767) \\
-Binary buddy & 11.737 (11.319--11.796) & 3.129 (3.024--3.281) & 2.204 (2.157--2.269) \\
-Cxlalloc & 41.934 (41.492--42.346) & 148.426 (135.994--158.868) & 147.242 (134.323--155.769) \\
-Lightning & 4.186 (4.136--4.217) & 3.730 (3.556--3.824) & 3.217 (2.931--3.298) \\
-Boost tree best fit & 13.904 (13.277--14.593) & 3.211 (2.948--3.446) & 1.339 (1.151--1.433) \\
-Boost sequential fit & 19.031 (17.988--19.375) & 0.429 (0.287--0.490) & 1.513 (1.400--1.607) \\
+Nested Slot Boxes & 29.414 (29.179--29.985) & 139.003 (123.585--151.144) & 82.613 (72.169--100.035) \\
+Binary buddy & 11.643 (11.270--11.679) & 3.123 (3.030--3.186) & 2.206 (2.186--2.245) \\
+Cxlalloc & 39.608 (38.511--40.139) & 142.377 (130.815--149.130) & 136.797 (68.911--150.126) \\
+Lightning & 4.147 (4.096--4.180) & 2.848 (2.147--3.330) & 2.029 (1.673--2.230) \\
+Boost tree best fit & 14.042 (13.322--14.614) & 1.118 (0.862--2.262) & 0.939 (0.799--1.399) \\
+Boost sequential fit & 18.534 (17.908--19.802) & 0.392 (0.332--0.467) & 1.410 (1.074--1.633) \\
+nOS-V & 17.565 (17.271--18.228) & 66.977 (55.687--71.864) & 79.888 (47.368--92.126) \\
 \bottomrule
 \end{tabular*}
 \end{table*}
 
-\textit{[Measured]} Cxlalloc has the highest median release rate at 600 bytes for all three group sizes (Table~\ref{table:fresh-release}). With 23-byte objects at $8\to8$, Nested Slot Boxes releases 145.520 (140.586--154.808) million per second and Cxlalloc 53.194 (51.416--57.446). Over all four phases of that same test, Cxlalloc completes 32.334 (29.330--35.167) million objects per second and Nested Slot Boxes 23.851 (22.937--25.839). The release rate alone would reverse the ordering.
+\textit{[Measured]} Cxlalloc has the highest median release rate at 600 bytes for all three group sizes (Table~\ref{table:fresh-release}). With 23-byte objects at $8\to8$, Nested Slot Boxes releases 151.122 (124.658--169.120) million per second and Cxlalloc 58.467 (54.981--65.320). Over all four phases of that same test, Cxlalloc completes 32.012 (31.186--34.271) million objects per second and Nested Slot Boxes 22.489 (16.836--23.514). The release rate alone would reverse the ordering.
 
-\subsection{How do the six allocators compare when workers recycle storage?}
+\textit{[Measured]} For mixed requests at $16\to16$, nOS-V releases 99.706 million objects per second, above the nested rate of 65.426. During allocation it reaches 1.691 million per second, below the nested rate of 18.512 (Table~\ref{table:fresh-phases}). \textit{[Cited]} On an empty cache, nOS-V initializes a free list inside a page~\cite{nosvcode}. The allocation interval includes that work. The measurements do not isolate its cost.
+
+\subsection{Does release make a position available to another process?}
+
+\begin{table*}[t]
+\caption{Six configurations reuse every released position in all 18 trials per configuration. \textit{[Measured]} A third process requests 32,768, 32,256 or 28,672 replacements after the second process retains none, every 64th or every eighth object, respectively. Each entry counts matching starting positions. The three repetitions agree in every cell. All requests succeeded.}
+\label{table:refill}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{23 bytes} & \multicolumn{3}{c}{600 bytes} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Allocator & None kept & Keep 1/64 & Keep 1/8 & None kept & Keep 1/64 & Keep 1/8 \\
+\midrule
+Nested Slot Boxes & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+Binary buddy & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+Cxlalloc & 32,760 & 0 & 0 & 32,724 & 5,076 & 0 \\
+Lightning & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+Boost tree best fit & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+Boost sequential fit & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+nOS-V & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\textit{[Measured]} With one survivor per 64 objects, the third process reused all 32,256 released positions in six configurations, including Nested Slot Boxes. With Cxlalloc it reused 5,076 positions for 600-byte objects and none for 23-byte objects (Table~\ref{table:refill}).
+
+\textit{[Cited]} The pinned Cxlalloc implementation uses 32,768-byte slabs for these requests and counts remote releases per slab~\cite{cxlalloc}. \textit{[Derived]} A slab holds $\lfloor 32768/600\rfloor=54$ blocks. Filling 606 slabs leaves 44 objects on a partial slab. Retaining every 64th object leaves one survivor on each of 512 distinct full slabs. The remaining $(606-512)\cdot54=5076$ positions explain the observed match count. At stride eight, every full slab retains an object. A 23-byte request uses a 24-byte class with 1,365 blocks per slab. Both strides then leave survivors on every full slab. Equation~\eqref{equation:refill} describes one refill and does not measure a memory leak or time to reuse.
+
+\paragraph{Throughput among configurations with complete observed reuse.}
+\textit{[Derived]} Applying the post hoc criterion in Section~\ref{section:refill} retains six configurations (Table~\ref{table:refill}). Among these six, Nested Slot Boxes has the highest median throughput in all six tests with eight or sixteen processes per group (Table~\ref{table:fresh}). At $16\to16$ with mixed requests, it completes 5.521 million objects per second, followed by nOS-V at 1.439. With one process per group, Boost sequential fit leads on mixed and 600-byte requests, and nOS-V leads on 23-byte requests.
+
+The refill test observes placement for two fixed sizes with three processes. It cannot establish complete reuse for mixed requests or under concurrent allocation. The conditional ranking combines those observations with independent timings on this host. It does not measure the speed of refilling released positions.
+
+\subsection{How do the same phases behave within one process?}
+
+\begin{table*}[t]
+\caption{Microsoft mimalloc leads both single-pair controls and jemalloc leads at sixteen pairs. \textit{[Measured]} Separate groups of threads in one process complete the four phases of Section~\ref{section:protocol}. Median millions of objects per second (lower--upper quartile) over twelve rounds.}
+\label{table:threads}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Allocator & Mixed $1\to1$ & Mixed $16\to16$ & 600 bytes $1\to1$ \\
+\midrule
+Nested Slot Boxes & 2.274 (2.226--2.296) & 6.300 (6.076--6.633) & 2.279 (2.262--2.296) \\
+glibc malloc & 2.283 (2.251--2.299) & 4.006 (3.834--4.100) & 2.867 (2.802--2.909) \\
+gperftools TCMalloc & 3.136 (3.081--3.200) & 5.893 (5.546--6.126) & 3.666 (3.509--3.728) \\
+Microsoft mimalloc & 4.895 (4.809--5.028) & 1.699 (1.641--1.872) & 6.903 (6.850--7.017) \\
+jemalloc & 2.708 (2.685--2.728) & 10.022 (8.595--11.191) & 4.170 (4.094--4.230) \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\textit{[Measured]} Under the thread protocol of Section~\ref{section:thread-controls}, the nested implementation completes 6.300 million mixed objects per second at $16\to16$, compared with 10.022 for jemalloc and 5.893 for gperftools TCMalloc (Table~\ref{table:threads}). The process results in Table~\ref{table:fresh} use a different address-space boundary. We rank the two groups separately.
+
+\subsection{Historical controls with reuse on a smaller arena}
 
 \textit{[Measured]} The controls in Section~\ref{section:reuse-controls} allow new allocations after release. The first two columns of Table~\ref{table:competition} let each worker replace its own objects. The last column passes batches of 64 objects between processes. The live set, data checks and timing boundaries differ from Table~\ref{table:fresh}, so the difference between tables cannot estimate the cost of reuse alone.
 
