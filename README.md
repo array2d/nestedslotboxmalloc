@@ -6,7 +6,7 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-Read the [paper](doc/overleaf/main.tex) and its [chapters](doc/overleaf/sections/) for the allocation model, non-overlap argument and comparison with two Boost.Interprocess algorithms.
+The [paper](doc/overleaf/main.tex) covers the allocation model, non-overlap argument and two Boost.Interprocess algorithms on the [earlier Head layout](https://github.com/array2d/nestedslotboxmalloc/tree/caaa59d). See the [compact leaf measurements](benchmark/README.md#compact-leaves) for the current layout.
 
 ## How a nested slot box works
 
@@ -22,6 +22,14 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
 The smallest Body is 512 bytes. Each additional level multiplies its size by 64. The allocator chooses the smallest slot width that fits a request in at most 63 slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
+
+### How the Head stores leaves
+
+A 512-byte leaf uses two 64-bit masks. One marks free slots and the other marks object starts. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
+
+Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. On a failed search, reclamation returns empty groups to the pool for either role. No pool split is fixed at initialization.
+
+The two masks cost 16 bytes per leaf. The total also includes parent records, block headers and any unused positions in a group. A 512-byte Body still reserves one root record.
 
 ## Use the allocator
 
@@ -91,7 +99,7 @@ ctest --test-dir build --output-on-failure
 
 [Model checks](tutorial/18_model_check.c) cover rounding, node exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) includes the optional Boost.Interprocess build and raw results.
 
-**Migrating from v0.2.0.** Rebuild the library and callers together for the four-argument initializer. Existing separate mappings use `NESTEDSLOTBOXMALLOC_SEPARATE`. The v0.2.0 Head format is unchanged. For older formats, read live objects with the original library and migrate them to a fresh arena.
+**Migration.** The compact Head is incompatible with v0.2.0 and earlier layouts. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
 
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>

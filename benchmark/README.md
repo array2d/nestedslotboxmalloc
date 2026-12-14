@@ -4,6 +4,141 @@
 
 A shared arena lets one process allocate an object and another release it using only its Body offset. Two experiments isolate different costs. The first keeps objects within a worker and measures competition for one allocator. The second hands each object to a different process and measures the cost of delivering its contents.
 
+## Compact leaves
+
+[Issue #19](https://github.com/array2d/nestedslotboxmalloc/issues/19) changes how the Head represents leaves. Both experiments compare the [merged baseline](https://github.com/array2d/nestedslotboxmalloc/commit/caaa59d591416aa6b6ac2af9d944b26e7660b114) with the compact layout. Sections 1–6 below preserve the earlier experiments, including the paper’s Boost comparison.
+
+### How many objects fit?
+
+Each run fills a separate 128 MiB Body with objects of one size until the first failed allocation. The [32 capacity rows](leaf-capacity.csv) give counts of simultaneously live objects. Three runs on Apple M4, macOS 26.3, Apple Clang 21.0.0 produced identical output. The probe checks every returned capacity, rejects overlapping eight-byte units and verifies that releasing the first object permits reuse of that offset. Its occupancy array sits outside the measured arena. These are address-space capacities, independent of how many pages the operating system commits.
+
+| Request (occupied bytes) | Baseline, 4 MiB pool | Compact, 4 MiB pool | Baseline, 8,388,882-byte Head | Compact, 8,388,882-byte Head |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 (8) | 545,728 | 13,063,168 | 1,091,712 | 16,777,216 |
+| 23 (24) | 179,067 | 4,286,352 | 358,218 | 5,505,024 |
+| 257 (264) | 8,527 | 204,112 | 17,058 | 262,144 |
+| 504 (504) | 8,527 | 204,112 | 17,058 | 262,144 |
+| 505 (512) | 262,144 | 262,144 | 262,144 | 262,144 |
+| 513 (1,024) | 131,072 | 131,072 | 131,072 | 131,072 |
+| 600 (1,024) | 131,072 | 131,072 | 131,072 | 131,072 |
+| 1,025 (1,536) | 86,016 | 86,016 | 86,016 | 86,016 |
+
+The first budget adds the platform prefix to a 4 MiB pool, giving a 4,194,504-byte Head on this Mac. The second fixes the entire Head to the external metadata size reported by [buddy_alloc](https://github.com/spaskalev/buddy_alloc/blob/a217813f7b518e3560b43fec087579780c6a593e/buddy_alloc.h) for the same Body and eight-byte minimum unit. Both columns at each budget measure nestedslotboxmalloc.
+
+**Why 504 and 505 now tie at the larger budget.** A 504-byte request occupies 63 of the 64 slots in a leaf. A 505-byte request takes one parent slot. The old layout ran out of leaf records first. The compact layout can describe all 262,144 leaves with 4,096 parents, two additional blocks per parent and 65 upper nodes. At 432 bytes per record plus four bytes per block header, this accounts for 12,353 × 436 = 5,385,908 bytes, about 20.55 bytes per leaf before prefix and pool alignment. That estimate assumes dense occupancy. A single live leaf in an additional group can keep its entire block in use.
+
+### Mixed replacements in shared memory
+
+The [140 timing rows](leaf-throughput.csv) use the per-worker trace from section 1. Both layouts use the same 4 MiB pool, 128 MiB Body and process-shared mutex. Each worker keeps 1,024 live objects. A sample completes 1,048,576 replacements overall. The two binaries run in alternating order over 14 rounds on Ubuntu 22.04.5, Linux 6.8.0-149-generic, Intel Core i9-9900KF, GCC 11.4.0, with logical processors 0–15 available. The timed region excludes pipe transfers.
+
+| Processes | Baseline, millions/s | Compact, millions/s | Change | Rounds with higher compact rate |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 9.864 | 9.913 | +0.49% | 8/14 |
+| 2 | 9.689 | 9.818 | +1.34% | 13/14 |
+| 4 | 8.767 | 9.054 | +3.27% | 13/14 |
+| 8 | 7.456 | 7.873 | +5.60% | 13/14 |
+| 16 | 5.313 | 5.675 | +6.82% | 14/14 |
+
+For each layout and process count, take the median of `objects × 1000 / elapsed_nanoseconds`. The change divides the compact median by the baseline median and subtracts one. The single-worker difference is small and varies in sign. These runs measure the combined effect of the new layout and lookup path on one machine. Increasing the process count also increases the total live set.
+
+### Reproduce the compact leaf comparison
+
+Run each Bash block at the repository root after `./ci/deps.sh`, with the baseline commit available locally. Both print comma-separated samples to standard output. The compact header used here has SHA-256 `334f61f3c08ee53326924c90bb92cade29f66474ecf259843e475ec127f664da`.
+
+<details>
+<summary>Fixed-size capacity on macOS</summary>
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+git archive caaa59d591416aa6b6ac2af9d944b26e7660b114 include | tar -xf - -C "$work"
+cat > "$work/capacity.c" <<'END'
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+
+int main(int count, char **arguments) {
+    assert(count == 2);
+    const size_t body = 128u << 20;
+    const size_t budgets[] = {nestedslotboxmalloc_metadata_size(4u << 20), 8388882};
+    const size_t requests[] = {8, 23, 257, 504, 505, 513, 600, 1025};
+    for (size_t budget = 0; budget < 2; ++budget) {
+        for (size_t index = 0; index < sizeof(requests) / sizeof(*requests); ++index) {
+            size_t request = requests[index], bytes = budgets[budget];
+            unsigned char *occupied = calloc(body / 8, 1);
+            void *head = calloc(1, bytes);
+            assert(head && occupied);
+            assert(!nestedslotboxmalloc_initialize(head, bytes, body, NESTEDSLOTBOXMALLOC_SEPARATE));
+            uint64_t first = nestedslotboxmalloc_allocate(head, request);
+            assert(first != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE);
+            size_t capacity = nestedslotboxmalloc_allocated_size(head, first);
+            assert(capacity >= request && capacity <= body && capacity % 8 == 0);
+            size_t live = 0;
+            for (uint64_t offset = first; offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
+                 offset = nestedslotboxmalloc_allocate(head, request)) {
+                assert(offset % 8 == 0 && offset <= body - capacity);
+                assert(nestedslotboxmalloc_allocated_size(head, offset) == capacity);
+                for (size_t slot = offset / 8; slot < (offset + capacity) / 8; ++slot) {
+                    assert(!occupied[slot]);
+                    occupied[slot] = 1;
+                }
+                ++live;
+            }
+            nestedslotboxmalloc_free(head, first);
+            assert(nestedslotboxmalloc_allocate(head, request) == first);
+            printf("%s,%zu,%zu,%zu,%zu,%zu,%zu\n", arguments[1], body, bytes, request, capacity, live, capacity * live);
+            nestedslotboxmalloc_destroy(head);
+            free(head);
+            free(occupied);
+        }
+    }
+}
+END
+echo 'layout,body_bytes,head_bytes,request_bytes,capacity_bytes,live_objects,occupied_bytes'
+for layout in baseline compact; do
+  headers=include
+  if [[ "$layout" == baseline ]]; then headers="$work/include"; fi
+  cc -std=c11 -O3 -DNDEBUG -pthread -I"$headers" -Ibuild/dependencies/include \
+     -c src/nestedslotboxmalloc.c -o "$work/allocator.o"
+  cc -std=c11 -O2 -pthread -I"$headers" "$work/capacity.c" "$work/allocator.o" -o "$work/probe"
+  "$work/probe" "$layout"
+done
+```
+
+</details>
+
+<details>
+<summary>Alternating mixed replacements on Ubuntu</summary>
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+git archive caaa59d591416aa6b6ac2af9d944b26e7660b114 include | tar -xf - -C "$work"
+sed -e 's/int main(void)/int main(int count, char **arguments)/' \
+    -e 's/unsigned round = 1; round <= 7/unsigned round = atoi(arguments[1]); round <= (unsigned)atoi(arguments[1])/' \
+    -e '/^        const size_t sizes\[\] = {64, 4096, 65536};/,/^        }/d' benchmark/shared-memory.c > "$work/driver.c"
+for mode in baseline compact; do
+  headers=include
+  if [[ "$mode" == baseline ]]; then headers="$work/include"; fi
+  cc -O3 -DNDEBUG -std=c11 -pthread -fPIC -shared -I"$headers" -Ibuild/dependencies/include \
+     src/nestedslotboxmalloc.c -o "$work/$mode.so"
+  cc -O3 -DNDEBUG -std=c11 -pthread -Iinclude "$work/driver.c" "$work/$mode.so" -o "$work/$mode-test"
+done
+{
+ echo 'layout,round,operation,processes,object_bytes,objects,elapsed_nanoseconds,million_objects_per_second'
+ for round in {1..14}; do
+   order=(baseline compact)
+   if (( round % 2 == 0 )); then order=(compact baseline); fi
+   for layout in "${order[@]}"; do
+     taskset -c 0-15 "$work/$layout-test" "$round" | sed "1d;s/^/$layout,/"
+   done
+ done
+}
+```
+
+</details>
+
 ## 1. Shared allocation compared with Boost.Interprocess
 
 With one process, Boost’s `simple_seq_fit` completed **1.95×** as many replacements per second as nestedslotboxmalloc. At every higher process count tested, `rbtree_best_fit` was the faster Boost algorithm and nestedslotboxmalloc led both. The ratio peaked at **9.02×** with four processes.
@@ -115,6 +250,8 @@ These figures describe live allocations only. They exclude allocator metadata, r
 ## 6. Reproduce on Ubuntu 22.04 x86-64
 
 ### Shared-memory samples with Boost.Interprocess
+
+Use the [baseline tree](https://github.com/array2d/nestedslotboxmalloc/tree/caaa59d) to reproduce the paper’s Head representation and source fingerprints.
 
 The published comparison uses 70 Boost samples and 35 nestedslotboxmalloc samples from separate runs on the same host. The other 42 samples measure pipe transfers in section 2. A full run of the command below rotates the three allocators across rounds.
 

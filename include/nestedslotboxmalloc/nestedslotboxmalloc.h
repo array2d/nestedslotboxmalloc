@@ -34,7 +34,7 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 #include <stdlib.h>
 #include <string.h>
 
-#define NESTEDSLOTBOXMALLOC_SIGNATURE "nestedslotboxmalloc"
+#define NESTEDSLOTBOXMALLOC_SIGNATURE "nestedslotbox:leaves"
 
 typedef struct {
     uint8_t level;
@@ -64,28 +64,43 @@ static inline nestedslotboxmalloc_usage nestedslotboxmalloc_round_request(uint64
     return usage;
 }
 
-#define NESTEDSLOTBOXMALLOC_FREE_SLOT 0
-#define NESTEDSLOTBOXMALLOC_CHILD_NODE  1
-#define NESTEDSLOTBOXMALLOC_OBJECT_START(length)   ((uint8_t)(0x40 | ((length) - 1)))
-#define NESTEDSLOTBOXMALLOC_IS_OBJECT_START(s)  ((unsigned)((s) - 0x40) < NESTEDSLOTBOXMALLOC_MAXIMUM_OBJECT_SLOTS)
-#define NESTEDSLOTBOXMALLOC_OBJECT_LENGTH(s) ((int)((s) & 0x3F) + 1)
+enum {
+    NESTEDSLOTBOXMALLOC_INLINE_LEAVES = 16,
+    NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE = 24,
+    NESTEDSLOTBOXMALLOC_DIRECT_SLOTS = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE
+};
 
 typedef struct {
     uint64_t free_mask;
-    uint64_t child_mask;
-    int32_t  parent;
-    int32_t  node_index;
-    uint16_t maximum_child_capacity;
-    uint8_t  level;
-    uint8_t  longest_run;
-    uint8_t  preferred_child;
-    uint8_t  parent_slot;
-    uint8_t  maximum_child_count;
-    uint8_t  padding;
-    uint8_t  states[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
-    uint16_t child_capacity[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
-    int32_t  children[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+    uint64_t object_starts;
+} nestedslotboxmalloc_slots;
+
+typedef union {
+    struct {
+        nestedslotboxmalloc_slots slots;
+        uint64_t child_mask;
+        int32_t parent;
+        int32_t node_index;
+        uint16_t maximum_child_capacity;
+        uint8_t level;
+        uint8_t longest_run;
+        uint8_t preferred_child;
+        uint8_t parent_slot;
+        uint8_t maximum_child_count;
+        uint16_t child_capacity[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+        union {
+            int32_t children[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+            struct {
+                int32_t leaf_pages[2];
+                nestedslotboxmalloc_slots inline_leaves[NESTEDSLOTBOXMALLOC_INLINE_LEAVES];
+            };
+        };
+    };
+    nestedslotboxmalloc_slots leaves[NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
 } nestedslotboxmalloc_node;
+
+_Static_assert(NESTEDSLOTBOXMALLOC_INLINE_LEAVES + 2 * NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE ==
+               NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "leaf groups must cover one box");
 
 typedef struct {
     uint8_t signature[sizeof(NESTEDSLOTBOXMALLOC_SIGNATURE)];
@@ -211,14 +226,13 @@ static inline void nestedslotboxmalloc_rescan_child_capacity(nestedslotboxmalloc
     parent->maximum_child_count = count;
 }
 
-static inline void nestedslotboxmalloc_propagate_capacity(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box) {
-    uint16_t capacity = nestedslotboxmalloc_subtree_capacity(box);
-    while (box->parent >= 0) {
-        nestedslotboxmalloc_node *parent = &context->nodes[box->parent];
-        uint16_t old = parent->child_capacity[box->parent_slot];
+static inline void nestedslotboxmalloc_publish_capacity(const nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_node *parent, uint8_t slot, uint16_t capacity) {
+    for (;;) {
+        uint16_t old = parent->child_capacity[slot];
         if (old == capacity) return;
-        uint16_t previous_parent_capacity = nestedslotboxmalloc_subtree_capacity(parent);
-        parent->child_capacity[box->parent_slot] = capacity;
+        uint16_t previous = nestedslotboxmalloc_subtree_capacity(parent);
+        parent->child_capacity[slot] = capacity;
         if (capacity > parent->maximum_child_capacity) {
             parent->maximum_child_capacity = capacity;
             parent->maximum_child_count = 1;
@@ -228,24 +242,22 @@ static inline void nestedslotboxmalloc_propagate_capacity(const nestedslotboxmal
             nestedslotboxmalloc_rescan_child_capacity(parent);
         }
         capacity = nestedslotboxmalloc_subtree_capacity(parent);
-        if (capacity == previous_parent_capacity) return;
-        box = parent;
+        if (capacity == previous || parent->parent < 0) return;
+        slot = parent->parent_slot;
+        parent = &context->nodes[parent->parent];
     }
 }
 
-static inline void nestedslotboxmalloc_update_free_capacity(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box) {
-    uint8_t old = box->longest_run;
-    uint8_t longest_run = nestedslotboxmalloc_longest_free_run(box->free_mask);
-    if (longest_run != old) {
-        box->longest_run = longest_run;
-        nestedslotboxmalloc_propagate_capacity(context, box);
-    }
+static inline void nestedslotboxmalloc_propagate_capacity(const nestedslotboxmalloc_context *context,
+                                                          nestedslotboxmalloc_node *box) {
+    if (box->parent >= 0)
+        nestedslotboxmalloc_publish_capacity(context, &context->nodes[box->parent], box->parent_slot,
+                                             nestedslotboxmalloc_subtree_capacity(box));
 }
 
 static inline void nestedslotboxmalloc_initialize_node(nestedslotboxmalloc_node *box, uint8_t level,
-                                   int32_t parent, uint8_t parent_slot,
-                                   int32_t node_index) {
-    box->free_mask = ~0ULL;
+        int32_t parent, uint8_t parent_slot, int32_t node_index) {
+    box->slots = (nestedslotboxmalloc_slots){UINT64_MAX, 0};
     box->child_mask = 0;
     box->parent = parent;
     box->node_index = node_index;
@@ -255,178 +267,226 @@ static inline void nestedslotboxmalloc_initialize_node(nestedslotboxmalloc_node 
     box->preferred_child = 0;
     box->parent_slot = parent_slot;
     box->maximum_child_count = 0;
-    memset(box->states, 0, sizeof(box->states));
+    if (level == 2) box->leaf_pages[0] = box->leaf_pages[1] = -1;
 }
 
-static bool nestedslotboxmalloc_reclaim_empty_nodes(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box) {
-    bool any = false;
-    uint64_t remaining_children = box->child_mask;
-    while (remaining_children) {
-        int i = __builtin_ctzll(remaining_children);
-        remaining_children &= remaining_children - 1;
-        nestedslotboxmalloc_node *child = &context->nodes[box->children[i]];
-        if (child->child_mask) any |= nestedslotboxmalloc_reclaim_empty_nodes(context, child);
-        if (child->free_mask == ~0ULL && child->child_mask == 0) {
-            int32_t child_index = child->node_index;
-            uint8_t level = child->level;
-            if (level <= 3 && context->head->cached_node_plus_one[level - 1] == (uint32_t)child_index + 1)
-                context->head->cached_node_plus_one[level - 1] = 0;
-            blocks_free(&context->head->node_pool, context->pool, (uint64_t)child_index);
-            box->child_mask &= ~(1ULL << i);
-            box->free_mask |= (1ULL << i);
-            box->states[i] = NESTEDSLOTBOXMALLOC_FREE_SLOT;
-            box->child_capacity[i] = 0;
-            any = true;
+static inline nestedslotboxmalloc_slots *nestedslotboxmalloc_select_slots(
+        const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box, unsigned leaf) {
+    if (leaf == NESTEDSLOTBOXMALLOC_DIRECT_SLOTS) return &box->slots;
+    if (leaf < NESTEDSLOTBOXMALLOC_INLINE_LEAVES) return &box->inline_leaves[leaf];
+    unsigned index = leaf - NESTEDSLOTBOXMALLOC_INLINE_LEAVES;
+    int32_t page = box->leaf_pages[index / NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
+    return &context->nodes[page].leaves[index % NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
+}
+
+static inline uint64_t nestedslotboxmalloc_page_mask(unsigned page) {
+    return ((UINT64_C(1) << NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE) - 1)
+           << (NESTEDSLOTBOXMALLOC_INLINE_LEAVES + page * NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE);
+}
+
+static inline void nestedslotboxmalloc_forget_box(nestedslotboxmalloc_head *head, unsigned level, int32_t index) {
+    if (level <= 3 && head->cached_node_plus_one[level - 1] == (uint32_t)index + 1)
+        head->cached_node_plus_one[level - 1] = 0;
+}
+
+static bool nestedslotboxmalloc_reclaim_empty_nodes(const nestedslotboxmalloc_context *context,
+                                                   nestedslotboxmalloc_node *box) {
+    uint64_t remaining = box->child_mask;
+    bool reclaimed = false;
+    while (remaining) {
+        unsigned slot = __builtin_ctzll(remaining);
+        remaining &= remaining - 1;
+        if (box->level == 2) {
+            if (nestedslotboxmalloc_select_slots(context, box, slot)->object_starts) continue;
+            nestedslotboxmalloc_forget_box(context->head, 1, box->node_index);
+        } else {
+            int32_t index = box->children[slot];
+            nestedslotboxmalloc_node *child = &context->nodes[index];
+            if (child->child_mask) reclaimed |= nestedslotboxmalloc_reclaim_empty_nodes(context, child);
+            if (child->slots.free_mask != UINT64_MAX) continue;
+            nestedslotboxmalloc_forget_box(context->head, child->level, index);
+            blocks_free(&context->head->node_pool, context->pool, index);
+        }
+        box->child_mask &= ~(UINT64_C(1) << slot);
+        box->slots.free_mask |= UINT64_C(1) << slot;
+        reclaimed = true;
+    }
+    if (!reclaimed) return false;
+    if (box->level == 2) {
+        for (unsigned page = 0; page < 2; ++page) {
+            if (box->leaf_pages[page] < 0 || (box->child_mask & nestedslotboxmalloc_page_mask(page))) continue;
+            blocks_free(&context->head->node_pool, context->pool, box->leaf_pages[page]);
+            box->leaf_pages[page] = -1;
         }
     }
-    if (any) {
-        nestedslotboxmalloc_rescan_child_capacity(box);
-        box->preferred_child = box->child_mask ? (uint8_t)__builtin_ctzll(box->child_mask) : 0;
-        box->longest_run = nestedslotboxmalloc_longest_free_run(box->free_mask);
+    nestedslotboxmalloc_rescan_child_capacity(box);
+    box->preferred_child = box->child_mask ? (uint8_t)__builtin_ctzll(box->child_mask) : 0;
+    box->longest_run = nestedslotboxmalloc_longest_free_run(box->slots.free_mask);
+    nestedslotboxmalloc_propagate_capacity(context, box);
+    return true;
+}
+
+static inline void nestedslotboxmalloc_update_slots(const nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_node *box, unsigned leaf, uint8_t longest) {
+    if (leaf != NESTEDSLOTBOXMALLOC_DIRECT_SLOTS) {
+        nestedslotboxmalloc_publish_capacity(context, box, leaf,
+                longest ? nestedslotboxmalloc_encode_capacity(1, longest) : 0);
+    } else if (longest != box->longest_run) {
+        box->longest_run = longest;
         nestedslotboxmalloc_propagate_capacity(context, box);
     }
-    return any;
 }
 
-static inline int nestedslotboxmalloc_allocate_object_slots(nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box, uint8_t length) {
-    if (box->longest_run < length) return -1;
-    uint64_t free_mask = box->free_mask;
-    uint64_t upper_boundary = free_mask + (free_mask & (~free_mask + 1ULL));
-    if (__builtin_expect((upper_boundary & (upper_boundary - 1ULL)) == 0, 1)) {
-        int end = 64 - __builtin_clzll(free_mask);
-        int run_length = end - __builtin_ctzll(free_mask);
-        int start = end - (int)length;
-        box->free_mask = free_mask & ~(((1ULL << length) - 1ULL) << start);
-        box->states[start] = NESTEDSLOTBOXMALLOC_OBJECT_START(length);
-        context->last_node_index = box->node_index;
-        int remaining = run_length - (int)length;
-        uint8_t longest_run = (uint8_t)(remaining > NESTEDSLOTBOXMALLOC_MAXIMUM_OBJECT_SLOTS ? NESTEDSLOTBOXMALLOC_MAXIMUM_OBJECT_SLOTS : remaining);
-        if (longest_run != box->longest_run) {
-            box->longest_run = longest_run;
-            nestedslotboxmalloc_propagate_capacity(context, box);
-        }
-        return start;
-    }
-    int start = nestedslotboxmalloc_find_free_run(free_mask, length);
-    if (start < 0) return -1;
-    box->free_mask = free_mask & ~(((1ULL << length) - 1ULL) << start);
-    box->states[start] = NESTEDSLOTBOXMALLOC_OBJECT_START(length);
+static inline int nestedslotboxmalloc_allocate_slots(nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_node *box, unsigned leaf, uint8_t length) {
+    unsigned available = leaf == NESTEDSLOTBOXMALLOC_DIRECT_SLOTS ? box->longest_run :
+                         (box->child_capacity[leaf] & NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK);
+    if (available < length) return -1;
+    nestedslotboxmalloc_slots *slots = nestedslotboxmalloc_select_slots(context, box, leaf);
+    uint64_t free_mask = slots->free_mask;
+    uint64_t boundary = free_mask + (free_mask & -free_mask);
+    bool contiguous = (boundary & (boundary - 1)) == 0;
+    unsigned start = contiguous ? 64 - __builtin_clzll(free_mask) - length :
+                                  (unsigned)nestedslotboxmalloc_find_free_run(free_mask, length);
+    slots->free_mask &= ~(((UINT64_C(1) << length) - 1) << start);
+    slots->object_starts |= UINT64_C(1) << start;
+    uint8_t longest = contiguous ? available + (free_mask == UINT64_MAX) - length :
+                                  nestedslotboxmalloc_longest_free_run(slots->free_mask);
+    nestedslotboxmalloc_update_slots(context, box, leaf, longest);
     context->last_node_index = box->node_index;
-    nestedslotboxmalloc_update_free_capacity(context, box);
-    return start;
+    return (int)start;
 }
 
-static inline void nestedslotboxmalloc_free_object_slots(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box, uint8_t start) {
-    int length = NESTEDSLOTBOXMALLOC_OBJECT_LENGTH(box->states[start]);
-    if (start + length > NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE) return;
-    box->states[start] = NESTEDSLOTBOXMALLOC_FREE_SLOT;
-    box->free_mask |= (((1ULL << length) - 1ULL) << start);
-    nestedslotboxmalloc_update_free_capacity(context, box);
+static inline void nestedslotboxmalloc_attach_child(const nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_node *box, unsigned slot) {
+    box->slots.free_mask &= ~(UINT64_C(1) << slot);
+    box->child_mask |= UINT64_C(1) << slot;
+    box->preferred_child = slot;
+    box->longest_run = nestedslotboxmalloc_longest_free_run(box->slots.free_mask);
+    uint16_t capacity = nestedslotboxmalloc_encode_capacity(box->level - 1, NESTEDSLOTBOXMALLOC_MAXIMUM_OBJECT_SLOTS);
+    box->child_capacity[slot] = capacity;
+    box->maximum_child_count = box->maximum_child_capacity == capacity ? box->maximum_child_count + 1 : 1;
+    box->maximum_child_capacity = capacity;
+    nestedslotboxmalloc_propagate_capacity(context, box);
 }
 
-static uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box,
-                               nestedslotboxmalloc_usage usage, uint16_t required_capacity) {
+static inline int nestedslotboxmalloc_create_leaf(nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box) {
+    blocks_meta_t *pool = &context->head->node_pool;
+    uint64_t candidates = box->slots.free_mask;
+    if (pool->used_blocks == pool->capacity) {
+        for (unsigned page = 0; page < 2; ++page)
+            if (box->leaf_pages[page] < 0) candidates &= ~nestedslotboxmalloc_page_mask(page);
+    }
+    if (!candidates) return -1;
+    unsigned slot = __builtin_ctzll(candidates);
+    if (slot >= NESTEDSLOTBOXMALLOC_INLINE_LEAVES) {
+        unsigned page = (slot - NESTEDSLOTBOXMALLOC_INLINE_LEAVES) / NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE;
+        if (box->leaf_pages[page] < 0) box->leaf_pages[page] = (int32_t)blocks_alloc(pool, context->pool);
+    }
+    *nestedslotboxmalloc_select_slots(context, box, slot) = (nestedslotboxmalloc_slots){UINT64_MAX, 0};
+    nestedslotboxmalloc_attach_child(context, box, slot);
+    return (int)slot;
+}
+
+static uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_node *box, nestedslotboxmalloc_usage usage, uint16_t required_capacity) {
     if (usage.level == box->level) {
-        int slot = nestedslotboxmalloc_allocate_object_slots(context, box, usage.multiple);
-        if (slot < 0) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
-        return nestedslotboxmalloc_slot_offset(box->level, (uint8_t)slot);
+        int slot = nestedslotboxmalloc_allocate_slots(context, box, NESTEDSLOTBOXMALLOC_DIRECT_SLOTS, usage.multiple);
+        return slot < 0 ? NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE : nestedslotboxmalloc_slot_offset(box->level, slot);
     }
 
     if (box->maximum_child_capacity >= required_capacity) {
-        int start = box->preferred_child;
-        for (int part = 0; part < 2; part++) {
-            uint64_t remaining_children = (part == 0)
-                ? (box->child_mask & (~0ULL << start))
-                : (box->child_mask & ((start == 0) ? 0ULL : ((1ULL << start) - 1)));
-            while (remaining_children) {
-                int i = __builtin_ctzll(remaining_children);
-                remaining_children &= remaining_children - 1;
-                if (box->child_capacity[i] < required_capacity) continue;
-                uint64_t child_offset = nestedslotboxmalloc_find_allocation(context, &context->nodes[box->children[i]],
-                                              usage, required_capacity);
-                if (child_offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
-                    if (box->preferred_child != (uint8_t)i) box->preferred_child = (uint8_t)i;
-                    return nestedslotboxmalloc_slot_offset(box->level, (uint8_t)i) + child_offset;
-                }
+        uint64_t remaining = box->child_mask;
+        uint64_t preferred = remaining & (UINT64_MAX << box->preferred_child);
+        while (remaining) {
+            unsigned slot = __builtin_ctzll(preferred ? preferred : remaining);
+            remaining &= ~(UINT64_C(1) << slot);
+            preferred &= remaining;
+            if (box->child_capacity[slot] < required_capacity) continue;
+            uint64_t offset;
+            if (box->level == 2) {
+                int start = nestedslotboxmalloc_allocate_slots(context, box, slot, usage.multiple);
+                offset = nestedslotboxmalloc_slot_offset(1, start);
+            } else {
+                offset = nestedslotboxmalloc_find_allocation(context, &context->nodes[box->children[slot]],
+                                                              usage, required_capacity);
+                if (offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) continue;
             }
+            box->preferred_child = slot;
+            return nestedslotboxmalloc_slot_offset(box->level, slot) + offset;
         }
     }
-
-    if (!box->free_mask || context->head->node_pool.capacity - context->head->node_pool.used_blocks <
-        (uint64_t)(box->level - usage.level))
-        return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
-
-    int64_t child_index = blocks_alloc(&context->head->node_pool, context->pool);
-    if (child_index < 0) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
-    int slot = __builtin_ctzll(box->free_mask);
-    box->free_mask &= ~(1ULL << slot);
-    box->states[slot] = NESTEDSLOTBOXMALLOC_CHILD_NODE;
-    box->children[slot] = (int32_t)child_index;
-    nestedslotboxmalloc_node *child = &context->nodes[child_index];
-    nestedslotboxmalloc_initialize_node(child, (uint8_t)(box->level - 1), box->node_index,
-                   (uint8_t)slot, (int32_t)child_index);
-    uint16_t child_capacity = nestedslotboxmalloc_subtree_capacity(child);
-    box->child_capacity[slot] = child_capacity;
-    box->child_mask |= (1ULL << slot);
-    if (child_capacity > box->maximum_child_capacity) {
-        box->maximum_child_capacity = child_capacity;
-        box->maximum_child_count = 1;
-    } else if (child_capacity == box->maximum_child_capacity) {
-        box->maximum_child_count++;
+    if (!box->slots.free_mask) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
+    if (box->level == 2) {
+        int leaf = nestedslotboxmalloc_create_leaf(context, box);
+        if (leaf < 0) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
+        int start = nestedslotboxmalloc_allocate_slots(context, box, leaf, usage.multiple);
+        return nestedslotboxmalloc_slot_offset(2, leaf) + nestedslotboxmalloc_slot_offset(1, start);
     }
-    nestedslotboxmalloc_update_free_capacity(context, box);
-
-    uint64_t child_offset = nestedslotboxmalloc_find_allocation(context, child, usage, required_capacity);
-    if (child_offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
-        blocks_free(&context->head->node_pool, context->pool, (uint64_t)child_index);
-        box->child_mask &= ~(1ULL << slot);
-        box->free_mask |= (1ULL << slot);
-        box->states[slot] = NESTEDSLOTBOXMALLOC_FREE_SLOT;
-        box->child_capacity[slot] = 0;
-        nestedslotboxmalloc_rescan_child_capacity(box);
-        box->longest_run = nestedslotboxmalloc_longest_free_run(box->free_mask);
-        nestedslotboxmalloc_propagate_capacity(context, box);
+    blocks_meta_t *pool = &context->head->node_pool;
+    unsigned target = usage.level == 1 ? 2 : usage.level;
+    if (pool->capacity - pool->used_blocks < box->level - target)
         return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
-    }
-    if (box->preferred_child != (uint8_t)slot) box->preferred_child = (uint8_t)slot;
-    return nestedslotboxmalloc_slot_offset(box->level, (uint8_t)slot) + child_offset;
+    unsigned slot = __builtin_ctzll(box->slots.free_mask);
+    int32_t index = (int32_t)blocks_alloc(pool, context->pool);
+    box->children[slot] = index;
+    nestedslotboxmalloc_node *child = &context->nodes[index];
+    nestedslotboxmalloc_initialize_node(child, box->level - 1, box->node_index, slot, index);
+    nestedslotboxmalloc_attach_child(context, box, slot);
+    return nestedslotboxmalloc_slot_offset(box->level, slot) +
+           nestedslotboxmalloc_find_allocation(context, child, usage, required_capacity);
 }
 
-static inline nestedslotboxmalloc_node *nestedslotboxmalloc_find_object_node(const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *root,
-                                           uint64_t object_offset, uint8_t *result_slot) {
+static inline unsigned nestedslotboxmalloc_cached_leaf(const nestedslotboxmalloc_node *box,
+                                                       unsigned level, uint64_t offset) {
+    return box->level == level ? NESTEDSLOTBOXMALLOC_DIRECT_SLOTS :
+           (offset / nestedslotboxmalloc_slot_offset(2, 1)) & NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK;
+}
+
+typedef struct {
+    nestedslotboxmalloc_node *box;
+    nestedslotboxmalloc_slots *slots;
+    uint64_t mask;
+    unsigned leaf;
+    unsigned level;
+} nestedslotboxmalloc_object;
+
+static inline bool nestedslotboxmalloc_find_object(const nestedslotboxmalloc_context *context,
+        uint64_t offset, nestedslotboxmalloc_object *object) {
+    nestedslotboxmalloc_node *box = context->nodes;
     for (unsigned level = 1; level <= 3; ++level) {
         uint32_t cached = context->head->cached_node_plus_one[level - 1];
-        if (!cached) continue;
-        uint64_t relative = object_offset - context->head->cached_base[level - 1];
-        unsigned shift = (level - 1) * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 3;
-        if (relative & ~((uint64_t)NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK << shift)) continue;
-        nestedslotboxmalloc_node *box = &context->nodes[cached - 1];
-        uint8_t slot = relative >> shift;
-        if (NESTEDSLOTBOXMALLOC_IS_OBJECT_START(box->states[slot])) {
-            *result_slot = slot;
-            return box;
+        uint64_t relative = offset - context->head->cached_base[level - 1];
+        if (cached && relative < nestedslotboxmalloc_slot_offset(level + 1, 1)) {
+            box = &context->nodes[cached - 1];
+            break;
         }
     }
-    uint64_t unit = object_offset >> 3;
-    nestedslotboxmalloc_node *node = root;
-    int level = node->level;
-    while (level >= 1) {
-        uint32_t shift = (uint32_t)(level - 1) * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX;
-        uint8_t slot = (uint8_t)((unit >> shift) & NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK);
-        if ((node->child_mask >> slot) & 1ULL) {
-            node = &context->nodes[node->children[slot]];
-            level--;
-            continue;
+    unsigned leaf = NESTEDSLOTBOXMALLOC_DIRECT_SLOTS;
+    unsigned shift = (box->level - 1) * NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 3;
+    unsigned start;
+    for (;;) {
+        start = (offset >> shift) & NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK;
+        if (!(box->child_mask & (UINT64_C(1) << start))) break;
+        shift -= NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX;
+        if (box->level == 2) {
+            leaf = start;
+            start = (offset >> shift) & NESTEDSLOTBOXMALLOC_SLOT_INDEX_MASK;
+            break;
         }
-        uint8_t state = node->states[slot];
-        if (NESTEDSLOTBOXMALLOC_IS_OBJECT_START(state) && (unit & ((1ULL << shift) - 1)) == 0
-            && slot + NESTEDSLOTBOXMALLOC_OBJECT_LENGTH(state) <= NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE) {
-            *result_slot = slot;
-            return node;
-        }
-        return NULL;
+        box = &context->nodes[box->children[start]];
     }
-    return NULL;
+    nestedslotboxmalloc_slots *slots = nestedslotboxmalloc_select_slots(context, box, leaf);
+    uint64_t first = UINT64_C(1) << start;
+    if (!(slots->object_starts & first) || (offset & ((UINT64_C(1) << shift) - 1))) return false;
+    uint64_t boundaries = slots->free_mask | slots->object_starts;
+    if (leaf == NESTEDSLOTBOXMALLOC_DIRECT_SLOTS) boundaries |= box->child_mask;
+    uint64_t following = boundaries & -(first << 1);
+    uint64_t next_boundary = following & -following;
+    uint64_t mask = next_boundary - first;
+    unsigned level = leaf == NESTEDSLOTBOXMALLOC_DIRECT_SLOTS ? box->level : 1;
+    *object = (nestedslotboxmalloc_object){box, slots, mask, leaf, level};
+    return true;
 }
 
 size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size) {
@@ -489,9 +549,11 @@ static uint64_t nestedslotboxmalloc_place_object(nestedslotboxmalloc_context *co
         uint32_t cached_index = head->cached_node_plus_one[usage.level - 1];
         if (cached_index) {
             nestedslotboxmalloc_node *cached_node = &context->nodes[cached_index - 1];
-            int slot = nestedslotboxmalloc_allocate_object_slots(context, cached_node, usage.multiple);
+            uint64_t base = head->cached_base[usage.level - 1];
+            unsigned leaf = nestedslotboxmalloc_cached_leaf(cached_node, usage.level, base);
+            int slot = nestedslotboxmalloc_allocate_slots(context, cached_node, leaf, usage.multiple);
             if (slot >= 0)
-                return head->cached_base[usage.level - 1] + nestedslotboxmalloc_slot_offset(usage.level, slot);
+                return base + nestedslotboxmalloc_slot_offset(usage.level, slot);
         }
     }
 
@@ -529,11 +591,13 @@ void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset) {
     if (!nestedslotboxmalloc_valid_offset(head, object_offset)) return;
     nestedslotboxmalloc_lock(head);
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
-    uint8_t slot;
-    nestedslotboxmalloc_node *node = nestedslotboxmalloc_find_object_node(&context, context.nodes, object_offset, &slot);
-    if (node) {
-        nestedslotboxmalloc_free_object_slots(&context, node, slot);
-        nestedslotboxmalloc_remember_box(head, node->level, node->node_index, object_offset);
+    nestedslotboxmalloc_object object;
+    if (nestedslotboxmalloc_find_object(&context, object_offset, &object)) {
+        object.slots->object_starts &= ~object.mask;
+        object.slots->free_mask |= object.mask;
+        nestedslotboxmalloc_update_slots(&context, object.box, object.leaf,
+                                         nestedslotboxmalloc_longest_free_run(object.slots->free_mask));
+        nestedslotboxmalloc_remember_box(head, object.level, object.box->node_index, object_offset);
     }
     nestedslotboxmalloc_unlock(head);
 }
@@ -543,9 +607,10 @@ uint64_t nestedslotboxmalloc_allocated_size(void *head_memory, uint64_t object_o
     if (!nestedslotboxmalloc_valid_offset(head, object_offset)) return 0;
     nestedslotboxmalloc_lock(head);
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
-    uint8_t slot;
-    nestedslotboxmalloc_node *node = nestedslotboxmalloc_find_object_node(&context, context.nodes, object_offset, &slot);
-    uint64_t capacity = node ? nestedslotboxmalloc_slot_offset(node->level, NESTEDSLOTBOXMALLOC_OBJECT_LENGTH(node->states[slot])) : 0;
+    nestedslotboxmalloc_object object;
+    uint64_t capacity = 0;
+    if (nestedslotboxmalloc_find_object(&context, object_offset, &object))
+        capacity = nestedslotboxmalloc_slot_offset(object.level, __builtin_popcountll(object.mask));
     nestedslotboxmalloc_unlock(head);
     return capacity;
 }
