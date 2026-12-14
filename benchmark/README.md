@@ -100,6 +100,140 @@ for key, values in sorted(groups.items()):
 
 </details>
 
+### Can a third process reuse the released offsets?
+
+A release can complete before the space becomes available to another process. We ran a separate **untimed** check with all six adapters on the same Ubuntu host. Each of the 36 configurations returned exactly the same count in three rounds. The table counts **distinct matching starting offsets** in the next allocation batch.
+
+1. Start three distinct processes on logical processors 0, 1 and 2, with a fresh arena. Keep all three alive until the last step.
+2. The first process allocates and writes 32,768 objects of one size. The second verifies every byte, then releases either all objects or all except indices divisible by 64 or 8, counting from zero.
+3. The third process allocates as many objects of the same size as were released. Keep all replacements live and count the intersection of their starting offsets with the released offsets. Verify both the surviving and replacement payloads before cleanup.
+
+| Allocator | 23 bytes, none kept | 23 bytes, keep 1/64 | 23 bytes, keep 1/8 | 600 bytes, none kept | 600 bytes, keep 1/64 | 600 bytes, keep 1/8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Replacements requested** | **32,768** | **32,256** | **28,672** | **32,768** | **32,256** | **28,672** |
+| Nested Slot Boxes | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Binary buddy | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Cxlalloc | 32,760 | 0 | 0 | 32,724 | 5,076 | 0 |
+| Lightning | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Boost tree best fit | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+| Boost sequential fit | 32,768 | 32,256 | 28,672 | 32,768 | 32,256 | 28,672 |
+
+All six satisfied every request. With 600-byte objects and one survivor per 64, Nested Slot Boxes and four other configurations reused all 32,256 released offsets. Cxlalloc reused 5,076 (15.74%). All other replacements used different starting offsets. The counts measure placement in a single refill. They cannot establish resident memory, leakage, latency or a general bound on fragmentation.
+
+The [Cxlalloc size classes](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/size/small.rs#L39-L68) and [remote release counter](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L369-L407) explain this pattern. A 32,768-byte slab holds 54 blocks of 600 bytes. The first batch fills 606 slabs and leaves 44 objects in a partial slab. The 512 survivors at stride 64 occupy distinct full slabs. That leaves (606 − 512) × 54 = 5,076 blocks in completely released full slabs. At stride 8, every full slab retains an object. For a 23-byte request the 24-byte class fits 1,365 blocks per slab, so both strides leave survivors in every full slab.
+
+<details>
+<summary>Reproduce the 108 offset checks in the same Ubuntu build directory</summary>
+
+Run after the build below, in the directory containing `comparison.cpp` and `objects/`. The pipeline uses the driver up to its entry point and supplies the untimed test. It writes allocator, request length, retention stride (zero means release all), replacement count and distinct matches, in execution order. The three rounds rotate the allocator order by one place. The raw output had SHA-256 `eb19910f8c9be9ce241ea968a581815ec4c1ca33b126095511d9a0fa20b25dc4`.
+
+```bash
+set -euo pipefail
+ulimit -c 0
+{
+  sed '/^int main(/,$d' comparison.cpp
+  cat <<'PROGRAM'
+#include <set>
+template<class Allocator>
+int reuse(const char *name, unsigned length, unsigned period) {
+    Allocator pool;
+    auto *original = reinterpret_cast<uint64_t *>(shared(fresh_objects * sizeof(uint64_t)));
+    int ready[2], finish[2];
+    if (pipe(ready) || pipe(finish)) std::abort();
+    unsigned char signal = 1;
+    auto retained = [&](unsigned index) { return period && index % period == 0; };
+    for (unsigned process = 0; process < 3; ++process) {
+        auto child = fork();
+        if (child < 0) std::abort();
+        if (child) {
+            receive(ready[0], signal);
+            continue;
+        }
+        cpu_set_t affinity;
+        CPU_ZERO(&affinity);
+        CPU_SET(process, &affinity);
+        if (sched_setaffinity(0, sizeof(affinity), &affinity)) std::abort();
+        pool.attach(process, 3);
+        auto check = [&](uint64_t offset, unsigned index) {
+            unsigned char expected[600];
+            fill_object(expected, index, length);
+            if (std::memcmp(expected, pool.address(offset), length)) std::abort();
+        };
+        if (process == 0) {
+            for (unsigned index = 0; index < fresh_objects; ++index) {
+                original[index] = pool.allocate(length);
+                fill_object(pool.address(original[index]), index, length);
+            }
+        }
+        if (process == 1) {
+            for (unsigned index = 0; index < fresh_objects; ++index) check(original[index], index);
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (!retained(index)) pool.release(original[index]);
+        }
+        if (process == 2) {
+            std::set<uint64_t> released;
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (!retained(index)) released.insert(original[index]);
+            unsigned count = released.size(), hits = 0;
+            uint64_t replacement[fresh_objects];
+            for (unsigned index = 0; index < count; ++index) {
+                replacement[index] = pool.allocate(length);
+                hits += released.erase(replacement[index]);
+                fill_object(pool.address(replacement[index]), fresh_objects + index, length);
+            }
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (retained(index)) check(original[index], index);
+            for (unsigned index = 0; index < count; ++index) check(replacement[index], fresh_objects + index);
+            std::printf("%s,%u,%u,%u,%u\n",name,length,period,count,hits);
+            std::fflush(stdout);
+            for (unsigned index = 0; index < count; ++index) pool.release(replacement[index]);
+            for (unsigned index = 0; index < fresh_objects; ++index)
+                if (retained(index)) pool.release(original[index]);
+        }
+        send(ready[1], signal);
+        receive(finish[0], signal);
+        _exit(0);
+    }
+    for (unsigned index = 0; index < 3; ++index) send(finish[1], signal);
+    for (unsigned index = 0; index < 3; ++index) {
+        int status;
+        if (wait(&status) < 0 || status) std::abort();
+    }
+    return 0;
+}
+int main(int count, char **arguments) {
+    if (count != 4) return 2;
+    std::string allocator = arguments[1];
+    unsigned length = std::stoul(arguments[2]), period = std::stoul(arguments[3]);
+    if ((length != 23 && length != 600) || (period != 0 && period != 8 && period != 64)) return 2;
+    if (allocator == "nestedslotboxmalloc") return reuse<Nested>(arguments[1], length, period);
+    if (allocator == "binary_buddy") return reuse<Buddy>(arguments[1], length, period);
+    if (allocator == "cxlalloc") return reuse<Cxlalloc>(arguments[1], length, period);
+    if (allocator == "lightning") return reuse<Lightning>(arguments[1], length, period);
+    if (allocator == "tree_best_fit") return reuse<Boost<rbtree_best_fit<mutex_family>>>(arguments[1], length, period);
+    if (allocator == "sequential_fit") return reuse<Boost<simple_seq_fit<mutex_family>>>(arguments[1], length, period);
+    return 2;
+}
+PROGRAM
+} | g++ -std=gnu++17 -O3 -march=native -DNDEBUG -pthread -Wall -Wextra -Werror -Iinclude -Iboost/usr/include -iquote lightning/inc -iquote cxlalloc/cxlalloc-static/include -iquote . -x c++ - -x none objects/*.o cxlalloc/target/release/libcxlalloc_static.a -lrt -ldl -o reuse
+{
+allocators=(nestedslotboxmalloc binary_buddy cxlalloc lightning tree_best_fit sequential_fit)
+for round in {1..3}; do
+  for length in 23 600; do
+    for period in 0 8 64; do
+      for position in {0..5}; do
+        allocator=${allocators[(position+round-1)%6]}
+        timeout 25 taskset -c 0-15 ./reuse "$allocator" "$length" "$period"
+      done
+    done
+  done
+done
+} > reuse.csv
+sort reuse.csv | uniq -c
+```
+
+</details>
+
 ### Controls with reuse
 
 The [earlier runs](shared-allocator-comparison.csv) permit allocation after release. The live set, verification work and timing boundaries also change. Comparing the two experiments cannot isolate the benefit of reusing objects. Each cell below is the median of twelve runs in **millions of operations per second** on one Ubuntu host. The first two columns count mixed-size replacements. The third counts complete transfers between two processes, including the write, message, verification, consumer release and acknowledgment. Read down a column to compare allocators.
