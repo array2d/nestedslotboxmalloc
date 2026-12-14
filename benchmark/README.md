@@ -1,8 +1,83 @@
 # Allocation and release under contention
 
-[Shared-memory samples](shared-memory.csv) · [Shared-memory driver](shared-memory.c) · [v0.2.0 samples](results.csv) · [Heap comparison](allocator-comparison.c) · [Shared-memory handoff](../tutorial/05_multiprocess.c) · [Allocator design](../README.md)
+[Full 8 GiB Body](#full-8-gib-shared-body) · [Shared-memory samples](shared-memory.csv) · [Shared-memory driver](shared-memory.c) · [v0.2.0 samples](results.csv) · [Heap comparison](allocator-comparison.c) · [Shared-memory handoff](../tutorial/05_multiprocess.c) · [Allocator design](../README.md)
 
 A shared arena lets one process allocate an object and another release it using only its Body offset. Two experiments isolate different costs. The first keeps objects within a worker and measures competition for one allocator. The second hands each object to a different process and measures the cost of delivering its contents.
+
+## Full 8 GiB shared Body
+
+[Driver](large-shared-memory.c) · [Raw measurements](large-shared-memory.csv) · [Head lock](https://github.com/array2d/nestedslotboxmalloc/tree/df30580bc096974c8f37b5978c15f4e9dc329095) · [Box locks](https://github.com/array2d/nestedslotboxmalloc/tree/2d3ea60244e189a74a478524e04cc9496c9a58f3)
+
+A single Body of $8 \times 64^5 = 8{,}589{,}934{,}592$ bytes holds 262,144 objects of 32 KiB each. The two builds use separate Head and Body mappings. Each gets a 4 MiB record pool. Including the prefix, the Head sizes are 4,194,480 bytes for the Head lock and 4,196,496 bytes for box locks.
+
+The parent fills every 64-bit word with a pattern derived from its position and the round number. It makes the Body read-only with `mprotect`, checks all 2,097,152 pages for residency with `mincore` and reads back every word before starting workers. After every process count and access pattern it verifies all offsets for uniqueness, alignment and exact size, then checks that one more 8-byte request fails. This covers both sides of the 4 GiB boundary. A separate child reads back the entire Body and frees all objects. The parent then fills the same Body with two objects of 7.875 GiB and 128 MiB to check that the root can reuse all 64 slots.
+
+Each worker releases one object and immediately allocates another of the same size. The harness restores address order after verifying the full set of offsets before each sample. With **range** assignment, each process takes consecutive positions. With **interleaved** assignment, worker $i$ takes positions $i, i+p, i+2p, \ldots$ for $p$ processes. Adjacent positions initially share boxes and may share cache lines in the harness's offset array. The allocator has no worker-owned ranges.
+
+One warm-up pass precedes four timed passes, totaling 1,048,576 replacements per sample. Timing starts when the parent releases the workers and ends at the last worker's completion timestamp. It includes the offset array updates. Process creation, whole-Body transfers, validation and final release are timed separately or excluded. The workload favors reuse of recently freed slots. Mixed sizes and subdivision under pressure can have different costs.
+
+**Throughput.** Median (lower–upper quartile) in millions of replacements per second, with inclusive quartiles. Each round runs both implementations on Ubuntu 22.04.5, Linux 6.8.0-149, Intel Core i9-9900KF, logical processors 0–15, GCC 11.4.0. The order alternates across ten rounds. Wins count paired rounds where the box-lock rate is higher.
+
+| Assignment | Processes | Head lock | Box locks | Ratio | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| range | 1 | 6.755 (6.746–6.758) | 13.797 (13.758–13.815) | 2.04× | 10/10 |
+| range | 2 | 7.708 (7.399–7.817) | 27.576 (27.285–27.722) | 3.58× | 10/10 |
+| interleaved | 2 | 7.557 (7.403–7.675) | 27.053 (26.928–27.086) | 3.58× | 10/10 |
+| range | 4 | 9.123 (8.946–9.463) | 54.987 (54.700–55.112) | 6.03× | 10/10 |
+| interleaved | 4 | 8.908 (8.695–9.064) | 51.299 (51.133–51.437) | 5.76× | 10/10 |
+| range | 8 | 9.918 (9.667–10.075) | 104.275 (99.882–106.869) | 10.51× | 10/10 |
+| interleaved | 8 | 9.328 (9.203–9.404) | 91.979 (90.098–95.479) | 9.86× | 10/10 |
+| range | 16 | 7.495 (7.448–7.562) | 57.435 (39.528–65.625) | 7.66× | 10/10 |
+| interleaved | 16 | 7.391 (7.332–7.441) | 44.277 (38.290–50.637) | 5.99× | 10/10 |
+
+Both assignments peaked at eight processes. At sixteen, box locks still led by 7.66× for ranges and 5.99× for interleaving, with greater variation across rounds. One child freeing all 262,144 objects took 8.763 ms with box locks versus 7.185 ms with the Head lock, a 22% increase. The table measures the complete allocator change, including search and lifetime management.
+
+**Whole-Body checks.** The CSV counts bytes for `write`, `precheck` and `verify`, objects for `allocate` and `release`, and free/allocate pairs for `range` and `interleaved`. Times are in nanoseconds. The table gives medians in milliseconds. The write includes first-touch page faults.
+
+| Phase | Head lock | Box locks |
+| --- | ---: | ---: |
+| allocate | 14.871 | 13.038 |
+| write | 2524.736 | 2522.436 |
+| precheck | 612.230 | 611.579 |
+| verify | 799.715 | 795.701 |
+| release | 7.185 | 8.763 |
+
+**Integrity investigation.** An earlier unprotected Head-lock run stopped before reporting verification. On a second attempt, the reader found `0x73ca9cf2386ceb86` at byte 2,086,307,680 of round 2, where it expected `0x63ca9cf2386ceb86`. The difference was one bit. Ten control runs using only a shared mapping and no allocator passed immediate, delayed child and final parent reads. All 20 protected runs passed both checks and root reuse. Both builds also passed a separate 8 GiB run with AddressSanitizer and UndefinedBehaviorSanitizer using round 2. With the precheck retained and read-only protection disabled, five further replays of round 2 per build also passed. The cause of the earlier mismatch remains unresolved. Only runs using the final protected protocol appear in this CSV.
+
+<details>
+<summary>Reproduce the 8 GiB run on Linux</summary>
+
+Run `./ci/deps.sh` from the repository root first. The CMake target `large-shared-memory` builds the driver for the current library. CTest does not execute this memory-intensive benchmark. The following block builds both revisions for comparison. Use a 64-bit machine with enough available physical memory for the entire Body and the test processes. This opt-in run uses one arena at a time. The measured machine had 4 KiB pages and 16 logical processors. Adjust the processor list to match the host.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+mkdir "$work/baseline"
+git archive df30580bc096974c8f37b5978c15f4e9dc329095 include | tar -xf - -C "$work/baseline"
+for layout in head_lock box_lock; do
+  headers=include
+  if [ "$layout" = head_lock ]; then headers="$work/baseline/include"; fi
+  cc -std=c11 -O3 -DNDEBUG -pthread -I"$headers" -Ibuild/dependencies/include -fPIC -shared src/nestedslotboxmalloc.c -o "$work/$layout.so"
+  cc -std=c11 -O3 -DNDEBUG -pthread -Wall -Wextra -Werror -Iinclude benchmark/large-shared-memory.c "$work/$layout.so" -o "$work/$layout"
+done
+ulimit -c 0
+echo 'implementation,round,body_bytes,head_bytes,object_bytes,live_objects,phase,processes,operations,elapsed_nanoseconds' > "$work/large-shared-memory.csv"
+failures=0
+for round in {1..10}; do
+  order="head_lock box_lock"
+  if (( round % 2 == 0 )); then order="box_lock head_lock"; fi
+  for layout in $order; do
+    if ! timeout 120 taskset -c 0-15 "$work/$layout" "$layout" "$round" >> "$work/large-shared-memory.csv"; then
+      echo "$layout round $round failed" >&2
+      failures=$((failures+1))
+    fi
+  done
+done
+test "$failures" -eq 0
+echo "$work/large-shared-memory.csv"
+```
+
+</details>
 
 ## One lock bit per box
 
