@@ -6,11 +6,11 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how slot zero supplies the lock bit, when records can be recycled and where synchronization still limits progress.
+[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) describes the earlier design that reclaimed empty boxes after a failed search. This branch reclaims them during release.
 
 ## Shared-memory performance
 
-Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
+The table below reports the earlier implementation at [78b704c](https://github.com/array2d/nestedslotboxmalloc/tree/78b704c). Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
 
 | Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 | 600 bytes, 1 → 1 |
 | --- | ---: | ---: | ---: |
@@ -28,7 +28,11 @@ Median millions of objects per second over twelve runs on one Intel Core i9-9900
 
 ## How a nested slot box works
 
-The **Head** stores the allocation tree. The **Body** contains only application data. A box divides its interval into 64 equal slots. One slot can hold a smaller box, or an object can occupy up to 63 adjacent slots.
+The **Head** stores the allocation tree. The **Body** contains only application data. Each box divides its interval into $N$ equal slots. A slot can hold a smaller box. An object can occupy up to $N-1$ adjacent slots in one box.
+
+**Each arena has one immutable slot count.** Initialization records $N$ in the shared Head. Every level and every process uses that value until the arena is destroyed. Changing it would change the path implied by each byte offset. The current build selects $N$ at compile time. The default is 64.
+
+For a tree with $k \ge 1$ levels, the Body holds $8N^k$ bytes. At level $j$, a slot holds $8N^{j-1}$ bytes. The following example uses $N=64$.
 
 ![The blue Head has a root nodehead and a child nodehead. In the orange Body, nodebody 0 spans 32 KiB and nodebody 1 covers its first 512 bytes. A requests 23 bytes (24 occupied) at offset 488. B requests 600 bytes (1024 occupied) at offset 31744.](doc/overleaf/extra/slot-tree.svg)
 
@@ -39,23 +43,27 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | A | 23 (24) | Three 8-byte slots in the child | 488 |
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
-The smallest Body is 512 bytes. Each additional level multiplies its size by 64. The allocator chooses the smallest slot width that fits a request in at most 63 slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots.
+The allocator chooses the smallest slot width that fits a request in at most $N-1$ slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots. At $N=128$, the same request fits in 75 leaf slots (600 bytes).
 
 ### How the Head stores leaves
 
-A 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
+Each leaf stores two $N$-bit maps in $N/4$ bytes. Only bit zero of the first word of the start map acts as the box lock. A run spanning several words still takes one lock.
 
-Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. On a failed search, reclamation returns empty groups to the pool for either role. No pool split is fixed at initialization.
+At $N=64$, a 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
 
-The two masks cost 16 bytes per leaf. The total also includes parent records, block headers and any unused positions in a group. A 512-byte Body still reserves one root record.
+Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. When the last leaf in a group is detached, the group returns to the pool for either role. No pool split is fixed at initialization.
+
+In general a pool record holds $6N$ bytes. A level-two box stores the first $\min(N/4,16)$ leaves inline and groups the rest into pages of up to 24 leaves. Total Head space includes the root, block headers, access records and unused positions in each page.
+
+A new leaf allocates from the high end, leaving a single free interval at the low end. Its parent uses one spare byte per leaf to bound the length of that interval. A search can skip an undersized leaf before entering it. Under the leaf lock, the allocator checks the boundary word to locate the actual end. The first release can create a hole, so subsequent searches use the full bitmap until that leaf is rebuilt.
 
 ### What an operation locks
 
-An allocation, release or size query borrows one of 32 shared access records for the duration of its tree traversal. Each record stores a process-shared mutex and recent Body offsets for the lowest three levels. Any worker can use any record. These offsets guide the search and confer no ownership. When all records are busy, additional callers wait.
+Each operation borrows one of 32 shared access records. The most recent offset guides searches at every level. A separate offset protects the current path. Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
 
-A worker follows child links and locks the target box by atomically setting its lock bit. It checks the selected run under that lock. A child can still serve requests while its parent is locked. A failed search can take a parent lock to subdivide a free slot. The allocator publishes a new child only after initializing it. The node pool has its own lock. A release restores slots locally and leaves empty boxes attached.
+Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex.
 
-If the search fails across the arena, the caller gives up its access record, acquires all records in index order, recycles empty boxes and retries once. This pauses other operations during reclamation and prevents a record from changing roles during traversal. A search near exhaustion may visit every active box.
+A lookup walks down the tree once. Release retraces the path only when a box becomes empty. An empty non-root box stops accepting allocations. Release closes its entrance, then checks only access records that have ever been borrowed. Registration lasts until the arena is destroyed, so a fully used arena still checks up to 31 other records. Release waits for traversals whose protected offsets fall inside the closing box. Its parent slot stays reserved during this wait. The worker then locks the parent, detaches the child and restores the slot. This repeats up the path until a nonempty box or the root is reached. A suspended traversal can delay recycling. There is no bound on wait time.
 
 ## Use the allocator
 
@@ -64,6 +72,8 @@ Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and the 
 ```sh
 ./ci/deps.sh
 ```
+
+Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Build every participant with the same setting. A mismatched build rejects the Head before traversing it. The four-argument initializer is unchanged.
 
 ### Header-only
 
@@ -86,7 +96,7 @@ cmake --build build --target nestedslotboxmalloc 01_basic
 ./build/tutorial/01_basic
 ```
 
-Both builds produce the same output for the two memory layouts.
+With the default of 64 slots, both builds produce the same output for the two memory layouts.
 
 ```text
 separate    A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
@@ -123,9 +133,9 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) cover slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run both experiments and check the results.
+[Model checks](tutorial/18_model_check.c) exercise all seven slot counts, every legal leaf interval, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run both experiments and check the results.
 
-**Migration.** The box-lock Head is incompatible with the single-mutex compact layout and v0.2.0. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
+**Migration.** The `nestedslotbox:range` Head cannot reopen earlier arenas, including `nestedslotbox:width` and the layout at `78b704c`. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
 
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
