@@ -49,15 +49,54 @@ The allocator chooses the smallest slot width that fits a request in at most $N-
 
 ### Allocation and release in motion
 
-The two animations follow one 32 KiB arena. Blue tracks the shared Head. Orange shows the Body intervals that the metadata describes. The labels mark reservations only. Application code controls reads and writes.
+Each animation shows **one call** in a 32 KiB arena. The first frame shows the existing allocations. Blue tracks the shared Head, and orange shows the Body intervals. The numbers in parentheses give occupied bytes. Only the application reads and writes object data.
 
-**Allocation.** A creates the first leaf. B uses two root slots. C takes the next free slot in the existing leaf, locking only that leaf.
+#### Allocation
 
-![Allocation in eight steps, from rounding A and publishing its leaf to allocating B at 31744 and C at 480.](doc/gif/malloc.gif)
+**An existing leaf has room.** A occupies leaf slots 61–63 and B occupies root slots 62–63. The first candidate accepts C on the first try. One leaf lock suffices. The root stays unlocked.
 
-**Release.** Freeing C leaves A alive. Freeing A closes the empty leaf, waits for protected traversals and restores root slot 0. D then reuses the interval at offset 504.
+![A single 8-byte request claims slot 60 at offset 480 without creating a child or retrying.](doc/gif/malloc/allocate-in-leaf.gif)
 
-![Release in nine steps, showing the change from local release to child closure, safe detachment and reuse.](doc/gif/free.gif)
+<details>
+<summary>Empty root · Create the first leaf for A</summary>
+
+![A 23-byte request creates a leaf in slot 0, reserves 24 bytes and returns offset 488.](doc/gif/malloc/create-leaf.gif)
+
+</details>
+
+<details>
+<summary>Existing leaf · Place B directly in two root slots</summary>
+
+![A remains in its leaf while a 600-byte request reserves 1,024 bytes at offset 31,744.](doc/gif/malloc/allocate-root-run.gif)
+
+</details>
+
+<details>
+<summary>Returned root slot · Build a fresh leaf for D</summary>
+
+![With B still live and slot 0 free again, an 8-byte request creates a new leaf and returns 504.](doc/gif/malloc/reuse-root-slot.gif)
+
+</details>
+
+#### Release
+
+**Other objects remain in the leaf.** Freeing C restores slot 60. A stays in the same leaf, so the allocator leaves the parent slot and child link intact.
+
+![Release C at offset 480 under the leaf lock. A and B keep their offsets.](doc/gif/free/release-from-leaf.gif)
+
+<details>
+<summary>Last object in a leaf · Close the entrance and return the parent slot</summary>
+
+![Release A at 488, wait for protected traversals to leave the interval and detach the empty leaf. B remains live.](doc/gif/free/release-last-object.gif)
+
+</details>
+
+<details>
+<summary>Object in the root · Return both slots without touching the leaf</summary>
+
+![Release B at 31,744 and return root slots 62 and 63. The leaf under slot 0 still holds D.](doc/gif/free/release-root-run.gif)
+
+</details>
 
 Run [the generator](doc/gif/generate.py) with Python 3 and Pillow. It uses Arial on macOS or DejaVu Sans on Linux.
 

@@ -10,61 +10,105 @@ class Arena:
     entrance: str = "Absent"
     objects: str = ""
     lock: str = "None"
-    protected: str = "0"
+    protected: str = "None"
     bound: str = "Inactive"
 
 
 empty = Arena()
-building = replace(empty, entrance="Building", lock="Root")
-initialized = replace(building, objects="A", bound="61 slots")
-published = replace(initialized, entrance="Open", lock="None", protected="None")
-two_objects = replace(published, objects="AB")
-three_objects = replace(two_objects, objects="ABC")
-fragmented = replace(two_objects, bound="Unknown")
+leaf = Arena("Open", "A", bound="61 slots")
+pair = replace(leaf, objects="AB")
+triple = replace(pair, objects="ABC")
+fragmented = replace(pair, bound="Unknown")
 vacant = replace(fragmented, objects="B", protected="488")
-closing = replace(vacant, entrance="Closed")
-detached = replace(closing, entrance="Absent", bound="Inactive", protected="None")
-reused = replace(detached, entrance="Open", bound="63 slots", objects="BD")
+closed = replace(vacant, entrance="Closed")
+detached = Arena(objects="B")
+reused = Arena("Open", "BD", bound="63 slots")
 
-allocation = [
-    (empty, "Size the request", "A needs 23 bytes. Three 8-byte slots reserve 24 bytes.",
-     "Borrow a shared access record and protect the initial offset."),
-    (building, "Choose root slot 0", "No leaf is open. Take the root lock and select the lowest free slot.",
-     "The first leaf fits inside the root record. Its entrance stays closed."),
-    (initialized, "Initialize the unpublished leaf", "Place A at the high end. Clear free bits 61 to 63 and mark start 61.",
-     "The free prefix contains 61 slots. No other traversal can enter yet."),
-    (published, "Publish the child", "Reserve root slot 0, set its child bit and open the entrance.",
-     "Unlock the root. A starts at 0 × 512 + 61 × 8 = 488 bytes."),
-    (replace(published, lock="Root", protected="488"), "Choose a wider slot for B", "B needs 600 bytes. That takes 75 small slots, above the limit of 63.",
-     "Lock the root and find two adjacent 512-byte slots."),
-    (two_objects, "Place B in the root", "Root slots 62 and 63 reserve 1,024 bytes. Only slot 62 starts B.",
-     "Unlock the root. B starts at 62 × 512 = 31,744 bytes."),
-    (replace(two_objects, lock="Leaf", protected="0"), "Try the open leaf for C", "C needs 8 bytes. The prefix bound allows a one-slot request.",
-     "Protect slot 0 and check the entrance. Skip the leaf if its lock is busy."),
-    (three_objects, "Return offset 480", "Claim slot 60 under the leaf lock. Publish its start and unlock.",
-     "60 slots remain free. The one-word bound of 61 is still safe."),
-]
-
-release = [
-    (replace(three_objects, protected="480"), "Locate C by its offset", "The caller has finished using C. Protect 480 and read root slot 0.",
-     "Follow the open entrance to leaf slot 60 without locking the root."),
-    (replace(three_objects, protected="480", lock="Leaf"), "Find the end of C", "Wait for the leaf lock. Start 61 marks the next object, A.",
-     "C spans [60, 61), so release exactly one slot."),
-    (fragmented, "Keep a nonempty leaf", "Invalidate the prefix bound, clear start 60 and restore free bit 60.",
-     "Unlock the leaf. A remains live, so the root stays untouched."),
-    (replace(fragmented, protected="488", lock="Leaf"), "Release the last object", "Protect offset 488 and lock the leaf. A runs from slot 61 to the end.",
-     "Clear start 61 and restore free bits 61 to 63."),
-    (vacant, "Unlock the empty leaf", "All 64 slots are free. Allocators skip this empty non-root box.",
-     "Only an empty box requires walking back to its parent."),
-    (closing, "Close the entrance and wait", "Root slot 0 is still reserved. Check the other registered records.",
-     "Wait for other traversals inside [0, 512). Neither box lock is held."),
-    (replace(closing, lock="Root"), "Detach under the root lock", "Other traversals have left. Lock the root and remove the child link.",
-     "The leaf is inline, so the root keeps its pool record."),
-    (detached, "Restore root slot 0", "The slot is free again. Unlock the root and return the access record.",
-     "B still owns its two slots. Reclamation never moves application data."),
-    (reused, "Reuse the interval", "A later 8-byte request builds a fresh leaf with D in slot 63.",
-     "D starts at 504. A released offset no longer identifies a live object."),
-]
+scenarios = {
+    "malloc/allocate-in-leaf": ("malloc(8)   /   C", [
+        (pair, "An existing leaf has room", "A occupies leaf slots 61 to 63. B occupies root slots 62 and 63.",
+         "C requests one 8-byte slot. The first candidate has space."),
+        (replace(pair, protected="0", lock="Leaf"), "Take the leaf lock on the first try",
+         "Protect offset 0, check the open entrance and lock only this leaf.",
+         "The bitmap confirms 61 free slots. Choose the highest one, slot 60."),
+        (triple, "Return offset 480", "Claim slot 60, mark its start and unlock. C starts at 60 × 8 = 480.",
+         "A and B stay in place. No child creation or retry was needed."),
+    ]),
+    "malloc/create-leaf": ("malloc(23)   /   A", [
+        (empty, "Start with an empty root", "The root has 64 free slots of 512 bytes and no child boxes.",
+         "A requests 23 bytes. Three 8-byte slots reserve 24 bytes."),
+        (replace(empty, protected="0", lock="Root"), "Select root slot 0",
+         "The request needs a leaf. Lock the root and choose its lowest free slot.",
+         "The leaf fits in the root record. No pool checkout is needed."),
+        (replace(leaf, entrance="Building", protected="0", lock="Root"), "Initialize before publication",
+         "Claim slots 61 to 63 and mark start 61. The free prefix has 61 slots.",
+         "The entrance is still closed. Other traversals cannot see this leaf."),
+        (leaf, "Publish the leaf and return 488",
+         "Reserve slot 0, set the child bit, open the entrance and unlock the root.",
+         "A starts at 0 × 512 + 61 × 8 = 488 bytes."),
+    ]),
+    "malloc/allocate-root-run": ("malloc(600)   /   B", [
+        (leaf, "A occupies a leaf under root slot 0",
+         "B needs 600 bytes. That would take 75 small slots, above the limit of 63.",
+         "Choose the root level. Two 512-byte slots will hold the request."),
+        (replace(leaf, protected="488", lock="Root"), "Recheck the run under the root lock",
+         "Root slots 62 and 63 form the highest available two-slot run.",
+         "Slot 0 already contains a child. Its leaf lock stays available."),
+        (pair, "Return offset 31,744", "Mark start 62, claim both slots and unlock the root.",
+         "B starts at 62 × 512 = 31,744. Its capacity is 1,024 bytes."),
+    ]),
+    "malloc/reuse-root-slot": ("malloc(8)   /   D", [
+        (detached, "Root slot 0 is available again",
+         "B still occupies slots 62 and 63. An earlier release removed the leaf.",
+         "D requests 8 bytes. No previous leaf state is valid."),
+        (replace(detached, lock="Root", protected="488"), "Select the returned slot",
+         "Lock the root and confirm that slot 0 is free.",
+         "Use the inline space for a new leaf with fresh bitmaps."),
+        (replace(reused, entrance="Building", lock="Root", protected="488"), "Initialize D in slot 63",
+         "Set start 63 and leave slots 0 to 62 free. The bound is now 63.",
+         "Keep the entrance closed until the new leaf is ready."),
+        (reused, "Return offset 504", "Publish the child in slot 0 and unlock the root.",
+         "D starts at 63 × 8 = 504. B retains its original offset and capacity."),
+    ]),
+    "free/release-from-leaf": ("free(480)   /   C", [
+        (triple, "C and A share a leaf", "C starts at 480, immediately before A at 488. B is in the root.",
+         "The application has finished using C and releases only that object."),
+        (replace(triple, protected="480", lock="Leaf"), "Find the next object boundary",
+         "Protect 480, follow root slot 0 and lock the leaf. C starts in slot 60.",
+         "A starts in slot 61, so C occupies exactly one slot."),
+        (fragmented, "Return one slot and keep the leaf",
+         "Invalidate the prefix bound, clear start 60, restore slot 60 and unlock.",
+         "A remains live. The entrance stays open and no parent lock is taken."),
+    ]),
+    "free/release-last-object": ("free(488)   /   A", [
+        (fragmented, "A is the only object in this leaf",
+         "Root slot 0 contains the leaf. B lives directly in root slots 62 and 63.",
+         "The caller has finished using A and supplies its start offset, 488."),
+        (replace(fragmented, protected="488", lock="Leaf"), "Find the end of A",
+         "Protect offset 488, follow the open entrance and lock only the leaf.",
+         "A starts in slot 61 and runs to the box boundary, covering three slots."),
+        (vacant, "Unlock the empty leaf", "Clear start 61, restore free bits 61 to 63 and release the leaf lock.",
+         "All 64 slots are free. Allocators skip an empty non-root box."),
+        (closed, "Close the entrance before detaching",
+         "Keep root slot 0 reserved. Check the other registered access records.",
+         "Wait for traversals inside [0, 512) to leave. Neither box lock is held."),
+        (replace(closed, lock="Root"), "Take the parent lock",
+         "The interval is clear. Lock the root to remove its child link.",
+         "The leaf is inline, so its storage stays inside the root record."),
+        (detached, "Return slot 0 to the root", "Clear the child bit, restore root slot 0 and unlock.",
+         "B remains live at 31,744. The root itself is never reclaimed."),
+    ]),
+    "free/release-root-run": ("free(31744)   /   B", [
+        (reused, "B occupies two root slots", "D lives in a leaf under slot 0. B starts at root slot 62.",
+         "The caller releases B by its offset of 31,744 bytes."),
+        (replace(reused, protected="31744", lock="Root"), "Lock the root and find the boundary",
+         "Slot 62 has no child. Its start bit identifies B in the root.",
+         "B ends at the box boundary, so the run spans slots 62 and 63."),
+        (replace(reused, objects="D"), "Restore both root slots",
+         "Clear start 62, mark slots 62 and 63 free and unlock the root.",
+         "Root slot 0 still holds its leaf. D stays at offset 504."),
+    ]),
+}
 
 ink, muted, blue, orange = "#102C48", "#48637C", "#1759AC", "#A44012"
 teal, gold = "#007567", "#FFA84B"
@@ -120,6 +164,7 @@ def draw_frame(name, steps, index, progress):
     label(378, 458, str(free) if leaf_present else "Inactive", 21, blue, True, "rm")
 
     previous = steps[max(0, index - 1)][0]
+
     def occupants(state, level):
         if level == "Root":
             root = {62: "B", 63: "B"} if "B" in state.objects else {}
@@ -156,24 +201,29 @@ def draw_frame(name, steps, index, progress):
     label(527, 335, "Slot 0   /   64 × 8 bytes" if leaf_present else "Slot 0   /   no child", 21, orange, True)
     slots("Leaf", 363, leaf_present)
     label(445, 461, "Requested (occupied) bytes", 17, muted)
-    label(1070, 461, "A 23 (24)     B 600 (1024)     C, D 8 (8)", 18, orange, True, "rm")
+    objects = steps[0][0].objects + steps[-1][0].objects
+    sizes = {"A": "23 (24)", "B": "600 (1024)", "C": "8 (8)", "D": "8 (8)"}
+    legend = "     ".join(f"{key} {size}" for key, size in sizes.items() if key in objects)
+    label(1070, 461, legend, 18, orange, True, "rm", 385)
     panel(24, 512, 1096, 628, ink)
     label(48, 548, first, 23, "white", True, width=1024)
     label(48, 590, second, 22, "#C6E2FF", width=1024)
     return image
 
 
-def generate(name, steps):
+def generate(path, name, steps):
     frames = []
     durations = []
     for index in range(len(steps)):
         for tick in range(1, 9):
             frames.append(draw_frame(name, steps, index, tick / 8).quantize(128))
             durations.append(110 if tick < 8 else 3950)
-    frames[0].save(Path(__file__).with_name(name + ".gif"), save_all=True,
+    output = Path(__file__).parent / (path + ".gif")
+    output.parent.mkdir(exist_ok=True)
+    frames[0].save(output, save_all=True,
                    append_images=frames[1:], duration=durations, loop=0, optimize=True)
 
 
 if __name__ == "__main__":
-    generate("malloc", allocation)
-    generate("free", release)
+    for path, (name, steps) in scenarios.items():
+        generate(path, name, steps)
