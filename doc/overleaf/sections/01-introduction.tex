@@ -10,11 +10,12 @@ A single lock on the Head can serialize even two updates to disjoint leaves. Giv
 
 A traversal therefore publishes an offset inside the child it is about to enter. When the last object leaves, the releaser closes that entrance, waits for traversals still using its interval and returns the slot to the parent. A separate bound on the free prefix lets a search skip some leaves without touching their locks.
 
-This paper makes three claims.
+This paper makes four claims.
 \begin{enumerate}
 \item The partition determines the first start bit and permits a lock in a 16-byte leaf at $N=64$ without weakening the interval invariant (Section~\ref{section:allocation}).
 \item Finer rounding increases capacity for some sizes under an equal metadata budget, while a box boundary can erase the benefit (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
 \item The revised search and release paths improve the median paired allocator rate in the mixed workload, while four-phase intervals at sixteen processes include zero (Figure~\ref{figure:rates}).
+\item At a fixed live count, changing where survivors remain can reverse the refill ranking against Cxlalloc even when Cxlalloc spends less time on allocator calls (Table~\ref{table:timed-refill}).
 \end{enumerate}
 
 We distinguish measurements, derivations and cited implementation facts throughout. Section~\ref{section:provenance} maps each experiment to its data.

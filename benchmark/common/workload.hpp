@@ -63,7 +63,10 @@ inline void fill_object(void *data, unsigned index, unsigned length) {
 inline void verify_object(void *data, unsigned index, unsigned length) {
     unsigned char expected[4096];
     fill_object(expected, index, length);
-    if (std::memcmp(expected, data, length)) std::abort();
+    if (std::memcmp(expected, data, length)) {
+        std::fprintf(stderr, "Object %u (%u bytes) failed verification in process %ld\n", index, length, long(getpid()));
+        std::abort();
+    }
 }
 
 template<class Operation, class Controller>

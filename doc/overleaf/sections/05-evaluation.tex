@@ -177,6 +177,46 @@ nOS-V & 32,768 & 32,256 & 28,672 & 32,768 & 32,256 & 28,672 \\
 
 The refill test observes placement for two fixed sizes with three processes. It cannot establish complete reuse for mixed requests or under concurrent allocation. The conditional ranking combines those observations with independent timings on this host. It does not measure the speed of refilling released positions.
 
+\subsection{When does reuse shorten the next write?}\label{section:refill-results}
+
+\begin{table*}[t]
+\centering
+\caption{Refill after cross-process release at revision \texttt{582bdca}. \textit{[Measured]} Each cell gives the median (25th--75th percentiles) of twelve within-round ratios of Cxlalloc time to Nested Slot Boxes time. Values above one favor Nested Slot Boxes. Each writer replaces 28,672 objects, or 32,768 when none survive. Random retention is a follow-up experiment.}
+\label{table:timed-refill}
+\Description{For 4096-byte objects, dispersed survivors favor Nested Slot Boxes for both writers. Putting the same number of survivors in a prefix reverses the ranking.}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rlrrrr}
+\toprule
+& & \multicolumn{2}{c}{Original producer writes} & \multicolumn{2}{c}{Third process writes} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Bytes & Survivors & Refill & Six phases & Refill & Six phases \\
+\midrule
+23 & None & 0.31 (0.31--0.32) & 0.37 (0.37--0.38) & 0.33 (0.33--0.35) & 0.38 (0.37--0.39) \\
+23 & Prefix & 0.31 (0.31--0.31) & 0.37 (0.37--0.38) & 0.33 (0.32--0.34) & 0.38 (0.37--0.39) \\
+23 & Every eighth & 0.39 (0.39--0.40) & 0.42 (0.42--0.44) & 0.37 (0.37--0.37) & 0.41 (0.41--0.41) \\
+23 & Random & 0.37 (0.37--0.37) & 0.41 (0.41--0.42) & 0.36 (0.35--0.36) & 0.40 (0.39--0.41) \\
+\midrule
+600 & None & 0.38 (0.37--0.41) & 0.51 (0.48--0.53) & 0.48 (0.47--0.50) & 0.52 (0.50--0.55) \\
+600 & Prefix & 0.40 (0.38--0.45) & 0.52 (0.50--0.54) & 0.48 (0.46--0.51) & 0.52 (0.51--0.54) \\
+600 & Every eighth & 1.39 (1.37--1.42) & 0.77 (0.75--0.79) & 0.67 (0.65--0.68) & 0.62 (0.61--0.64) \\
+600 & Random & 1.36 (1.32--1.41) & 0.75 (0.74--0.77) & 0.64 (0.63--0.65) & 0.61 (0.59--0.63) \\
+\midrule
+4096 & None & 0.56 (0.54--0.58) & 0.89 (0.88--0.90) & 0.83 (0.82--0.84) & 0.91 (0.89--0.91) \\
+4096 & Prefix & 0.55 (0.53--0.56) & 0.90 (0.89--0.90) & 0.83 (0.82--0.84) & 0.90 (0.89--0.92) \\
+4096 & Every eighth & 4.45 (4.35--4.53) & 1.35 (1.34--1.36) & 1.34 (1.32--1.35) & 1.10 (1.08--1.12) \\
+4096 & Random & 4.12 (3.94--4.25) & 1.34 (1.33--1.35) & 1.30 (1.29--1.32) & 1.07 (1.04--1.10) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} Changing only the positions of 4,096 survivors reversed the ranking for page-sized objects (Table~\ref{table:timed-refill}). When the original producer replaced every object except each eighth one, Nested Slot Boxes took 7.880~ms (7.773--8.156) to refill the arena, against 35.209~ms (35.093--35.540) for Cxlalloc. Keeping a prefix instead gave 10.276~ms (10.098--10.480) and 5.621~ms (5.547--5.732), respectively. Random retention produced the same direction as periodic retention in all twelve rounds.
+
+\paragraph{Separating allocation from writing.}
+\textit{[Measured]} Cxlalloc had the shorter median paired call time in all 24 conditions (Equation~\eqref{equation:refill-time}). With every eighth page-sized object retained and A writing, calls took 3.201~ms (3.121--3.301) for Nested Slot Boxes and 0.909~ms (0.904--0.916) for Cxlalloc. Writing the replacements took 4.682~ms (4.592--4.914) and 34.297~ms (34.176--34.604), respectively. Nested Slot Boxes reused a median of 28,672 released starts and recorded zero median minor faults during this write. Cxlalloc reused zero and recorded 28,672. With a retained prefix, both reused 28,672 starts and recorded zero median write faults. When process C wrote in the periodic case, the corresponding median fault counts were 28,673 and 28,672. Reusing an offset need not reuse a writable mapping in a different process.
+
+\textit{[Measured]} Including the write favored Nested Slot Boxes over Cxlalloc in six conditions. In four of those six, A wrote the replacements and Nested Slot Boxes had the shortest median refill time among all seven configurations. In the other two, C wrote the replacements and nOS-V had the shortest median. Including the first batch and both checks left four conditions favoring Nested Slot Boxes over Cxlalloc, all at 4,096 bytes. The 600-byte producer results illustrate the boundary. With every eighth object retained, the median ratio fell from 1.39 for refill to 0.77 for six phases.
+
 \subsection{How do the same phases behave within one process?}
 
 \begin{table*}[t]

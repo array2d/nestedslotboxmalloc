@@ -2,7 +2,7 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/04-experimental-design.tex) · [Evaluation](../doc/overleaf/sections/05-evaluation.tex)
 
-The same two questions apply to eleven allocators. Seven allow another process to release a shared object. Four general-purpose heaps run as thread controls. Nested Slot Boxes participates in both groups with the same implementation. Read down a column within one group. Thread performance cannot establish cross-process performance.
+[Timed refill](#timed-refill-after-cross-process-release) measures the next batch at revision `582bdca`. The older [allocation through release](#allocation-through-release) and [position counts](#reuse-by-a-third-worker) use revision `78b704c`. Compare allocators within the same experiment. Seven support cross-process release. Four general-purpose heaps run as thread controls, with Nested Slot Boxes in both groups.
 
 ## Allocation through release
 
@@ -132,13 +132,103 @@ Cxlalloc uses [size classes](https://github.com/nwtnni/cxlalloc/blob/eba659a27eb
 | Microsoft mimalloc | 28,522 (28,506–28,522) | 28,072 (28,060–28,074) | 24,953 (24,948–24,960) |
 | jemalloc | 0 | 0 | 0 |
 
+## Timed refill after cross-process release
+
+**Where the survivors sit changes the result.** With one in eight 4,096-byte objects kept alive, the original producer refilled 28,672 objects in a median 7.880 ms with Nested Slot Boxes and 35.209 ms with Cxlalloc. Retaining the first 4,096 objects instead reversed the ranking at 10.276 and 5.621 ms. All four cases wrote the same 112 MiB.
+
+### Workload and estimators
+
+The [existing reuse driver](released-offset-reuse/main.cpp) runs this mode only for shared processes. Each trial starts with a fresh arena. A stays alive after creating and filling 32,768 objects. B verifies every byte and releases selected objects in ascending index order. A or a third process C allocates all replacements, then writes the full payload of each. B verifies all survivors and replacements using distinct markers. A, B and C use logical processors 0, 1 and 2. Only one worker is active per phase.
+
+- **None** releases all 32,768 objects. The three other layouts retain 4,096 and replace 28,672.
+- **Prefix** keeps the first 4,096. **Every eighth** keeps indices 0, 8, 16 and so on.
+- **Random** is a follow-up after the three deterministic layouts. Shuffle the indices with GNU C++ 11.4.0 `std::shuffle` and `std::mt19937` seeded by the round number (1 through 12). Sort the first 28,672 indices before release. All allocators receive the same sequence.
+
+Each worker times its phases with a monotonic clock between barriers. The measurements exclude worker creation, attachment, selection, barrier waits, offset matching and cleanup. The allocator order reverses in adjacent rounds and rotates between pairs.
+
+1. **Calls** adds B's release and the next writer's allocation time.
+2. **Refill** adds replacement writes to calls.
+3. **Six phases** also counts creation with the first write, the initial verification and the final readback.
+
+The table reports the median (25th–75th percentiles) of twelve paired ratios. Divide Cxlalloc's time by Nested Slot Boxes' time **in the same round** before summarizing. Values above 1 favor Nested Slot Boxes. Percentiles use linear interpolation at zero-based index `11 × p`. The ratio of marginal medians can differ.
+
+| Bytes | Survivors | Producer refill | Producer six phases | Third refill | Third six phases |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 23 | None | 0.31 (0.31–0.32) | 0.37 (0.37–0.38) | 0.33 (0.33–0.35) | 0.38 (0.37–0.39) |
+| 23 | Prefix | 0.31 (0.31–0.31) | 0.37 (0.37–0.38) | 0.33 (0.32–0.34) | 0.38 (0.37–0.39) |
+| 23 | Every eighth | 0.39 (0.39–0.40) | 0.42 (0.42–0.44) | 0.37 (0.37–0.37) | 0.41 (0.41–0.41) |
+| 23 | Random | 0.37 (0.37–0.37) | 0.41 (0.41–0.42) | 0.36 (0.35–0.36) | 0.40 (0.39–0.41) |
+| 600 | None | 0.38 (0.37–0.41) | 0.51 (0.48–0.53) | 0.48 (0.47–0.50) | 0.52 (0.50–0.55) |
+| 600 | Prefix | 0.40 (0.38–0.45) | 0.52 (0.50–0.54) | 0.48 (0.46–0.51) | 0.52 (0.51–0.54) |
+| 600 | Every eighth | 1.39 (1.37–1.42) | 0.77 (0.75–0.79) | 0.67 (0.65–0.68) | 0.62 (0.61–0.64) |
+| 600 | Random | 1.36 (1.32–1.41) | 0.75 (0.74–0.77) | 0.64 (0.63–0.65) | 0.61 (0.59–0.63) |
+| 4096 | None | 0.56 (0.54–0.58) | 0.89 (0.88–0.90) | 0.83 (0.82–0.84) | 0.91 (0.89–0.91) |
+| 4096 | Prefix | 0.55 (0.53–0.56) | 0.90 (0.89–0.90) | 0.83 (0.82–0.84) | 0.90 (0.89–0.92) |
+| 4096 | Every eighth | 4.45 (4.35–4.53) | 1.35 (1.34–1.36) | 1.34 (1.32–1.35) | 1.10 (1.08–1.12) |
+| 4096 | Random | 4.12 (3.94–4.25) | 1.34 (1.33–1.35) | 1.30 (1.29–1.32) | 1.07 (1.04–1.10) |
+
+Cxlalloc led on calls in all 24 conditions. Including writes put Nested Slot Boxes ahead of Cxlalloc in six, including the two 600-byte producer cases with dispersed survivors. Four remained ahead over six phases, all at 4,096 bytes. These conditions have no assigned production frequencies.
+
+### All seven shared allocators
+
+Median refill time in milliseconds for 4,096-byte requests. **Lower is faster.** All seven participate at every size and layout. Across 24 conditions, Nested Slot Boxes had the shortest median refill time in four and the shortest six-phase time in one.
+
+| Writer | Survivors | Nested Slot Boxes | Cxlalloc | Binary buddy | Lightning | Boost tree best fit | Boost sequential fit | nOS-V |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Producer | None | 11.505 | **6.392** | 13.072 | 36.105 | 17.060 | 14.916 | 13.234 |
+| Producer | Prefix | 10.276 | **5.621** | 11.552 | 31.506 | 15.079 | 12.704 | 11.666 |
+| Producer | Every eighth | **7.880** | 35.209 | 12.464 | 25.943 | 17.832 | 851.267 | 12.783 |
+| Producer | Random | **8.519** | 35.313 | 12.883 | 26.899 | 20.260 | 679.884 | 12.710 |
+| Third | None | 32.252 | **27.140** | 32.405 | 55.621 | 36.985 | 34.285 | 30.112 |
+| Third | Prefix | 28.555 | **23.672** | 28.370 | 48.547 | 32.319 | 29.979 | 26.261 |
+| Third | Every eighth | 26.331 | 35.036 | 29.408 | 44.967 | 27.239 | 867.285 | **21.005** |
+| Third | Random | 26.854 | 35.337 | 30.148 | 46.294 | 31.403 | 696.454 | **21.057** |
+
+### What the page counts mean
+
+For 4,096-byte requests with every eighth object retained, the table separates allocator calls and payload writes. Each duration is a median (25th–75th percentiles) in milliseconds. Counts are medians. A minor fault is a kernel event recorded for the worker by `getrusage`. It cannot establish how much resident memory a run added.
+
+| Writer | Allocator | Calls | Replacement write | Matching starts | Write minor faults |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Producer | Nested Slot Boxes | 3.201 (3.121–3.301) | 4.682 (4.592–4.914) | 28,672 | 0 |
+| Producer | Cxlalloc | 0.909 (0.904–0.916) | 34.297 (34.176–34.604) | 0 | 28,672 |
+| Third | Nested Slot Boxes | 3.324 (3.197–3.410) | 23.035 (22.777–23.264) | 28,672 | 28,673 |
+| Third | Cxlalloc | 0.965 (0.958–0.973) | 34.067 (33.921–34.216) | 0 | 28,672 |
+
+Cxlalloc's [large size class](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/size/large.rs#L38-L54) packs 128 page-sized objects into a 512 KiB slab. Every eighth object keeps 16 live per full slab. Its [remote free](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L366-L427) updates a counter and can claim a detached slab on the last release. Nested Slot Boxes exposes individual freed runs in nonempty boxes. With a retained prefix, both reused a median 28,672 starts and recorded zero median minor faults during producer writes. Reusing a starting position can save the producer work. Another process still has its own page tables.
+
+The host used 4 KiB pages and local coherent memory. The [C entry point](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc-static/src/lib.rs#L128-L155) sets the initial small heap size. Cxlalloc [maps local metadata, remote counters and data](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L134-L187) on demand for the large heap. Its [mapping library](https://github.com/nwtnni/shm/blob/05ce3a1d503e7fbf7806b350f95b532f2a14a1a8/src/backend.rs#L118-L168) supports optional page population. The tested entry point leaves it unset.
+
+For an independent mapping check, replace `4096` with `600` for the small-heap control. Keep traced runs out of the timing sample.
+
+```sh
+strace -f -y -e trace=mmap,madvise,mbind,munmap -e signal=SIGSEGV \
+  build/benchmark/released-offset-reuse/cxlalloc/process 4096 striped producer
+```
+
+In a diagnostic run at 4,096 bytes, each worker handled one access to a protected region and mapped a 1 GiB data extent plus its metadata. At 600 bytes neither worker needed that handler. Neither trace requested explicit huge pages or prepopulation. An extent mapping and a minor fault on a subsequent write are distinct events. We used no CXL hardware.
+
+### Source scope
+
+At the tested revisions, [Cxlalloc's core](https://github.com/nwtnni/cxlalloc/tree/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src) has 5,404 physical lines in 27 Rust files. Its C entry points add 230 Rust lines. The [Nested Slot Boxes header](https://github.com/array2d/nestedslotboxmalloc/blob/582bdca60cdfa7eed65485b2e2dd24fe4c3e6efb/include/nestedslotboxmalloc/nestedslotboxmalloc.h) has 851 lines and its C wrapper adds four. The separate blockmalloc dependency has 325 lines. These counts include comments, blank lines and conditional code. They exclude external dependencies from both core counts. Cxlalloc also implements recovery and region mapping. Line counts cannot measure how much code a particular request executes.
+
+### Interrupted trials and scope
+
+The consumer aborted in two third-writer attempts. Cxlalloc encountered this at 600 bytes with a prefix in round 7. Binary buddy encountered it at 4,096 bytes with random retention in round 10. Each timed out after 60 seconds at a barrier. We repeated each case 100 times in isolation without reproducing the abort. The cause remains unknown. We reran the interrupted samples, retaining twelve completed rounds per configuration. Excluding the affected round for every allocator in each condition left the winner and the direction of the Cxlalloc comparison unchanged. Diagnostic runs contribute no timings.
+
+**Independent integrity check.** A later integration test of the 4,096-byte random layout with the original producer (seed 1) stopped in the Cxlalloc adapter. A consumer detected byte 1,895 of replacement marker 50,147 as `F3` instead of `E3` in hexadecimal. Both the marker and the other bytes were intact. This was outside the timing dataset.
+
+After the workers exited, a separate two-process program wrote and checked 61,440 pages of 4,096 bytes per pass without calling any allocator under test. Across 100 passes, it recorded 98 byte differences in the original shared region and zero in a fresh shared anonymous region. A second comparison reproduced the same one-bit change at the same offset in 96 of 100 passes on the original region and zero times in 100 passes on a new shared memory file. This isolates a repeatable discrepancy in that region. It does not identify a hardware component or explain the two earlier interruptions. Treat the single-host results as exploratory pending independent replication.
+
+The timed observations came from the standalone experiment on revision `582bdca` using the same adapters. The integrated driver reproduces the protocol. The test exercises one refill, with one active worker at a time. It does not measure sustained concurrent churn.
+
 ## Protocol
 
-The two-level layout is `benchmark/<question>/<allocator>/`. [Allocation through release](allocation-through-release/main.cpp) and [released offset reuse](released-offset-reuse/main.cpp) each define one workload. Each second-level directory selects an adapter. Relative links let the refill experiment use exactly the same allocator code. Both questions share [worker creation, synchronization and byte checks](common/workload.hpp). The two Boost algorithms share the [Boost.Interprocess adapter](common/boost-interprocess.hpp). The four general-purpose heaps share the [process heap adapter](common/process-heap.hpp).
+The two-level layout is `benchmark/<question>/<allocator>/`. [Allocation through release](allocation-through-release/main.cpp) and [released offset reuse](released-offset-reuse/main.cpp) share the same allocator adapters. Each second-level directory selects an adapter. Both questions share [worker creation, synchronization and byte checks](common/workload.hpp). The two Boost algorithms share the [Boost.Interprocess adapter](common/boost-interprocess.hpp). The four general-purpose heaps share the [process heap adapter](common/process-heap.hpp).
 
-- The controller generates a mixed sequence once per observation with 32-bit xorshift, seed 123456789 and shifts left 13, right 17 and left 5. Each output modulo 13 indexes 8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048 and 4096 bytes, in that order. The other patterns request 23 or 600 bytes throughout.
+- The controller generates a mixed sequence once per observation with 32-bit xorshift, seed 123456789 and shifts left 13, right 17 and left 5. Each output modulo 13 indexes 8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048 and 4096 bytes, in that order. The two fixed sizes for allocation through release are 23 and 600 bytes. Timed refill also tests 4,096 bytes.
 - Each producer and the corresponding consumer cover the same consecutive index range. Producer index `i` runs on logical processor `i` and consumer index `i` on `(i + 1) % 16`. The 64-bit handoff value identifies one object. Its first four bytes store the full index and all remaining requested bytes contain the low byte of the index.
-- The controller uses a monotonic clock across the two barriers of each phase. No measured arena is warmed up. Timing includes page faults, offset conversion and synchronization. It excludes worker creation, attachment and teardown. Allocator order rotates one position per round. The timing schedule also rotates group sizes and requests.
+- In allocation through release the controller uses a monotonic clock across the two barriers of each phase. No measured arena is warmed up. Timing includes page faults, offset conversion and synchronization. It excludes worker creation, attachment and teardown. Allocator order rotates one position per round. The timing schedule also rotates group sizes and requests.
 - The test host ran Ubuntu 22.04.5 on Linux 6.8.0-149-generic with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 use `-O3 -march=native -DNDEBUG`. Cxlalloc uses Rust 1.88.0 and its release profile. All shared tests use local coherent memory.
 - Each shared implementation receives an **8 GiB** range or initial heap argument. Per-processor 2 MiB pages across the mixed size classes in nOS-V can exceed 128 MiB. The next legal nested Body size is 8 GiB. The test does not fill this range or equalize resident memory. Thread-only heaps follow their native growth policy.
 
@@ -162,11 +252,16 @@ bash benchmark/prepare.sh
 python3 benchmark/run.py build
 python3 benchmark/run.py measure
 python3 benchmark/run.py check
+python3 benchmark/run.py summarize
 ```
 
 Run the first two steps once. Rebuild after changing source. Measurement replaces [results.csv](results.csv) only after the entire matrix validates. The check command also works on macOS without the benchmark dependencies. It verifies the adapter sets, exact schedule, total times, sample counts and reuse bounds. It rejects missing, duplicated or out-of-order observations.
 
-The file contains 1,296 timing observations and 216 refill observations. Group rows by question, execution mode, allocator, worker count, request size and retention stride. Zero request bytes denotes the mixed trace, zero stride releases all objects and blank fields are inapplicable. For each timing row compute `1000 × objects / total_nanoseconds`. Sort the twelve rates and take the median of each half for the quartiles. The refill fraction is `reused_positions / replacements`.
+[results.csv](results.csv) contains 3,528 completed samples. Keep the `revision` and the workload together when grouping rows. A fresh measurement records the current checkout revision. Preserve the published file before measuring a different build.
+
+- **1,296 four-phase rows** use `allocation-through-release`. Zero request bytes selects the mixed trace. Compute `1000 × objects / total_nanoseconds` in millions of objects per second. Take the median of each half of the sorted rates for quartiles.
+- **216 position-only rows** use `released-offset-reuse` with an empty `writer`. A zero `retain_every` releases the entire batch. The position match fraction is `reused_positions / replacements`.
+- **2,016 timed rows** reuse `released-offset-reuse` with `writer` set to `producer` or `third`. Group by `layout`, request size and writer. The six durations in order are `create_nanoseconds`, `verify_nanoseconds`, `release_nanoseconds`, `allocate_nanoseconds`, `write_nanoseconds` and `readback_nanoseconds`. Refill sums only release, allocation and write time. Each phase has a matching `_minor_faults` column. `total_nanoseconds` sums the six durations. Pair allocators by `round`.
 
 ## Earlier experiments
 

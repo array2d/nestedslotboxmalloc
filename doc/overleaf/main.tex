@@ -1,4 +1,5 @@
-\documentclass[sigplan,10pt,review,anonymous,nonacm,balance=false]{acmart}
+\PassOptionsToClass{balance=false}{acmart}
+\documentclass[sigplan,10pt,review,anonymous,nonacm]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
 \usepackage{tikz}
@@ -13,8 +14,8 @@
 \begin{abstract}
 A shared-memory allocator must let one process release another process's object without losing track of traversals that still use its metadata.
 Nested Slot Boxes stores two bitmaps per leaf outside application data, skips leaves using a free-prefix bound and closes an empty child's entrance before returning its parent slot.
-\textit{[Measured]} On one Linux host with sixteen producers followed by sixteen consumers, combined allocation and release throughput for mixed requests rose from 9.305 to 11.702 million objects per second against an intermediate implementation, with a median paired gain of 9.5\%.
-Including writes and verification, the paired interval included zero, and the full-batch median for 600-byte objects fell by 2.7\%.
+\textit{[Measured]} In an exploratory study on one Linux host, Cxlalloc led on median release and reallocation time in all 24 conditions, but including writes gave Nested Slot Boxes $4.45\times$ its throughput when the original producer refilled a batch with every eighth 4,096-byte object retained.
+Counting both batches and checks reduced the ratio to 1.35, and concentrating the same survivors in a prefix reversed the ranking.
 \end{abstract}
 \keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
 \maketitle
