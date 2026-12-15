@@ -1,126 +1,49 @@
 \section{Experimental design}\label{section:experiments}
 
-We separate three sets of measurements. The paired experiment in Section~\ref{section:paired-design} evaluates the current search and release paths against an intermediate implementation. The seven-allocator comparison uses the earlier implementation at revision \texttt{78b704c}. Archived capacity and replacement experiments use a smaller arena. We do not combine runs across these sets.
+\subsection{One fixed live set, two survivor layouts}
 
-\subsection{Capacity at a common budget}\label{section:budget}
+\textit{[Measured protocol]} A coordinator starts three processes in one arena. Writer A allocates the initial batch and fills each requested byte. A consumer reads every word back, then releases the short-lived objects. Writer C refills these holes or obtains space elsewhere. A and C alternate on subsequent refills. All three processes stay alive. Pipes separate phases, so the measurements concern ownership handoff without concurrent mutators.
 
-\textit{[Measured]} We ran all capacity and timing experiments below on the Linux machine in Section~\ref{section:systems}. The capacity test compares the two configurations that accept an explicit external metadata budget. A single allocation stream fills a 128~MiB Body. Each allocator receives 8,388,882 additional bytes. This is the binary buddy's reported requirement at an eight-byte unit and includes the 2,192-byte prefix for Nested Slot Boxes. We also test a smaller Head with a 4~MiB pool. We build the C11 allocator with \texttt{-O3 -DNDEBUG} and both probes with \texttt{-O2} and assertions enabled.
+\textit{[Measured protocol]} The mixed batch contains 4,096 requests of 512 bytes, 3,456 of 600 bytes, 512 of 4,096 bytes and 64 of 32,768 bytes, in that order. These sum to 8,128 objects and 8,365,056 requested bytes. The single-size workloads contain 16,384, 13,952 and 2,048 objects for 512, 600 and 4,096 bytes respectively. For each size group of $n$ objects we keep an additional $n/64$ objects per refill. Earlier survivors stay live. \emph{Prefix} takes the first eligible indices. \emph{Random} samples uniformly without replacement from the same eligible set. Both preserve index order when refilling. After round $t$ the retained fraction is $t/64$, reaching $1/8$ after eight refills.
 
-Each run requests one fixed length until failure, keeps every successful allocation live, checks bounds and overlap in eight-byte units, then releases and reuses the first offset. Three repetitions gave identical counts. The checker is outside the budget. This experiment measures addressable capacity without touching application bytes. It has no concurrency, random input or timing claim.
+The driver replays the same indices for each allocator. The original runs used saved permutations from the macOS C++ library. The replay implements that forward shuffle with the same Mersenne Twister seeds and checks survivor fingerprints. Every write repeats a generation-and-index identifier over the requested words. After each batch the consumer verifies all live words, including old survivors. The coordinator checks alignment and disjointness of requested intervals and records a fingerprint of the survivor mask. A complete trial drains the arena and checks each worker's exit status.
 
-\subsection{Shared arenas and process heaps on one host}\label{section:systems}
+\subsection{Three distinct measurements}
 
-\textit{[Measured]} We ran the comparisons on Ubuntu 22.04.5, Linux 6.8.0-149-generic, with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 used C11 and GNU C++17 with \texttt{-O3 -march=native -DNDEBUG}. Rust 1.88.0 used the Cxlalloc release profile, native target and default features. All participants use the same machine's coherent memory. We make no inference about multi-host Compute Express Link (CXL) performance.
+\paragraph{Completion and peak charge.}
+Each budget trial runs as a fresh Linux control group containing the coordinator and the three workers. We set \nolinkurl{memory.max}, disable swap for this group and enable group termination on exhaustion. The primary outcome is completion of the initial batch, eight refills, verification and teardown. We retain partial observations and the service outcome on an out-of-memory kill. The peak is the last sampled \nolinkurl{memory.peak} through verification. It includes newly charged shared pages, private memory, metadata and kernel charges. It excludes uncommitted address reservations and can exclude pages already charged elsewhere.
 
-\textit{[Cited]} Each sample starts a new executable. Seven configurations permit a consumer process to free a producer's object. Each receives an 8~GiB address range or initial heap argument. The mixed trace spans several size classes. At sixteen workers, nOS-V can reserve a separate 2~MiB page per processor and class~\cite{nosvcode}. At $N=64$ we chose the next legal Body size above 128~MiB for all seven configurations (Equation~\eqref{equation:span}).
-\begin{description}
-\item[Nested slot boxes.] An 8~GiB Body and a separate Head with a 4~MiB record pool. The allocator returns a Body offset.
-\item[Binary buddy.] We use Paskalev's \nolinkurl{buddy_alloc} with an eight-byte unit, as in the capacity test. We pin revision \texttt{a217813f7b51}. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
-\item[Boost.Interprocess.] Each 1.74.0 managed external buffer holds records and objects together in 8~GiB. We test \nolinkurl{rbtree_best_fit} and \nolinkurl{simple_seq_fit} with \nolinkurl{mutex_family} and segment handles~\cite{boost}.
-\item[Cxlalloc.] Each process registers its own identifier against a common heap name using the C interface at \texttt{eba659a27ebd} and the \texttt{shm} backend~\cite{cxlalloc}. We use the allocator's pointer and offset conversions. The 8~GiB argument sets the initial small heap. Other mappings can grow.
-\item[Lightning extract.] The allocator at \texttt{15ac77b54fbb} uses an 8~GiB allocatable range after its store header, a shared lock and per-process undo logs~\cite{lightning,cxlalloc}. We reduce the fixed entry count from 40,000,000 to 65,536, limit initialization to 40 free-list heads and avoid forming a pointer from a negative buddy index. We retain logging. These are results for that adapted extract.
-\item[nOS-V extract.] We build the original page and slab allocators at \texttt{f6ac6d3eb64b} with the native processor caches. Each pinned worker passes its processor number and supplies the request size on release. Workers inherit one mapping and exchange offsets. The scheduler is outside this test~\cite{nosv,nosvcode}.
-\end{description}
-The same address range does not imply the same metadata budget or resident memory. The rate comparisons measure complete call paths. Only Section~\ref{section:budget} fixes both budgets.
-
-\subsection{Cross-process release without reuse}\label{section:protocol}
-
-\textit{[Cited]} Cxlalloc assigns a slab to an owner. Its C interface initializes a thread-local allocator. An owner can return a block to its local bitmap. A different thread updates the slab's remote counter~\cite{cxlalloc}. The pinned C interface and build features expose no switch to disable owner-local allocation. We retain the default recovery features and distinct thread identifiers. We control which operations each process may perform in all seven shared configurations.
-
-\textit{[Measured]} In our primary experiment, each sample starts with a fresh arena and two disjoint groups of $p$ processes, where $p\in\{1,8,16\}$. Only one group operates at a time. For example, $16\to16$ uses 32 worker processes, with at most 16 active in a phase. Each producer $i$ is pinned to logical processor $i$ and each consumer $i$ to $(i+1)\bmod16$, starting at zero. Each pair covers a consecutive range of $32{,}768/p$ positions. The controller maps a shared offset array and waits for every process to attach. All processes remain alive through the final release.
-
-Each sample uses 32,768 requests. The two fixed lengths are 23 and 600 bytes. For the mixed workload the controller generates one sequence with seed 123456789 before creating workers. All configurations and process counts use that same sequence.
-
-\textit{[Cited]} The 32-bit xorshift generator updates the word by exclusive-or with successive shifts left by 13, right by 17 and left by 5. Each output modulo 13 indexes the following ordered list of byte requests.
-\[
-\begin{gathered}
-8,\ 23,\ 64,\ 128,\ 256,\ 504,\ 505,\\
-512,\ 513,\ 600,\ 1024,\ 2048,\ 4096.
-\end{gathered}
-\]
-
-\textit{[Measured]} Four phases run in order. Each has a process-shared barrier at entry and exit.
-\begin{enumerate}
-\item Producers allocate all objects, storing a 64-bit offset or segment handle for each position.
-\item Producers fill each requested byte with the low byte of the index, then write the full 32-bit index in the first four bytes.
-\item Consumers reconstruct the expected contents and verify every byte. Any mismatch fails the run.
-\item Consumers release all objects. No subsequent allocation is allowed in that arena.
-\end{enumerate}
-
-\textit{[Derived]} Let $A$ and $F$ be the sets of allocation and release calls for the measured objects. Each object has distinct allocating and releasing processes, and
-\begin{equation}\label{equation:no-reuse}
-\max_{a\in A} t_{\mathrm{end}}(a)
-<
-\min_{f\in F} t_{\mathrm{start}}(f).
+\paragraph{Payload footprint.}
+For a page size $p$ and a live object's offset $o$ and requested bytes $r$, let $P(o,r)$ contain the page numbers from $\lfloor o/p\rfloor$ through $\lfloor(o+r-1)/p\rfloor$. Write $L_j$ for the set of live objects at batch $j$. The cumulative footprint in bytes is
+\begin{equation}\label{equation:union}
+U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
 \end{equation}
-This ordering rules out reuse of released objects during a sample. An allocator can still use a private descriptor or draw fresh blocks from a slab it owns. A remote release counts when the call returns. Eventual reclamation of a slab is outside this definition.
+We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
 
-\textit{[Measured]} In the seven-allocator comparison each configuration runs twelve times without an in-arena warm-up. Allocator order rotates one position per round. We also rotate process counts and request patterns. The controller uses a monotonic clock across each pair of barriers. The total includes all four phases, page faults during those phases, offset conversion, verification and synchronization. It excludes process creation, attachment and teardown. We report allocation and release separately using the first and fourth intervals. For the combined allocator rate we divide 32,768 by the sum of those two intervals in each sample. Section~\ref{section:fresh-results} gives the results.
-
-\subsection{Paired search and release experiment}\label{section:paired-design}
-
-\textit{[Measured]} We kept the hardware, compiler flags, processor assignment, request generator, four phases and 32,768-object batch of Section~\ref{section:protocol}. Both builds used $N=64$, an 8~GiB Body and a 4~MiB record pool. Both already skipped busy candidates and reclaimed empty boxes during release. The reference scanned bitmaps, checked all other access records at closure and used recursive lookup. The revision added the leaf bound, scanned registered records only and retraced an explicit path. The experiment measures their joint effect. It cannot isolate any one change.
-
-We alternated the order of the two builds over 36 pairs for each group size and request pattern. Within a round the group sizes were 1, 8 and 16, each with mixed, 23-byte and 600-byte requests in that order. Each executable started with a fresh arena. The paired study uses the same four intervals as the earlier comparison. A paired observation always compares the same round, phase selection, request pattern and group size.
-
-\paragraph{Sensitivity and saturation.}
-\textit{[Measured]} In a separate sweep we reserved the high end of each legal Body to leave 128~MiB available at every fan-out. We ran eight timing pairs and three separately instrumented pairs per case. A counter records words examined during free-run search and prefix location, including locked rechecks. It excludes child masks and empty-box checks. A second diagnostic filled an 8~GiB Body with 262,144 objects of 32~KiB each. After writing and checking the bytes, workers replaced objects with the Body protected against writes. Each sample covered four passes, with contiguous or interleaved assignments. We used four rounds per build, compiling this C11 diagnostic with \texttt{-O3 -pthread}.
-
-\subsection{What can a third worker reuse?}\label{section:refill}
-
-\textit{[Measured]} In a separate untimed test, three workers on logical processors 0, 1 and 2 stay alive until completion. The first allocates and writes 32,768 objects of 23 or 600 bytes each. The second checks every byte and releases all objects, or keeps every 64th or every eighth object starting at index zero. The third allocates one same-size replacement per release while all survivors remain live. It fills each replacement with a distinct marker, checks every survivor and replacement and then releases them.
-
-\textit{[Derived]} Let $D$ be the set of released starting positions and $R$ the set of replacement starts. We report $|D\cap R|$ and define the fraction reused as
-\begin{equation}\label{equation:refill}
-\rho=\frac{|D\cap R|}{|D|}.
+\paragraph{Time per replacement.}
+For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
+\begin{equation}\label{equation:time}
+T=\frac{\sum_{t=1}^{8}(F_t+A_t+W_t)}{\sum_{t=1}^{8}n_t},\qquad
+T_v=T+\frac{\sum_{t=1}^{8}V_t}{\sum_{t=1}^{8}n_t}.
 \end{equation}
-This measures placement in a single refill. A different starting position does not establish a leak. We repeat each condition three times.
+Verification reads survivors too. Neither metric includes the initial batch, analysis, teardown or process creation. A separate control repeats the write immediately on the same addresses and samples per-process minor faults with \nolinkurl{getrusage} around each phase.
 
-\paragraph{Post hoc comparison.}
-After examining the refill results, we asked how the throughput ranking changes if a third process must recover every released starting position in its next batch. We select configurations with $\rho=1$ in each of the 18 process trials (two sizes, three retention policies and three repetitions). We then rank their median four-phase rates separately for each group size and request pattern in Section~\ref{section:protocol}. The refill trials contribute no time to these rates. We retain all seven configurations in the primary comparison.
+\subsection{Systems and comparison boundaries}\label{section:systems}
 
-\subsection{Thread controls}\label{section:thread-controls}
+\textit{[Measured protocol]} The Linux host has an Intel Core i9-9900KF with eight cores, sixteen hardware threads and 4,096-byte pages. It runs Ubuntu 22.04.5 and Linux 6.8.0-149. Workers can migrate. We used GNU C and C++ 11.4 with \nolinkurl{-O3 -march=native -DNDEBUG}, 64-bit offsets and 64-bit payload words. Cxlalloc used a previously built Linux release library from revision \texttt{eba659a2}, linked after a checksum check. The adapters use ordinary local shared memory, with page population disabled. Cxlalloc makes its own reservations. The others draw shared mappings from a 7~TiB virtual reservation.
 
-\textit{[Measured]} We repeat both tests with separate threads in one process for glibc malloc 2.35, gperftools TCMalloc 2.9.1 (minimal library), Microsoft mimalloc 3.7.2, jemalloc 5.2.1 and Nested Slot Boxes. We check the library supplying both allocation and release before running a process heap. The threads use the same processor assignments, requests, byte checks and phase barriers. Process heaps pass addresses and grow under their native policies. These controls cannot establish cross-process performance. The Nested Slot Boxes control uses the same shared allocator with no private cache.
+\textit{[Measured protocol]} The common range or initial heap argument is 128~MiB. Nested Slot Boxes at \texttt{27331229} uses $N=64$, a separate Body and a 4~MiB pool plus the Head prefix. Cxlalloc uses the shared-memory backend and its own heap growth policy. This argument cannot equalize physical consumption. The control-group limit is the common constraint.
 
-\subsection{Historical controls with reuse}\label{section:reuse-controls}
+Binary buddy uses external metadata, an eight-byte minimum block and a process-shared mutex~\cite{buddy}. The inherited mapping preserves its pointers. Both Boost.Interprocess policies use a managed external buffer~\cite{boost}. We run the extracted Lightning allocator with its logging path~\cite{lightning}. The adapter reduces the object table to 65,536 entries and corrects two out-of-range indices. We exclude store lookup and sealing. These configurations compare allocation services with different guarantees.
 
-Earlier measurements cover the six shared configurations other than nOS-V, each with a 128~MiB arena or initial heap. They allow applications to recycle storage. They use different process counts and timers and relax Equation~\eqref{equation:no-reuse}. Each worker $i$ in the mixed replacement control generates its own trace with seed $123456789+i$.
+\subsection{Provenance and statistics}\label{section:provenance}
 
-\textit{[Measured]} For replacement, $p\in\{1,2,4,8,16\}$ workers share 1,024 positions equally. Each worker fills its positions, warms up for 8,192 requests and waits for a common start signal. A worker checks both endpoints of 16 live objects, releases them individually, allocates 16 replacements individually and marks their endpoints. Workers repeat their own traces. Each fixed-count sample completes 262,144 replacements in total. A monotonic timer runs from the parent's start signal to the last worker's finish timestamp. Final verification and cleanup follow the timer. Workers can run on logical processors 0--15. Each worker releases its own allocations. A replacement counts one release and one allocation.
+\textit{[Measured protocol]} In \nolinkurl{benchmark/results.csv}, select \nolinkurl{shared-lifetime}. The experiment, allocator, size, layout, seed, limit and round identify each observation. Round zero is the initial fill. The recorded mixed workload uses zero as its size code. We use these samples.
+\begin{itemize}
+\item \textbf{Budget.} Mixed, both layouts, all six implementations. Seeds 101--112 at 32, 64 and 128~MiB, then 121--132 at 32 and 128~MiB. Each series shuffles its cases independently.
+\item \textbf{Six.} Seeds 301--312, four workloads, random retention, six implementations, no imposed memory limit.
+\item \textbf{Paired.} Seeds 101--132, four workloads and both layouts, Nested Slot Boxes and Cxlalloc, no imposed limit. The macOS comparison retains the mixed random subset in a separate series.
+\item \textbf{Rewrite.} Seeds 113--132, mixed and 4,096 bytes, both layouts, the same two allocators, 128~MiB. These trials add instrumentation and a second write.
+\end{itemize}
 
-\textit{[Measured]} For handoff we pin a producer to logical processor 0 and a consumer to logical processor 1. The producer fills 64 objects of a single length with a deterministic byte pattern and sends 64 eight-byte offsets in one pipe write. The consumer verifies every byte. Either the consumer releases the objects before acknowledging the batch, or the producer releases them after the acknowledgment. The next batch waits for both steps. Each run warms up for 4,096 objects and times 262,144 verified transfers from the first timed allocation through the last acknowledgment and release. The four lengths are 23, 504, 505 and 600 bytes. This protocol isolates a change of releasing process while retaining the same messages. The producer and consumer take turns, so allocator calls do not overlap.
-
-\textit{[Measured]} We rotate the six configurations by one position per round for twelve rounds. Each appears twice in each position. Handoff also rotates the size order and reverses the order of release policies after six rounds. Setup, process creation and teardown fall outside both timers.
-
-\subsection{Sensitivity to duration and occupancy}\label{section:controls}
-
-\textit{[Measured]} The fixed-count window can be short for a fast allocator. For a separate experiment we give all sixteen workers a common deadline two seconds after the start. Each checks the clock after every 1,024 replacements and reports its completed count and finish time. We divide their combined count by the actual interval through the final finish. We repeat this experiment with 1,024 and 16,384 total positions (64 and 1,024 per worker). The request trace, checks, groups of 16 and warm-up stay fixed. Each of six rounds rotates allocator order and alternates which position count runs first. The live bytes vary with size and placement.
-
-\paragraph{Implementation control.}
-We also use a paired study of two versions of Nested Slot Boxes on the same host. Both have compact leaves. One serializes operations with a Head mutex and maintains capacity summaries. The other uses box locks, access records and a different search order. The C11 driver uses \texttt{-O3 -DNDEBUG}, the same mixed trace, 8,192 warm-up requests per worker and 1,048,576 timed replacements in groups of 16. The order alternates for 14 rounds per worker count and occupancy policy. This comparison estimates the combined change. It cannot isolate the effect of the lock bit.
-
-\subsection{Estimators and provenance}\label{section:provenance}
-
-\textit{[Derived]} Run $j$ completes $n_j$ operations in $t_j$ nanoseconds. Its rate in millions of operations per second is
-\begin{equation}\label{equation:statistics}
-x_j=1000n_j/t_j.
-\end{equation}
-We sort rates within each configuration. Tables give the median and the medians of the lower and upper halves, excluding the central value for an odd sample count. We report rates to three decimal places and compute ratios before rounding. The quartiles describe run variation.
-
-\textit{[Derived]} For reference and revised rates $x_i$ and $y_i$ in pair $i$, we distinguish the change in marginal medians $\Delta$ from the median of paired changes $\tilde d$. With $d_{(i)}$ in ascending order, we use
-\begin{equation}\label{equation:paired}
-\begin{aligned}
-\Delta &= 100\left(\frac{\operatorname{med} y}{\operatorname{med} x}-1\right),\\
-d_i &= 100(y_i/x_i-1),\quad \tilde d=\operatorname{med} d,\\
-\mathcal I_{36} &= [d_{(12)},d_{(25)}].
-\end{aligned}
-\end{equation}
-
-For independent pairs from a stable continuous distribution the central interval covers the population median change with probability $1-2\sum_{j=0}^{11}\binom{36}{j}2^{-36}\simeq0.971$. This is the narrowest symmetric rank interval reaching 95\% for 36 pairs. Intervals are pointwise. Scheduling can correlate rounds, and we apply no correction for multiple comparisons.
-
-\textit{[Measured]} The file \nolinkurl{benchmark/results.csv} contains 1,296 timing observations and 216 refill observations. Seven process configurations and five thread controls each contribute twelve rounds at three group sizes and three request patterns, plus three refill rounds at two sizes and three retention policies. A request length of zero selects the mixed trace. The timing rows record the four intervals and their sum. Refill rows record replacement and matching counts.
-
-\textit{[Measured]} The paired study uses 648 local observations in \nolinkurl{paired-timings.csv}. The SHA-256 prefixes of the reference and revised headers are \texttt{656a9d177b9b} and \texttt{c1429ad0de74}. The revised header differs from commit \texttt{abc567b} only in whitespace on a blank comment line. The two sweep logs are \nolinkurl{widths-time.csv} and \nolinkurl{widths-search.csv}. The saturation diagnostic uses \nolinkurl{full-arena.csv}. These local logs and the intermediate reference header are outside the public comparison dataset.
-
-\textit{[Cited]} The historical controls and capacity data remain available in the benchmark directory at revision \texttt{953d2d0d2f3c}. The archived driver and data cover 360 fixed-count replacements, 576 handoff runs, 72 duration controls, 280 measurements of the synchronization change and 72 capacity observations. These samples do not enter the current medians.
+We report trial medians, inclusive quartiles or observed ranges. For each paired seed we compute $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ and take the median of the resulting percentages. We show order statistics 10 and 23 of 32 to describe between-seed spread. A positive value favors Nested Slot Boxes. A prefix seed repeats the same placement pattern. Reused seeds across series do not constitute independent evidence.

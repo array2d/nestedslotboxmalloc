@@ -1,4 +1,5 @@
-\documentclass[sigplan,10pt,review,anonymous,nonacm,balance=false]{acmart}
+\PassOptionsToClass{balance=false}{acmart}
+\documentclass[sigplan,10pt,review,anonymous,nonacm]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
 \usepackage{tikz}
@@ -7,16 +8,16 @@
 
 \begin{document}
 \setlength{\emergencystretch}{2em}
-\title[Nested Slot Boxes]{Nested Slot Boxes: A Hierarchical Bitmap Allocator for Process-Shared Memory}
+\title[Nested Slot Boxes]{Nested Slot Boxes: Cross-Process Page Reuse under a Fixed Memory Budget}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-A shared-memory allocator must let one process release another process's object without losing track of traversals that still use its metadata.
-Nested Slot Boxes stores two bitmaps per leaf outside application data, skips leaves using a free-prefix bound and closes an empty child's entrance before returning its parent slot.
-\textit{[Measured]} On one Linux host with sixteen producers followed by sixteen consumers, combined allocation and release throughput for mixed requests rose from 9.305 to 11.702 million objects per second against an intermediate implementation, with a median paired gain of 9.5\%.
-Including writes and verification, the paired interval included zero, and the full-batch median for 600-byte objects fell by 2.7\%.
+When one process releases objects and another replaces them, the cost of writing new pages can outweigh the cost of allocation.
+Nested Slot Boxes exposes free runs in shared bitmaps, so another process can reuse holes beside live objects without waiting for the original writer.
+\textit{[Measured]} With a 32~MiB process-group limit and randomly dispersed survivors, Nested Slot Boxes completed 24 of 24 mixed-size trials and Cxlalloc completed none on one Linux host.
+Both completed all 24 trials with survivors concentrated at the front of each size group, and Cxlalloc then refilled faster in a separate uncapped test.
 \end{abstract}
-\keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
+\keywords{shared memory, dynamic storage allocation, object lifetimes, page reuse}
 \maketitle
 
 \input{sections/01-introduction}

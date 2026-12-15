@@ -1,9 +1,9 @@
 #define _GNU_SOURCE
-#ifdef __linux__
 #include <sys/mman.h>
-#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
 #endif
 
 #include <pthread.h>
@@ -16,6 +16,42 @@
 #define BLOCKMALLOC_IMPLEMENTATION
 #define NESTEDSLOTBOXMALLOC_IMPLEMENTATION
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+
+static void check_remote_hole_reuse(void) {
+    const unsigned count = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+    size_t body_size = 8 * count * count;
+    size_t head_size = nestedslotboxmalloc_metadata_size(65536);
+    void *head = mmap(NULL, head_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    if (head == MAP_FAILED || nestedslotboxmalloc_initialize(head, head_size, body_size, NESTEDSLOTBOXMALLOC_SEPARATE))
+        abort();
+    uint64_t occupied = nestedslotboxmalloc_allocate(head, body_size - 8 * count);
+    uint64_t offsets[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+    if (occupied == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) abort();
+    for (unsigned index = 0; index < count; ++index) {
+        offsets[index] = nestedslotboxmalloc_allocate(head, 8);
+        if (offsets[index] == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) abort();
+    }
+    if (nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) abort();
+    uint64_t hole = offsets[count / 2];
+    for (unsigned step = 0; step < 2; ++step) {
+        pid_t participant = fork();
+        if (participant < 0) abort();
+        if (!participant) {
+            if (step == 0) nestedslotboxmalloc_free(head, hole);
+            else if (nestedslotboxmalloc_allocate(head, 8) != hole) abort();
+            _exit(0);
+        }
+        int status;
+        if (waitpid(participant, &status, 0) != participant || status) abort();
+    }
+    for (unsigned index = 0; index < count; ++index) {
+        if (nestedslotboxmalloc_allocated_size(head, offsets[index]) != 8) abort();
+        nestedslotboxmalloc_free(head, offsets[index]);
+    }
+    nestedslotboxmalloc_free(head, occupied);
+    nestedslotboxmalloc_destroy(head);
+    munmap(head, head_size);
+}
 
 static void check_leaf_search(void) {
     enum { slots = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, leaf = 8 * slots };
@@ -759,7 +795,7 @@ static void check_reclamation_waits_for_readers(unsigned protected_index) {
         parent->inline_leaves[0].free_mask[0] != UINT64_MAX) abort();
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     context.access = reader;
-    if (nestedslotboxmalloc_allocate_slots(&context, &parent->inline_leaves[0], 1, &parent->leaf_prefix[0]) != -1 ||
+    if (nestedslotboxmalloc_claim_shared_run(&context, &parent->inline_leaves[0], 1, &parent->leaf_prefix[0]) != -1 ||
         !context.contended || parent->inline_leaves[0].free_mask[0] != UINT64_MAX) abort();
     uint64_t other = nestedslotboxmalloc_allocate(head, 8);
     if (other != 512 + 504 || nestedslotboxmalloc_allocated_size(head, other) != 8) abort();
@@ -805,6 +841,7 @@ static void check_owner_death(bool pool) {
 #endif
 
 int main(int argc, char **argv) {
+    check_remote_hole_reuse();
     check_slot_count();
     check_leaf_search();
     if (argc > 3) { printf("usage: %s [threads 1..254] [iters>=1]\n", argv[0]); return 2; }

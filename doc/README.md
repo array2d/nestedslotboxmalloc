@@ -1,0 +1,62 @@
+# Nested Slot Boxes documentation
+
+[Cross-Process Page Reuse under a Fixed Memory Budget](overleaf/main.tex) asks when a new writer can use pages already touched by an earlier writer. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
+
+## Reading paths
+
+- **Using the allocator.** Start with [the C example](../tutorial/01_basic.c), the [two layouts](../README.md#choose-a-layout) and the [lifetime contract](../README.md#share-an-object-safely). The [animations](../README.md#allocation-and-release-in-motion) cover four allocations and three releases. [Their generator](gif/generate.py) lives beside them.
+- **Understanding the algorithm.** Read the [motivation](overleaf/sections/01-introduction.tex), [slot geometry and first-refill model](overleaf/sections/02-model-and-representation.tex) and [shared-run protocol](overleaf/sections/03-allocation-isolation-and-failure.tex). Follow the [header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) from `nestedslotboxmalloc_enter_open_child` to `nestedslotboxmalloc_claim_shared_run` and `nestedslotboxmalloc_release_slots`.
+- **Checking the evidence.** Start with [experimental design](overleaf/sections/04-experimental-design.tex) and [evaluation](overleaf/sections/05-evaluation.tex). Use the [benchmark commands](../benchmark/README.md#reproduce-and-verify), [recorded observations](../benchmark/results.csv) and [comparison with Cxlalloc](../benchmark/cxlalloc-vs-nestedslotboxmalloc.md) to check the measurements.
+- **Assessing scope.** Read [related work](overleaf/sections/06-related-work.tex), [limitations](overleaf/sections/07-limitations.tex), [conclusion and artifact disclosure](overleaf/sections/08-conclusion.tex) and [references](overleaf/sections/09-references.tex).
+
+## What counts as reuse?
+
+The same offset can reappear, a different offset can occupy a previously written page, or a fresh page can carry a replacement. The first two cases can overlap. Counting matching starts alone misses page sharing. Summing payload pages misses metadata and private mappings. The study measures matching starts, the union of payload pages, peak group charge and completion separately.
+
+![Median peak group charge during the initial fill and eight refills](overleaf/extra/page-reuse.svg)
+
+The curves come from the first twelve 128 MiB trials per configuration. The dotted 32 MiB line marks the budget used in a separate experiment. A trial with a smaller limit can end before a point on the plotted line. See [the graph source](overleaf/page-reuse.tex).
+
+## How the Head stores leaves
+
+Each leaf stores two $N$-bit maps in $N/4$ bytes. Only bit zero of the first word of the start map acts as the box lock. A run spanning several words still takes one lock.
+
+At $N=64$, a 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
+
+Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. When the last leaf in a group is detached, the group returns to the pool for either role. No pool split is fixed at initialization.
+
+In general a pool record holds $6N$ bytes. A level-two box stores the first $\min(N/4,16)$ leaves inline and groups the rest into pages of up to 24 leaves. Total Head space includes the root, block headers, access records and unused positions in each page.
+
+A new leaf allocates from the high end, leaving a single free interval at the low end. Its parent uses one spare byte per leaf to bound the length of that interval. A search can skip an undersized leaf before entering it. Under the leaf lock, the allocator checks the boundary word to locate the actual end. The first release can create a hole, so subsequent searches use the full bitmap until that leaf is rebuilt.
+
+## What an operation locks
+
+Each operation borrows one of 32 shared access records. The most recent offset guides searches at every level. A separate offset protects the current path. Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
+
+Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex. [blockmalloc lock operations](https://github.com/array2d/blockmalloc/blob/v0.2.1/include/blockmalloc/lock.h) implement the shared mutexes, packed slot locks and wait loop. Nested Slot Boxes selects the record and box, publishes protected offsets and decides when an empty box can be detached.
+
+A lookup walks down the tree once. Release retraces the path only when a box becomes empty. An empty non-root box stops accepting allocations. Release closes its entrance, then checks only access records that have ever been borrowed. Registration lasts until the arena is destroyed, so a fully used arena still checks up to 31 other records. Release waits for traversals whose protected offsets fall inside the closing box. Its parent slot stays reserved during this wait. The worker then locks the parent, detaches the child and restores the slot. This repeats up the path until a nonempty box or the root is reached. A suspended traversal can delay recycling. There is no bound on wait time.
+
+## Geometry and figures
+
+![Head metadata and Body intervals](overleaf/extra/slot-tree.svg)
+
+[The slot tree](overleaf/slot-tree.tex) distinguishes blue metadata from orange payload. The [node pool](overleaf/node-pool.tex) shows how multiple leaf descriptions share records.
+
+![Example mapping with the Head at the low end and the Body at the high end](overleaf/extra/node-pool.svg)
+
+![Capacity for requests near a level transition](overleaf/extra/request-rounding.svg)
+
+The [rounding figure](overleaf/request-rounding.tex) illustrates why a 600-byte object occupies 1,024 bytes with 64 slots but 600 bytes with 128. The [geometry table](n_analysis.csv) covers all supported slot counts in ascending order. It contains exact consequences of the layout rules, without timing estimates. The `extra_records_for_all_leaves` column counts records beyond the level-two parent when all its children exist.
+
+## Regenerate from the repository root
+
+```bash
+python3 doc/analyze_n.py
+python3 benchmark/run.py report
+npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5
+NODE_PATH="$PWD/build/figures/node_modules" node doc/render-figures.cjs
+python3 doc/gif/generate.py
+```
+
+The report prints the plotted charge medians by series and round. Edit the TikZ source before rendering its preview. The animation generator uses Pillow and Arial or DejaVu Sans. Compile [main.tex](overleaf/main.tex) in Overleaf or run `latexmk -pdf main.tex` inside `doc/overleaf/` with the ACM article class and TikZ installed. Keep the generated PDF and Overleaf client metadata local.

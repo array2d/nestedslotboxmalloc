@@ -17,24 +17,11 @@
 constexpr size_t arena_bytes = size_t{8} << 30;
 constexpr unsigned objects = 32768;
 
-static unsigned char *control_memory(size_t bytes) {
-    void *memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (memory == MAP_FAILED) std::abort();
-    return static_cast<unsigned char *>(memory);
-}
+#include "shared-memory.hpp"
 
-[[maybe_unused]] static unsigned char *shared(size_t bytes) {
-    constexpr size_t reservation = size_t{7} << 40;
-    static auto *base = static_cast<unsigned char *>(mmap(nullptr, reservation, PROT_NONE,
-                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    static size_t used = 0;
-    size_t extent = (bytes + 65535) & ~size_t{65535};
-    if (base == MAP_FAILED || extent > reservation - used) std::abort();
-    auto *start = base + used;
-    used += extent;
-    if (mmap(start, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS, -1, 0) != start)
-        std::abort();
-    return start;
+[[maybe_unused]] static std::string shared_memory_name() {
+    return "slotbox-" + std::to_string(getpid()) + "-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 }
 
 #include <allocator.hpp>

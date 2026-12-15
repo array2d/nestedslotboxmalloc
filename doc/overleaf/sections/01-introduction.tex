@@ -1,20 +1,16 @@
 \section{Introduction}\label{section:introduction}
 
-A producer writes a record in a shared arena and passes its byte offset to a consumer. The consumer may map the arena at a different address. Adding the offset to its local base locates the record. How can the consumer release exactly the occupied interval without a private copy of the allocator's state?
+A producer fills a shared buffer with objects. A consumer keeps a few objects from that batch and frees the rest. Another producer now needs the same number of bytes. If it cannot reuse holes near the survivors, a stable live set can require a growing number of data pages. A job with a hard memory limit can stop even though each new batch has the same size as the first.
 
-The answer matters when an application needs a data region free of allocator records. \textit{[Cited]} Boost.Interprocess can manage a shared segment but stores free-space information inside it~\cite{boost}. A binary buddy allocator can keep metadata outside the arena~\cite{buddy}. Its power-of-two blocks can waste space. \textit{[Derived]} A 23-byte object occupies 32 bytes in a buddy arena with an eight-byte unit. Even an allocator that reserves only 24 bytes per object gains nothing if it exhausts its external metadata first.
+An allocator can make a remote release cheap by recording how many blocks came back to a slab, a region of equal-sized blocks. The counter alone cannot tell a new writer which individual blocks it can use. Cxlalloc makes this tradeoff in its remote release path~\cite{cxlalloc}. A few objects in different slabs can therefore have a different cost from the same objects clustered together. Timing allocation calls or counting identical returned addresses leaves the cost of writing the next batch unknown.
 
-We split the arena into a \emph{Head} for allocation records and a \emph{Body} for application bytes. A box divides a contiguous interval into equal slots. One object can occupy a run of slots. A single slot can contain a smaller box. Indices and offsets let each process map the two regions independently. A parent whose children are leaves uses its child index storage for pairs of bitmaps. Additional groups of leaves draw from the same pool as parents.
+Nested Slot Boxes records the free slots of each box in a shared bitmap. A releaser can restore a run without involving the previous writer. The application keeps stable offsets and chooses when an object is safe to release. The allocator never moves live objects, partitions capacity by process or runs a maintenance thread. Scanning shared masks and coordinating releases take time, and the slot geometry can waste space.
 
-A single lock on the Head can serialize even two updates to disjoint leaves. Giving each leaf a separate lock word would increase the space needed to describe a 512-byte interval. We use a property of the partition itself. An object cannot enter a box from the left, so whether slot zero starts an object follows from the free and child masks. Its stored start bit can guard the other slot state. Protecting a box's contents still leaves a separate problem. A reader might retain its address while another process recycles the record.
+We vary the locations of survivors while holding their count, sizes and ages fixed. Two producers take turns writing, and a third process verifies the data and releases short-lived objects. We separately measure process-group completion, cumulative payload pages and refill time. A process-group peak includes expenses beyond the payload, while a page that has been touched can later be reclaimed.
 
-A traversal therefore publishes an offset inside the child it is about to enter. When the last object leaves, the releaser closes that entrance, waits for traversals still using its interval and returns the slot to the parent. A separate bound on the free prefix lets a search skip some leaves without touching their locks.
-
-This paper makes three claims.
+\paragraph{Contributions.}
 \begin{enumerate}
-\item The partition determines the first start bit and permits a lock in a 16-byte leaf at $N=64$ without weakening the interval invariant (Section~\ref{section:allocation}).
-\item Finer rounding increases capacity for some sizes under an equal metadata budget, while a box boundary can erase the benefit (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
-\item The revised search and release paths improve the median paired allocator rate in the mixed workload, while four-phase intervals at sixteen processes include zero (Figure~\ref{figure:rates}).
+\item We give a shared-run representation that exposes holes across processes while protecting traversals of recyclable metadata (Sections~\ref{section:model} and~\ref{section:allocation}).
+\item We derive how random retention can pin otherwise full slabs and check the first refill against an observed page count (Equation~\eqref{equation:pinned} and Section~\ref{section:prediction}).
+\item We identify a change in completion under a fixed budget, a reversal in refill time and a first-write effect with an immediate-rewrite control (Tables~\ref{table:budget}, \ref{table:sizes} and~\ref{table:rewrite}).
 \end{enumerate}
-
-We distinguish measurements, derivations and cited implementation facts throughout. Section~\ref{section:provenance} maps each experiment to its data.

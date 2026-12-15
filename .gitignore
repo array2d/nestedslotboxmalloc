@@ -36,3 +36,4 @@ tutorial/test_failures.csv
 /doc/overleaf/*.synctex.gz
 /doc/overleaf/*.toc
 /doc/overleaf/main.pdf
+__pycache__/

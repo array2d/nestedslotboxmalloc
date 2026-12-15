@@ -2,31 +2,21 @@
 
 [![Build and test](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/array2d/nestedslotboxmalloc/actions/workflows/ci.yml) · [C11 header](include/nestedslotboxmalloc/nestedslotboxmalloc.h) · [Examples](tutorial/01_basic.c) · [Benchmarks](benchmark/README.md) · [License](LICENSE)
 
-A header-only C11 allocator for shared memory with nested slot boxes and stable byte offsets. Compile the included C wrapper to build a shared library (.so on Linux).
+Nested Slot Boxes is a header-only C11 allocator for shared memory. The supplied [C wrapper](src/nestedslotboxmalloc.c) also builds a shared library. **One process can release an object and a different process can reuse the hole while the original writer is idle.**
 
-One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
+The Head holds shared allocation state. The Body contains only application data. Pass a byte offset across processes even when each maps the Body at a different address. The application owns the data and decides when the last reader has finished. The allocator never moves live objects or reserves free space for a particular worker.
 
-[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how a search skips busy leaves and how release safely returns an empty box to its parent.
+[Paper and figures](doc/README.md) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
 
-## Shared-memory performance
+## What happens when a few objects stay live?
 
-In a [paired experiment](doc/overleaf/sections/05-evaluation.tex) with 16 producers followed by 16 consumers, the revised search and release paths raised combined allocator throughput from 9.305 to 11.702 million mixed-size objects per second against an intermediate build. The [median paired change](doc/overleaf/extra/shared-memory-throughput.svg) was +9.5% across 36 pairs. The interval for the full batch included zero. With 600-byte objects the full-batch median fell by 2.7%.
+Two processes take turns writing the same volume of data. A third checks the contents and frees short-lived objects. If the survivors are scattered, a new writer may have to touch more pages even though the live payload stays fixed.
 
-The table below reports the earlier implementation at [78b704c](https://github.com/array2d/nestedslotboxmalloc/tree/78b704c). Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
+![With a 128 MiB process-group limit, peak charge after eight mixed refills was 17.29 MiB for Nested Slot Boxes and 48.08 MiB for Cxlalloc under random retention. Prefix retention narrowed the gap.](doc/overleaf/extra/page-reuse.svg)
 
-| Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 | 600 bytes, 1 → 1 |
-| --- | ---: | ---: | ---: |
-| Nested Slot Boxes | 2.174 | 5.521 | 2.176 |
-| Binary buddy | 1.528 | 0.794 | 1.705 |
-| Cxlalloc | 2.635 | 10.758 | 3.633 |
-| Lightning | 0.593 | 0.499 | 0.743 |
-| Boost tree best fit | 1.947 | 0.457 | 2.531 |
-| Boost sequential fit | 2.311 | 0.788 | 3.043 |
-| nOS-V | 1.784 | 1.439 | 2.058 |
+In a separate **32 MiB** Linux process-group test with random survivors, Nested Slot Boxes, binary buddy and both Boost policies completed all 24 trials. Cxlalloc and Lightning completed none. Keeping the same number of survivors at the front of each size group let Cxlalloc complete all 24. Both Boost policies used less peak memory than Nested Slot Boxes.
 
-Median millions of objects per second over twelve runs on one Intel Core i9-9900KF. Each shared allocator receives an 8 GiB arena or initial heap argument. Binary buddy uses a process-shared mutex. Lightning and nOS-V use their extracted allocators.
-
-[All measurements](benchmark/results.csv) · [Protocol and memory budgets](benchmark/README.md) · [Thread controls including glibc, TCMalloc, mimalloc and jemalloc](benchmark/README.md#thread-controls) · [Reuse by a third worker](benchmark/README.md#reuse-by-a-third-worker)
+In the [six-allocator timing study](benchmark/README.md#repeated-refill-under-a-fixed-budget) on the same host, the median mixed random refill cost was **207.98 ns per replacement** for Nested Slot Boxes and **376.54 ns** for Cxlalloc. Cxlalloc spent less time allocating and freeing. The difference came from writing the replacements. The prefix control reversed the timing order. These staged handoffs measure a different workload from [parallel fresh allocation](benchmark/README.md#shared-processes).
 
 ## How a nested slot box works
 
@@ -104,25 +94,7 @@ Run [the generator](doc/gif/generate.py) with Python 3 and Pillow. It uses Arial
 python3 doc/gif/generate.py
 ```
 
-### How the Head stores leaves
-
-Each leaf stores two $N$-bit maps in $N/4$ bytes. Only bit zero of the first word of the start map acts as the box lock. A run spanning several words still takes one lock.
-
-At $N=64$, a 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
-
-Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. When the last leaf in a group is detached, the group returns to the pool for either role. No pool split is fixed at initialization.
-
-In general a pool record holds $6N$ bytes. A level-two box stores the first $\min(N/4,16)$ leaves inline and groups the rest into pages of up to 24 leaves. Total Head space includes the root, block headers, access records and unused positions in each page.
-
-A new leaf allocates from the high end, leaving a single free interval at the low end. Its parent uses one spare byte per leaf to bound the length of that interval. A search can skip an undersized leaf before entering it. Under the leaf lock, the allocator checks the boundary word to locate the actual end. The first release can create a hole, so subsequent searches use the full bitmap until that leaf is rebuilt.
-
-### What an operation locks
-
-Each operation borrows one of 32 shared access records. The most recent offset guides searches at every level. A separate offset protects the current path. Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
-
-Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex. [blockmalloc lock operations](https://github.com/array2d/blockmalloc/blob/v0.2.1/include/blockmalloc/lock.h) implement the shared mutexes, packed slot locks and wait loop. Nested Slot Boxes selects the record and box, publishes protected offsets and decides when an empty box can be detached.
-
-A lookup walks down the tree once. Release retraces the path only when a box becomes empty. An empty non-root box stops accepting allocations. Release closes its entrance, then checks only access records that have ever been borrowed. Registration lasts until the arena is destroyed, so a fully used arena still checks up to 31 other records. Release waits for traversals whose protected offsets fall inside the closing box. Its parent slot stays reserved during this wait. The worker then locks the parent, detaches the child and restores the slot. This repeats up the path until a nonempty box or the root is reached. A suspended traversal can delay recycling. There is no bound on wait time.
+See [metadata, locking and reuse](doc/README.md#how-the-head-stores-leaves) for the bitmap layout and the exact point at which a remote release becomes visible.
 
 ## Use the allocator
 
@@ -170,8 +142,8 @@ Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` on
 
 | Layout | `memory_size` | Body location |
 | --- | --- | --- |
-| `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 | `NESTEDSLOTBOXMALLOC_CONTIGUOUS` | Total length, divisible by eight | Last `body_size` bytes of the region |
+| `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 
 In contiguous mode the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
 
@@ -194,18 +166,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise all seven slot counts, every legal leaf interval, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run both experiments and check the results.
+[Model checks](tutorial/18_model_check.c) exercise all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
 **Migration.** The `nestedslotbox:range` Head cannot reopen earlier arenas, including `nestedslotbox:width` and the layout at `78b704c`. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
-
-<details>
-<summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
-
-The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart compares the paired changes for allocation plus release and the complete four-phase batch. To update the previews from the repository root, run the following commands.
-
-```bash
-npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5
-NODE_PATH="$PWD/build/figures/node_modules" node doc/render-figures.cjs
-```
-
-</details>

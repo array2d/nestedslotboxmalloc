@@ -1,14 +1,16 @@
 import argparse
 import csv
-from itertools import zip_longest
 import os
 from pathlib import Path
 import signal
+import sys
 import subprocess
 from tempfile import NamedTemporaryFile
 
 directory = Path(__file__).resolve().parent
 root = directory.parent
+sys.path.insert(0, str(directory / "shared-lifetime"))
+import study
 timing = "allocation-through-release"
 reuse = "released-offset-reuse"
 shared = {
@@ -95,26 +97,34 @@ def check(path):
         entries = {case.parent.name for case in (directory / question).glob("*/allocator.hpp") if case.is_file()}
         if entries != shared.keys() | references.keys():
             raise ValueError((question, entries))
+    entries = {case.parent.name for case in (directory / study.question).glob("*/allocator.hpp") if case.is_file()}
+    if entries != set(study.allocators):
+        raise ValueError(entries)
     with path.open() as source:
         reader = csv.reader(source)
-        if next(reader) != columns:
+        if next(reader) != columns + study.columns:
             raise ValueError("Unexpected columns")
-        for row, expected in zip_longest(reader, schedule(), fillvalue=()):
-            validate(row, expected)
-    print(f"Verified {sum(1 for _ in schedule())} observations")
+        for expected in schedule():
+            row = next(reader)
+            if row[len(columns):] != [""] * len(study.columns):
+                raise ValueError(row)
+            validate(row[:len(columns)], expected)
+        count = study.check(source, columns + study.columns)
+    print(f"Verified {sum(1 for _ in schedule())} original and {count} shared-lifetime observations")
 
 
 def executable(question, execution, allocator):
     return root / "build" / "benchmark" / question / allocator / execution
 
 
-def build(dependencies):
+def build(dependencies, lifetime_only):
     objects = dependencies / "objects"
     subprocess.run(["cc", "-std=c11", "-O3", "-march=native", "-DNDEBUG", "-pthread",
                     "-Iinclude", "-Ibuild/dependencies/include", "-c", "src/nestedslotboxmalloc.c",
                     "-o", objects / "nested.o"], cwd=root, check=True)
-    for question in (timing, reuse):
-        for execution, allocator in participants:
+    for question in ((study.question,) if lifetime_only else (timing, reuse, study.question)):
+        group = [("process", name) for name in study.allocators] if question == study.question else participants
+        for execution, allocator in group:
             target = executable(question, execution, allocator)
             target.parent.mkdir(parents=True, exist_ok=True)
             inputs = [objects / (name + ".o") for name in shared.get(allocator, ())]
@@ -155,15 +165,24 @@ def observe(case, dependencies):
     return row
 
 
-def measure(dependencies, destination):
-    with NamedTemporaryFile("w", dir=directory, delete=False) as temporary:
+def measure(dependencies, destination, lifetime_only):
+    with NamedTemporaryFile("w", dir=destination.parent, delete=False) as temporary:
         path = Path(temporary.name)
         try:
             writer = csv.writer(temporary, lineterminator="\n")
-            writer.writerow(columns)
-            for case in schedule():
-                writer.writerow(observe(case, dependencies))
-            temporary.flush()
+            writer.writerow(columns + study.columns)
+            with (directory / "results.csv").open() as archived:
+                reader = csv.reader(archived)
+                next(reader)
+                for case in schedule():
+                    original = next(reader)
+                    writer.writerow(original if lifetime_only else observe(case, dependencies) + [""] * len(study.columns))
+                for _ in study.archive():
+                    for _ in range(9):
+                        writer.writerow(next(reader))
+            for case in study.schedule():
+                writer.writerows(study.rows(case, *study.observe(case, executable)))
+                temporary.flush()
             check(path)
             path.chmod(0o644)
             path.replace(destination)
@@ -173,17 +192,20 @@ def measure(dependencies, destination):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["build", "measure", "check"])
+    parser.add_argument("action", choices=["build", "measure", "check", "report"])
     parser.add_argument("--dependencies", type=Path, default=root / "build/benchmark-dependencies")
+    parser.add_argument("--lifetime-only", action="store_true")
     arguments = parser.parse_args()
     destination = directory / "results.csv"
     dependencies = arguments.dependencies.resolve()
-    if arguments.action == "check":
+    if arguments.action in ("check", "report"):
         check(destination)
+        if arguments.action == "report":
+            study.report(destination)
     elif arguments.action == "build":
-        build(dependencies)
+        build(dependencies, arguments.lifetime_only)
     else:
-        measure(dependencies, destination)
+        measure(dependencies, root / "build/benchmark/results.csv", arguments.lifetime_only)
 
 
 if __name__ == "__main__":

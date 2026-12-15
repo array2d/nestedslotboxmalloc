@@ -341,7 +341,7 @@ static inline uint8_t nestedslotboxmalloc_prefix_groups(unsigned length) {
     return (length + NESTEDSLOTBOXMALLOC_SLOTS_PER_GROUP - 1) / NESTEDSLOTBOXMALLOC_SLOTS_PER_GROUP;
 }
 
-static inline int nestedslotboxmalloc_take_run(nestedslotboxmalloc_slots *slots, unsigned length,
+static inline int nestedslotboxmalloc_select_free_run(nestedslotboxmalloc_slots *slots, unsigned length,
         _Atomic uint8_t *prefix) {
     unsigned groups = prefix ? atomic_load_explicit(prefix, memory_order_relaxed) : NESTEDSLOTBOXMALLOC_FRAGMENTED;
     if (groups == NESTEDSLOTBOXMALLOC_FRAGMENTED) return nestedslotboxmalloc_find_slot_run(slots, length);
@@ -356,7 +356,7 @@ static inline int nestedslotboxmalloc_take_run(nestedslotboxmalloc_slots *slots,
     return start;
 }
 
-static inline int nestedslotboxmalloc_allocate_slots(nestedslotboxmalloc_context *context,
+static inline int nestedslotboxmalloc_claim_shared_run(nestedslotboxmalloc_context *context,
         nestedslotboxmalloc_slots *slots, unsigned length, _Atomic uint8_t *prefix) {
     if ((!prefix || atomic_load_explicit(prefix, memory_order_relaxed) == NESTEDSLOTBOXMALLOC_FRAGMENTED) &&
         nestedslotboxmalloc_find_slot_run(slots, length) < 0) return -1;
@@ -366,7 +366,7 @@ static inline int nestedslotboxmalloc_allocate_slots(nestedslotboxmalloc_context
     if (slots != &context->nodes->slots && nestedslotboxmalloc_all_free(slots->free_mask))
         context->contended = true;
     else {
-        start = nestedslotboxmalloc_take_run(slots, length, prefix);
+        start = nestedslotboxmalloc_select_free_run(slots, length, prefix);
         if (start >= 0) starts = nestedslotboxmalloc_change_run(slots, starts, start, length, false);
     }
     blockmalloc_bit_unlock(slots->starts_and_lock, starts);
@@ -533,10 +533,23 @@ static inline bool nestedslotboxmalloc_child_transition(const nestedslotboxmallo
     return false;
 }
 
+static inline bool nestedslotboxmalloc_enter_open_child(nestedslotboxmalloc_context *context,
+        const nestedslotboxmalloc_node *parent, unsigned slot, unsigned preferred, uint64_t child_base,
+        uint8_t minimum_groups) {
+    if (parent->level == 2 &&
+        atomic_load_explicit(&parent->leaf_prefix[slot], memory_order_relaxed) < minimum_groups) return false;
+    if (slot == preferred) return true;
+    nestedslotboxmalloc_protect(context->access, child_base);
+    if (atomic_load_explicit(&parent->open_children[slot / 64], memory_order_seq_cst) &
+        nestedslotboxmalloc_bit(slot)) return true;
+    context->contended = true;
+    return false;
+}
+
 static inline uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_context *context,
         nestedslotboxmalloc_node *box, uint64_t base, nestedslotboxmalloc_usage usage, uint64_t hint) {
     if (box->level == usage.level) {
-        int start = nestedslotboxmalloc_allocate_slots(context, &box->slots, usage.multiple, NULL);
+        int start = nestedslotboxmalloc_claim_shared_run(context, &box->slots, usage.multiple, NULL);
         if (start >= 0) return nestedslotboxmalloc_slot_offset(usage.level, start);
         if (nestedslotboxmalloc_child_transition(box)) context->contended = true;
         return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
@@ -553,19 +566,11 @@ static inline uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_c
             continue;
         }
         first = slot + 1;
-        if (box->level == 2 && atomic_load_explicit(&box->leaf_prefix[slot], memory_order_relaxed) < minimum)
-            continue;
         uint64_t child_base = base + nestedslotboxmalloc_slot_offset(box->level, slot);
-        if (slot != preferred) {
-            nestedslotboxmalloc_protect(context->access, child_base);
-            if (!(atomic_load_explicit(&box->open_children[slot / 64], memory_order_seq_cst) & nestedslotboxmalloc_bit(slot))) {
-                context->contended = true;
-                continue;
-            }
-        }
+        if (!nestedslotboxmalloc_enter_open_child(context, box, slot, preferred, child_base, minimum)) continue;
         uint64_t offset;
         if (box->level == 2) {
-            int start = nestedslotboxmalloc_allocate_slots(context,
+            int start = nestedslotboxmalloc_claim_shared_run(context,
                 nestedslotboxmalloc_select_slots(context, box, slot), usage.multiple, &box->leaf_prefix[slot]);
             if (start < 0) continue;
             offset = nestedslotboxmalloc_slot_offset(1, start);
@@ -696,8 +701,13 @@ static inline unsigned nestedslotboxmalloc_object_length(const nestedslotboxmall
     return NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - start;
 }
 
-static inline bool nestedslotboxmalloc_release_slots(nestedslotboxmalloc_slots *slots, unsigned start,
-        uint64_t starts, unsigned length) {
+static inline bool nestedslotboxmalloc_release_slots(nestedslotboxmalloc_node *box,
+        nestedslotboxmalloc_slots *slots, unsigned start, uint64_t starts, unsigned length, uint64_t offset) {
+    if (box->level == 2 && slots != &box->slots) {
+        _Atomic uint8_t *prefix = &box->leaf_prefix[nestedslotboxmalloc_slot_index(2, offset)];
+        if (atomic_load_explicit(prefix, memory_order_relaxed) != NESTEDSLOTBOXMALLOC_FRAGMENTED)
+            atomic_store_explicit(prefix, NESTEDSLOTBOXMALLOC_FRAGMENTED, memory_order_relaxed);
+    }
     starts = nestedslotboxmalloc_change_run(slots, starts, start, length, true);
     bool empty = nestedslotboxmalloc_all_free(slots->free_mask);
     blockmalloc_bit_unlock(slots->starts_and_lock, starts);
@@ -712,14 +722,8 @@ static inline bool nestedslotboxmalloc_access_slots(nestedslotboxmalloc_context 
     uint64_t starts = blockmalloc_bit_lock(slots->starts_and_lock, nestedslotboxmalloc_check_owners, context->head);
     unsigned length = nestedslotboxmalloc_object_length(slots, box, level, start, starts);
     *capacity = nestedslotboxmalloc_slot_offset(level, length);
-    if (release && length) {
-        if (level == 1 && box->level == 2) {
-            _Atomic uint8_t *prefix = &box->leaf_prefix[nestedslotboxmalloc_slot_index(2, offset)];
-            if (atomic_load_explicit(prefix, memory_order_relaxed) != NESTEDSLOTBOXMALLOC_FRAGMENTED)
-                atomic_store_explicit(prefix, NESTEDSLOTBOXMALLOC_FRAGMENTED, memory_order_relaxed);
-        }
-        return nestedslotboxmalloc_release_slots(slots, start, starts, length);
-    }
+    if (release && length)
+        return nestedslotboxmalloc_release_slots(box, slots, start, starts, length, offset);
     blockmalloc_bit_unlock(slots->starts_and_lock, starts);
     return false;
 }

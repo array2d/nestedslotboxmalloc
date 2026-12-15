@@ -7,6 +7,23 @@
 
 This comparison covers [Cxlalloc at `eba659a`][cxl] and the [Nested Slot Boxes header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) with 64 slots per box. The tests used local shared memory on one Linux host. They do not measure a Compute Express Link (CXL) device or a multi-host fabric.
 
+## Repeated refill and the first write
+
+The [fixed-budget experiment](README.md#repeated-refill-under-a-fixed-budget) holds live bytes constant while changing which objects stay live. The following uncapped paired Linux series uses seeds 101–132. Rows follow median refill time ascending within each layout. Times are nanoseconds per replacement. Each column has its own median.
+
+| Mixed survivors | Allocator | Release | Allocate | Write | Refill ↓ | Checked |
+|---|---|---:|---:|---:|---:|---:|
+| Prefix | Cxlalloc | 33.73 | 19.33 | 151.67 | 203.65 | 310.29 |
+| Prefix | Nested Slot Boxes | 64.73 | 92.38 | 89.70 | 248.39 | 381.02 |
+| Random | Nested Slot Boxes | 53.98 | 72.08 | 126.30 | 251.99 | 372.91 |
+| Random | Cxlalloc | 30.90 | 21.96 | 329.73 | 381.80 | 500.26 |
+
+For random survivors, Nested Slot Boxes saved a median **36.81%** on refill across seed pairs. The original writer can stay idle because individual holes are published in the shared bitmap. For prefix survivors, Cxlalloc used less time overall. On the Apple M4 port the random comparison gave −1.86% with the 10th and 23rd observations at −6.39% and 4.07%.
+
+A separate immediate-rewrite experiment tested whether writing the same addresses twice changes the result. In the random mixed workload, first writes took 408.71 ns for Nested Slot Boxes and 1,159.89 ns for Cxlalloc. Repeat writes took 159.57 and 152.50 ns. Median minor faults fell from 4,620 and 14,112 to zero for both. Caching and translations also change on the second pass. The test cannot assign the entire difference to faults.
+
+For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/02-model-and-representation.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
+
 ## Follow a 600-byte object
 
 1. **A allocates.** Cxlalloc fits 54 blocks of 600 bytes into a 32,768-byte slab. Nested Slot Boxes uses two adjacent 512-byte slots, so a box of the same size fits 32 objects. Cxlalloc packs this particular request more densely.
@@ -56,11 +73,11 @@ The [historical results](results.csv) from [`78b704c`][baseline] cover a mixed d
 
 Including writes and verification reduces Cxlalloc's lead from 4.09× for allocator calls to 1.95× for complete transfers. This experiment changes the whole allocator, so it cannot isolate the speedup attributable to slab ownership.
 
-### Refill after remote release
+### Earlier single refill after remote release
 
 A [separate experiment][refill] used Nested Slot Boxes at `582bdca`. A created 32,768 objects of 4,096 bytes each. B kept 4,096 alive and freed the rest. A then allocated and wrote 28,672 replacements, or 112 MiB. Only the locations of the survivors changed. Rows are ordered by median **release + allocation + rewrite time**, fastest first within each layout.
 
-| Survivors | Allocator | Refill time in milliseconds ↑ | Reused starts | Minor page faults during rewrite |
+| Survivors | Allocator | Refill time in milliseconds ↓ | Reused starts | Minor page faults during rewrite |
 |---|---|---:|---:|---:|
 | First 4,096 | Cxlalloc | 5.621 | 28,672 | 0 |
 | First 4,096 | Nested Slot Boxes | 10.276 | 28,672 | 0 |
