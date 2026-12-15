@@ -1,51 +1,62 @@
 \begin{tikzpicture}[x=1pt,y=1pt,every node/.style={font=\sffamily,inner sep=0pt,text=ink}]
-\definecolor{ink}{HTML}{17324A}
-\definecolor{first}{HTML}{1756A5}
-\definecolor{last}{HTML}{B0450B}
-\definecolor{gridline}{HTML}{D4E0EB}
-\fill[white] (0,0) rectangle (568,247);
-\fill[blue!4!white] (0,156) rectangle (568,182);
-\node[font=\sffamily\bfseries] at (222,235) {Mixed replacements};
-\node[font=\sffamily\bfseries] at (460,235) {Consumer release};
-\node at (222,219) {Millions/s, log scale};
-\node at (460,219) {Millions/s, linear scale};
-\newcommand{\firstpoint}[2]{\fill[first] (#1,#2) circle (3pt);}
-\newcommand{\lastpoint}[2]{\fill[last] (#1,#2) ++(-2.8,-2.8) rectangle +(5.6,5.6);}
-\firstpoint{150}{197}
-\node[anchor=west] at (158,197) {1 worker};
-\lastpoint{233}{197}
-\node[anchor=west] at (241,197) {16 workers};
-\firstpoint{391}{197}
-\node[anchor=west] at (399,197) {23 bytes};
-\lastpoint{472}{197}
-\node[anchor=west] at (480,197) {600 bytes};
-\foreach \tick in {0.5,1,2,4,8,16,32,64,128,256}{
-  \pgfmathsetmacro{\position}{132+20*ln(2*\tick)/ln(2)}
-  \draw[gridline] (\position,22) -- (\position,182);
-  \node[font=\sffamily\small] at (\position,11) {\tick};
+\definecolor{ink}{HTML}{142F46}
+\definecolor{allocator}{HTML}{1959A7}
+\definecolor{batch}{HTML}{A53F0C}
+\definecolor{gridline}{HTML}{CCD9E5}
+\fill[white] (0,0) rectangle (580,306);
+\fill[blue!4!white] (2,104) rectangle (578,176);
+\node[anchor=west,font=\sffamily\bfseries] at (6,286) {Paired change in throughput (\%)};
+\node[anchor=east] at (574,286) {36 pairs per row};
+\node[anchor=west] at (6,263) {Group};
+\node[anchor=west] at (52,263) {Bytes};
+\node[font=\sffamily\bfseries,text=allocator] at (213,263) {Allocation and release};
+\node[font=\sffamily\bfseries,text=batch] at (451,263) {All four phases};
+\foreach \base in {150,388}{
+  \foreach \tick in {-20,0,20,40,60}{
+    \draw[gridline] (\base+2.52*\tick,32) -- +(0,216);
+    \node at (\base+2.52*\tick,21) {$\tick$};
+  }
+  \draw[ink] (\base,32) -- +(0,216);
 }
-\foreach \tick in {0,2,4,6,8,10,12}{
-  \pgfmathsetmacro{\position}{370+15*\tick}
-  \draw[gridline] (\position,22) -- (\position,182);
-  \node[font=\sffamily\small] at (\position,11) {\tick};
+\newcommand{\intervalmark}[6]{
+  \draw[#1,line width=1.4pt] (#2+2.52*#4,#3) -- (#2+2.52*#6,#3);
+  \draw[#1] (#2+2.52*#4,#3-3) -- +(0,6) (#2+2.52*#6,#3-3) -- +(0,6);
+  \fill[#1] (#2+2.52*#5,#3) circle (3.2pt);
 }
-\newcommand{\comparisonrow}[6]{
-  \node[anchor=west] at (5,#1) {#2};
-  \pgfmathsetmacro{\oneworker}{132+20*ln(2*#3)/ln(2)}
-  \pgfmathsetmacro{\manyworkers}{132+20*ln(2*#4)/ln(2)}
-  \pgfmathsetmacro{\smallobject}{370+15*#5}
-  \pgfmathsetmacro{\largeobject}{370+15*#6}
-  \draw[ink!55,thick] (\oneworker,#1+3.5) -- (\manyworkers,#1-3.5);
-  \draw[ink!55,thick] (\smallobject,#1+3.5) -- (\largeobject,#1-3.5);
-  \firstpoint{\oneworker}{#1+3.5}
-  \lastpoint{\manyworkers}{#1-3.5}
-  \firstpoint{\smallobject}{#1+3.5}
-  \lastpoint{\largeobject}{#1-3.5}
-}
-\comparisonrow{169}{Nested Slot Boxes}{10.772}{30.104}{6.968}{5.158}
-\comparisonrow{143}{Binary buddy}{2.503}{0.742}{3.598}{3.296}
-\comparisonrow{117}{Cxlalloc}{31.355}{153.940}{11.200}{7.307}
-\comparisonrow{91}{Lightning}{7.467}{5.665}{1.359}{1.299}
-\comparisonrow{65}{Boost tree best fit}{4.508}{0.673}{6.148}{4.916}
-\comparisonrow{39}{Boost sequential fit}{25.137}{0.640}{10.611}{6.878}
+\node[anchor=west] at (6,236) {1 $\to$ 1};
+\node[anchor=west] at (52,236) {Mixed};
+\intervalmark{allocator}{150}{236}{14.772}{16.203}{17.588}
+\intervalmark{batch}{388}{236}{2.412}{4.658}{6.744}
+\node[anchor=west] at (6,212) {1 $\to$ 1};
+\node[anchor=west] at (52,212) {23};
+\intervalmark{allocator}{150}{212}{18.473}{21.418}{23.424}
+\intervalmark{batch}{388}{212}{15.540}{17.825}{19.644}
+\node[anchor=west] at (6,188) {1 $\to$ 1};
+\node[anchor=west] at (52,188) {600};
+\intervalmark{allocator}{150}{188}{7.570}{9.288}{10.126}
+\intervalmark{batch}{388}{188}{1.066}{2.939}{4.369}
+\node[anchor=west] at (6,164) {8 $\to$ 8};
+\node[anchor=west] at (52,164) {Mixed};
+\intervalmark{allocator}{150}{164}{3.552}{9.263}{13.668}
+\intervalmark{batch}{388}{164}{0.877}{2.370}{5.436}
+\node[anchor=west] at (6,140) {8 $\to$ 8};
+\node[anchor=west] at (52,140) {23};
+\intervalmark{allocator}{150}{140}{4.086}{7.440}{10.718}
+\intervalmark{batch}{388}{140}{2.680}{6.935}{12.162}
+\node[anchor=west] at (6,116) {8 $\to$ 8};
+\node[anchor=west] at (52,116) {600};
+\intervalmark{allocator}{150}{116}{-2.082}{3.164}{6.702}
+\intervalmark{batch}{388}{116}{-1.549}{1.469}{3.902}
+\node[anchor=west] at (6,92) {16 $\to$ 16};
+\node[anchor=west] at (52,92) {Mixed};
+\intervalmark{allocator}{150}{92}{5.002}{9.524}{47.423}
+\intervalmark{batch}{388}{92}{-7.368}{9.516}{44.462}
+\node[anchor=west] at (6,68) {16 $\to$ 16};
+\node[anchor=west] at (52,68) {23};
+\intervalmark{allocator}{150}{68}{3.014}{9.987}{16.067}
+\intervalmark{batch}{388}{68}{-11.111}{5.359}{24.021}
+\node[anchor=west] at (6,44) {16 $\to$ 16};
+\node[anchor=west] at (52,44) {600};
+\intervalmark{allocator}{150}{44}{-10.190}{14.351}{65.211}
+\intervalmark{batch}{388}{44}{-5.438}{4.879}{10.159}
 \end{tikzpicture}

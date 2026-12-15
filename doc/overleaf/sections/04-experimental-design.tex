@@ -1,5 +1,7 @@
 \section{Experimental design}\label{section:experiments}
 
+We separate three sets of measurements. The paired experiment in Section~\ref{section:paired-design} evaluates the current search and release paths against an intermediate implementation. The seven-allocator comparison uses the earlier implementation at revision \texttt{78b704c}. Archived capacity and replacement experiments use a smaller arena. We do not combine runs across these sets.
+
 \subsection{Capacity at a common budget}\label{section:budget}
 
 \textit{[Measured]} We ran all capacity and timing experiments below on the Linux machine in Section~\ref{section:systems}. The capacity test compares the two configurations that accept an explicit external metadata budget. A single allocation stream fills a 128~MiB Body. Each allocator receives 8,388,882 additional bytes. This is the binary buddy's reported requirement at an eight-byte unit and includes the 2,192-byte prefix for Nested Slot Boxes. We also test a smaller Head with a 4~MiB pool. We build the C11 allocator with \texttt{-O3 -DNDEBUG} and both probes with \texttt{-O2} and assertions enabled.
@@ -10,10 +12,10 @@ Each run requests one fixed length until failure, keeps every successful allocat
 
 \textit{[Measured]} We ran the comparisons on Ubuntu 22.04.5, Linux 6.8.0-149-generic, with an Intel Core i9-9900KF, eight physical cores and sixteen logical processors. GNU C and C++ 11.4.0 used C11 and GNU C++17 with \texttt{-O3 -march=native -DNDEBUG}. Rust 1.88.0 used the Cxlalloc release profile, native target and default features. All participants use the same machine's coherent memory. We make no inference about multi-host Compute Express Link (CXL) performance.
 
-\textit{[Cited]} Each sample starts a new executable. Seven configurations permit a consumer process to free a producer's object. Each receives an 8~GiB address range or initial heap argument. The mixed trace spans several size classes. At sixteen workers, nOS-V can reserve a separate 2~MiB page per processor and class~\cite{nosvcode}. We chose the next legal Body size above 128~MiB for all seven configurations (Equation~\eqref{equation:span}).
+\textit{[Cited]} Each sample starts a new executable. Seven configurations permit a consumer process to free a producer's object. Each receives an 8~GiB address range or initial heap argument. The mixed trace spans several size classes. At sixteen workers, nOS-V can reserve a separate 2~MiB page per processor and class~\cite{nosvcode}. At $N=64$ we chose the next legal Body size above 128~MiB for all seven configurations (Equation~\eqref{equation:span}).
 \begin{description}
 \item[Nested slot boxes.] An 8~GiB Body and a separate Head with a 4~MiB record pool. The allocator returns a Body offset.
-\item[Binary buddy.] Paskalev's \nolinkurl{buddy_alloc} at \texttt{a217813f7b51} uses the same eight-byte unit as the capacity experiment. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
+\item[Binary buddy.] We use Paskalev's \nolinkurl{buddy_alloc} with an eight-byte unit, as in the capacity test. We pin revision \texttt{a217813f7b51}. A process-shared POSIX mutex wraps each allocation and release. The external metadata stores an absolute base, so workers inherit that mapping at the same address~\cite{buddy}.
 \item[Boost.Interprocess.] Each 1.74.0 managed external buffer holds records and objects together in 8~GiB. We test \nolinkurl{rbtree_best_fit} and \nolinkurl{simple_seq_fit} with \nolinkurl{mutex_family} and segment handles~\cite{boost}.
 \item[Cxlalloc.] Each process registers its own identifier against a common heap name using the C interface at \texttt{eba659a27ebd} and the \texttt{shm} backend~\cite{cxlalloc}. We use the allocator's pointer and offset conversions. The 8~GiB argument sets the initial small heap. Other mappings can grow.
 \item[Lightning extract.] The allocator at \texttt{15ac77b54fbb} uses an 8~GiB allocatable range after its store header, a shared lock and per-process undo logs~\cite{lightning,cxlalloc}. We reduce the fixed entry count from 40,000,000 to 65,536, limit initialization to 40 free-list heads and avoid forming a pointer from a negative buddy index. We retain logging. These are results for that adapted extract.
@@ -53,7 +55,16 @@ Each sample uses 32,768 requests. The two fixed lengths are 23 and 600 bytes. Fo
 \end{equation}
 This ordering rules out reuse of released objects during a sample. An allocator can still use a private descriptor or draw fresh blocks from a slab it owns. A remote release counts when the call returns. Eventual reclamation of a slab is outside this definition.
 
-\textit{[Measured]} Each configuration runs twelve times without an in-arena warm-up. Allocator order rotates one position per round. We also rotate process counts and request patterns. The controller uses a monotonic clock across each pair of barriers. The total includes all four phases, page faults during those phases, offset conversion, verification and synchronization. It excludes process creation, attachment and teardown. We report allocation and release separately using the first and fourth intervals. For the combined allocator rate we divide 32,768 by the sum of those two intervals in each sample. Section~\ref{section:fresh-results} gives the results.
+\textit{[Measured]} In the seven-allocator comparison each configuration runs twelve times without an in-arena warm-up. Allocator order rotates one position per round. We also rotate process counts and request patterns. The controller uses a monotonic clock across each pair of barriers. The total includes all four phases, page faults during those phases, offset conversion, verification and synchronization. It excludes process creation, attachment and teardown. We report allocation and release separately using the first and fourth intervals. For the combined allocator rate we divide 32,768 by the sum of those two intervals in each sample. Section~\ref{section:fresh-results} gives the results.
+
+\subsection{Paired search and release experiment}\label{section:paired-design}
+
+\textit{[Measured]} We kept the hardware, compiler flags, processor assignment, request generator, four phases and 32,768-object batch of Section~\ref{section:protocol}. Both builds used $N=64$, an 8~GiB Body and a 4~MiB record pool. Both already skipped busy candidates and reclaimed empty boxes during release. The reference scanned bitmaps, checked all other access records at closure and used recursive lookup. The revision added the leaf bound, scanned registered records only and retraced an explicit path. The experiment measures their joint effect. It cannot isolate any one change.
+
+We alternated the order of the two builds over 36 pairs for each group size and request pattern. Within a round the group sizes were 1, 8 and 16, each with mixed, 23-byte and 600-byte requests in that order. Each executable started with a fresh arena. The paired study uses the same four intervals as the earlier comparison. A paired observation always compares the same round, phase selection, request pattern and group size.
+
+\paragraph{Sensitivity and saturation.}
+\textit{[Measured]} In a separate sweep we reserved the high end of each legal Body to leave 128~MiB available at every fan-out. We ran eight timing pairs and three separately instrumented pairs per case. A counter records words examined during free-run search and prefix location, including locked rechecks. It excludes child masks and empty-box checks. A second diagnostic filled an 8~GiB Body with 262,144 objects of 32~KiB each. After writing and checking the bytes, workers replaced objects with the Body protected against writes. Each sample covered four passes, with contiguous or interleaved assignments. We used four rounds per build, compiling this C11 diagnostic with \texttt{-O3 -pthread}.
 
 \subsection{What can a third worker reuse?}\label{section:refill}
 
@@ -97,6 +108,19 @@ x_j=1000n_j/t_j.
 \end{equation}
 We sort rates within each configuration. Tables give the median and the medians of the lower and upper halves, excluding the central value for an odd sample count. We report rates to three decimal places and compute ratios before rounding. The quartiles describe run variation.
 
-\textit{[Measured]} The single file \nolinkurl{benchmark/results.csv} contains 1,296 timing observations and 216 refill observations. Seven process configurations and five thread controls each contribute twelve rounds at three group sizes and three request patterns, plus three refill rounds at two sizes and three retention policies. A request length of zero selects the mixed trace. The timing rows record the four intervals and their sum. Refill rows record replacement and matching counts.
+\textit{[Derived]} For reference and revised rates $x_i$ and $y_i$ in pair $i$, we distinguish the change in marginal medians $\Delta$ from the median of paired changes $\tilde d$. With $d_{(i)}$ in ascending order, we use
+\begin{equation}\label{equation:paired}
+\begin{aligned}
+\Delta &= 100\left(\frac{\operatorname{med} y}{\operatorname{med} x}-1\right),\\
+d_i &= 100(y_i/x_i-1),\quad \tilde d=\operatorname{med} d,\\
+\mathcal I_{36} &= [d_{(12)},d_{(25)}].
+\end{aligned}
+\end{equation}
+
+For independent pairs from a stable continuous distribution the central interval covers the population median change with probability $1-2\sum_{j=0}^{11}\binom{36}{j}2^{-36}\simeq0.971$. This is the narrowest symmetric rank interval reaching 95\% for 36 pairs. Intervals are pointwise. Scheduling can correlate rounds, and we apply no correction for multiple comparisons.
+
+\textit{[Measured]} The file \nolinkurl{benchmark/results.csv} contains 1,296 timing observations and 216 refill observations. Seven process configurations and five thread controls each contribute twelve rounds at three group sizes and three request patterns, plus three refill rounds at two sizes and three retention policies. A request length of zero selects the mixed trace. The timing rows record the four intervals and their sum. Refill rows record replacement and matching counts.
+
+\textit{[Measured]} The paired study uses 648 local observations in \nolinkurl{paired-timings.csv}. The SHA-256 prefixes of the reference and revised headers are \texttt{656a9d177b9b} and \texttt{c1429ad0de74}. The revised header differs from commit \texttt{abc567b} only in whitespace on a blank comment line. The two sweep logs are \nolinkurl{widths-time.csv} and \nolinkurl{widths-search.csv}. The saturation diagnostic uses \nolinkurl{full-arena.csv}. These local logs and the intermediate reference header are outside the public comparison dataset.
 
 \textit{[Cited]} The historical controls and capacity data remain available in the benchmark directory at revision \texttt{953d2d0d2f3c}. The archived driver and data cover 360 fixed-count replacements, 576 handoff runs, 72 duration controls, 280 measurements of the synchronization change and 72 capacity observations. These samples do not enter the current medians.

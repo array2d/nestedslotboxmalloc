@@ -1,5 +1,29 @@
 \section{Evaluation}\label{section:evaluation}
 
+\subsection{Where do the search and release changes help?}\label{section:paired-results}
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.95\textwidth}{!}{\input{shared-memory-throughput.tex}}
+\caption{Seven of nine allocator intervals lie above zero. Five do when writes and verification are included. \textit{[Measured]} Each dot is the median paired percentage change in throughput over 36 pairs. Bars span ranks 12 through 25 in Equation~\eqref{equation:paired}. Each arrow gives the numbers of producers and consumers in successive phases. Both panels use the same linear percentage scale.}
+\Description{The left panel counts allocation and release. At sixteen workers per phase the mixed interval spans 5.0 to 47.4 percent. The four-phase interval spans minus 7.4 to plus 44.5 percent. The four-phase intervals at sixteen workers all cross zero.}
+\label{figure:rates}
+\end{figure*}
+
+\textit{[Measured]} At $16\to16$ with mixed requests, the combined allocation and release rate rose from 9.305 to 11.702 million objects per second. The revision was faster in 25 of 36 pairs. \textit{[Derived]} Dividing the two medians gives $\Delta=25.8\%$. Pairing the runs first gives $\tilde d=9.5\%$ with interval $[5.0,47.4]\%$ (Figure~\ref{figure:rates}). The two marginal medians can come from different rounds. Only the paired statistic preserves the correspondence between runs.
+
+\textit{[Measured]} Including writes and verification, mixed throughput at $16\to16$ rose from 3.827 to 4.750 million objects per second. Its paired interval includes zero. The 600-byte case illustrates why the timing boundary matters. Allocation fell from 31.149 to 26.549 million objects per second while release rose from 30.692 to 41.345. The combined allocator median rose from 14.359 to 15.393, but the complete batch median fell from 4.977 to 4.843 million objects per second. \textit{[Derived]} This last change is $-2.7\%$. Neither interval for this row excludes zero.
+
+\paragraph{Word counts and fan-out.}
+\textit{[Measured]} At $16\to16$ with mixed requests and 128~MiB available, the median words examined per allocation changed from 7.910 to 4.900 at $N=64$ and from 44.982 to 1.782 at $N=128$. At $N=32$ the count rose from 9.214 to 9.855. At $N=64$ the allocation rate rose from 24.084 to 25.132 million per second while four-phase throughput fell from 5.283 to 4.749. Fewer examined words do not guarantee a faster complete batch. The counter measures algorithmic work. Processor memory traffic was outside its scope.
+
+\paragraph{Full occupancy.}
+\textit{[Measured]} With sixteen workers on the full Body, the median contiguous replacement rate fell from 33.276 to 30.641 million per second. Interleaved replacements fell from 27.852 to 24.620 million per second. The revision was faster in one of four contiguous rounds and none of four interleaved rounds. Four observations per build support a diagnostic comparison only. A stream of replacements repeatedly releases slots, whereas a fresh batch can exploit the prefix until the first release.
+
+\paragraph{Scope of the following comparisons.}
+
+The remaining capacity, cross-allocator and replacement results use the earlier implementations identified in Section~\ref{section:provenance}. They do not establish a ranking for the revised search and release algorithm.
+
 \subsection{When does finer rounding buy more objects?}
 
 \begin{table}[t]
@@ -198,14 +222,6 @@ Boost sequential fit & 25.137 (24.937--25.282) & 0.640 (0.558--0.643) & 6.878 (6
 \end{tabular*}
 \end{table*}
 
-\begin{figure*}[t]
-\centering
-\resizebox{0.92\textwidth}{!}{\input{shared-memory-throughput.tex}}
-\caption{In the replacement control, Nested Slot Boxes and Cxlalloc gain throughput from one to sixteen workers. \textit{[Measured]} The left panel uses a logarithmic rate axis. The right panel shows verified consumer releases on a linear axis. Points give medians over twelve runs.}
-\Description{Mixed replacement rates increase for two allocators and decrease for the other four. In the consumer test Cxlalloc and Boost sequential fit lead at both 23 and 600 bytes.}
-\label{figure:rates}
-\end{figure*}
-
 \textit{[Measured]} With 1,024 positions across the arena, the rate for Nested Slot Boxes rises to 18.226, 30.744 and 38.566 million replacements per second with two, four and eight workers, respectively. At sixteen workers it drops to 30.104 (Table~\ref{table:competition}). \textit{[Derived]} Its sixteen-worker rate is $2.79$ times its one-worker rate and $40.56$ times the wrapped buddy's sixteen-worker rate. Cxlalloc processes $5.11$ times as many replacements per second at sixteen workers.
 
 \paragraph{Changing the synchronization design.}
@@ -261,7 +277,10 @@ Boost sequential fit & 7.167 (7.143--7.221) & 6.878 (6.833--6.892) \\
 
 \subsection{When can an allocation fail?}\label{section:failures}
 
-\textit{[Measured]} In the Linux release build, the model check exercises allocation boundaries, reuse and owner death. For each of three slot widths it constructs every legal start and length, queries interior offsets and verifies the adjacent object after release. The test also allocates in a published child while holding the parent lock, then operates on the parent and a sibling while holding a leaf lock. \textit{[Derived]} The boundary check covers $3\sum_{m=1}^{63}(65-m)=6{,}237$ cases.
+\textit{[Measured]} At $N=64$ in the Linux release build, the model check exercises allocation boundaries, reuse and owner death. For each of three slot widths it constructs every legal start and length, queries interior offsets and verifies the adjacent object after release. The test also allocates in a published child while holding the parent lock, then operates on the parent and a sibling while holding a leaf lock. \textit{[Derived]} The boundary check covers $3\sum_{m=1}^{63}(65-m)=6{,}237$ cases.
+
+\paragraph{Contention and safe reuse.}
+\textit{[Measured]} In \nolinkurl{tutorial/18_model_check.c}, a worker holding a candidate lock leaves a sibling available. A separate case holds the only usable candidate until a waiting allocation can proceed. The closure test places a protected traversal in each of the 32 access positions in turn. The parent slot stays reserved until protection moves away. These schedules test the ordering in Section~\ref{section:allocation} without exhausting all interleavings.
 
 \paragraph{Metadata exhaustion and reuse.}
 \textit{[Measured]} A 2~MiB Body with three records admitted forty 504-byte objects and rejected the next. Releasing leaves 17 through 39 left leaf 16 live. A 32,256-byte request still failed. After releasing leaf 16 the request succeeded at offset 33,280. The record that had described leaves 16 through 39 now served as a parent. The test later returned that record to its original role and verified the capacities of all sixteen surviving objects.

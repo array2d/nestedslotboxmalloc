@@ -8,11 +8,13 @@ We split the arena into a \emph{Head} for allocation records and a \emph{Body} f
 
 A single lock on the Head can serialize even two updates to disjoint leaves. Giving each leaf a separate lock word would increase the space needed to describe a 512-byte interval. We use a property of the partition itself. An object cannot enter a box from the left, so whether slot zero starts an object follows from the free and child masks. Its stored start bit can guard the other slot state. Protecting a box's contents still leaves a separate problem. A reader might retain its address while another process recycles the record.
 
+A traversal therefore publishes an offset inside the child it is about to enter. When the last object leaves, the releaser closes that entrance, waits for traversals still using its interval and returns the slot to the parent. A separate bound on the free prefix lets a search skip some leaves without touching their locks.
+
 This paper makes three claims.
 \begin{enumerate}
-\item The partition determines the first start bit and permits a lock in a 16-byte leaf without weakening the interval invariant (Section~\ref{section:allocation}).
+\item The partition determines the first start bit and permits a lock in a 16-byte leaf at $N=64$ without weakening the interval invariant (Section~\ref{section:allocation}).
 \item Finer rounding increases capacity for some sizes under an equal metadata budget, while a box boundary can erase the benefit (Equation~\eqref{equation:cost} and Table~\ref{table:density}).
-\item On a mixed workload with sixteen producers and sixteen separate consumers, the throughput gap with Cxlalloc is larger during allocation than during release (Tables~\ref{table:fresh} and~\ref{table:fresh-phases}).
+\item The revised search and release paths improve the median paired allocator rate in the mixed workload, while four-phase intervals at sixteen processes include zero (Figure~\ref{figure:rates}).
 \end{enumerate}
 
 We distinguish measurements, derivations and cited implementation facts throughout. Section~\ref{section:provenance} maps each experiment to its data.
