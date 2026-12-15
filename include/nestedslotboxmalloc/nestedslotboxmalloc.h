@@ -62,15 +62,19 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 #ifdef NESTEDSLOTBOXMALLOC_IMPLEMENTATION
 
 #include <blockmalloc/blockmalloc.h>
+#include <blockmalloc/lock.h>
 #include <stdbool.h>
 #include <limits.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+
+/*
+ *  miaobyte.ai@gmail.com 信任传播签名 2026/12/15 信任度：最高
+ * 关于锁，nsb只使用blockmalloc中提供实现的锁；
+*/
 
 #define NESTEDSLOTBOXMALLOC_SIGNATURE "nestedslotbox:range"
 #if NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 16
@@ -165,7 +169,7 @@ _Static_assert(sizeof(nestedslotboxmalloc_node) == 6 * NESTEDSLOTBOXMALLOC_SLOTS
 _Static_assert(sizeof(nestedslotboxmalloc_slots) * 4 == NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "two bits per slot");
 
 typedef struct {
-    pthread_mutex_t lock;
+    blockmalloc_mutex lock;
     uint64_t recent_offset;
     _Atomic uint64_t changes;
     _Atomic uint64_t protected_offset;
@@ -174,7 +178,7 @@ typedef struct {
 typedef struct {
     uint8_t signature[sizeof(NESTEDSLOTBOXMALLOC_SIGNATURE)];
     uint16_t slots_per_node;
-    pthread_mutex_t pool_lock;
+    blockmalloc_mutex pool_lock;
     nestedslotboxmalloc_access access[NESTEDSLOTBOXMALLOC_ACCESS_COUNT];
     _Atomic uint32_t failed;
     _Atomic uint32_t registered_accesses;
@@ -196,64 +200,6 @@ static inline nestedslotboxmalloc_context nestedslotboxmalloc_tree(nestedslotbox
         (nestedslotboxmalloc_node *)(pool + block_payload_offset(&head->node_pool, 0)), NULL, false};
 }
 
-static inline void nestedslotboxmalloc_processor_pause(void) {
-#ifdef __x86_64__
-    __asm__ __volatile__("pause" ::: "memory");
-#elif defined(__aarch64__)
-    __asm__ __volatile__("yield" ::: "memory");
-#endif
-}
-
-static inline int nestedslotboxmalloc_initialize_locks(nestedslotboxmalloc_head *head) {
-    pthread_mutexattr_t attributes;
-    if (pthread_mutexattr_init(&attributes)) return -1;
-    int error = pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED);
-#ifdef __linux__
-    if (!error) error = pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST);
-#endif
-    unsigned count = 0;
-    while (!error && count < NESTEDSLOTBOXMALLOC_ACCESS_COUNT) {
-        atomic_init(&head->access[count].changes, 0);
-        atomic_init(&head->access[count].protected_offset, UINT64_MAX);
-        error = pthread_mutex_init(&head->access[count].lock, &attributes);
-        if (!error) ++count;
-    }
-    if (!error) error = pthread_mutex_init(&head->pool_lock, &attributes);
-    pthread_mutexattr_destroy(&attributes);
-    if (error) {
-        while (count) pthread_mutex_destroy(&head->access[--count].lock);
-    }
-    return error;
-}
-
-static inline _Noreturn void nestedslotboxmalloc_lock_failure(int error) {
-    fprintf(stderr, "nestedslotboxmalloc: cannot trust shared Head (%s). Stop users and rebuild from a consistent source.\n",
-            strerror(error));
-    abort();
-}
-
-static inline void nestedslotboxmalloc_check_lock(nestedslotboxmalloc_head *head, pthread_mutex_t *lock, int error) {
-    if (error) {
-        atomic_store(&head->failed, 1);
-#ifdef __linux__
-        if (error == EOWNERDEAD) pthread_mutex_unlock(lock);
-#else
-        (void)lock;
-#endif
-        nestedslotboxmalloc_lock_failure(error);
-    }
-    if (atomic_load_explicit(&head->failed, memory_order_relaxed)) nestedslotboxmalloc_lock_failure(EIO);
-}
-
-static inline void nestedslotboxmalloc_lock(nestedslotboxmalloc_head *head, pthread_mutex_t *lock) {
-    nestedslotboxmalloc_check_lock(head, lock, pthread_mutex_lock(lock));
-}
-
-static inline void nestedslotboxmalloc_unlock(pthread_mutex_t *lock) {
-    int error = pthread_mutex_unlock(lock);
-    if (error) nestedslotboxmalloc_lock_failure(error);
-}
-
 static inline nestedslotboxmalloc_access *nestedslotboxmalloc_enter(nestedslotboxmalloc_head *head) {
 #ifdef __linux__
     extern int sched_getcpu(void);
@@ -263,53 +209,25 @@ static inline nestedslotboxmalloc_access *nestedslotboxmalloc_enter(nestedslotbo
     unsigned group = ((unsigned)getpid() + (thread >> 12) + (thread >> 23)) % NESTEDSLOTBOXMALLOC_ACCESS_COUNT;
 #endif
     unsigned attempt = 0;
-    int error;
-    while ((error = pthread_mutex_trylock(&head->access[group].lock)) == EBUSY) {
+    while (!blockmalloc_mutex_try_lock(&head->access[group].lock, &head->failed)) {
         group = (group + 1) % NESTEDSLOTBOXMALLOC_ACCESS_COUNT;
         if (++attempt == NESTEDSLOTBOXMALLOC_ACCESS_COUNT) {
-            error = pthread_mutex_lock(&head->access[group].lock);
+            blockmalloc_mutex_lock(&head->access[group].lock, &head->failed);
             break;
         }
     }
-    nestedslotboxmalloc_check_lock(head, &head->access[group].lock, error);
     uint32_t bit = UINT32_C(1) << group;
     if (!(atomic_load_explicit(&head->registered_accesses, memory_order_relaxed) & bit))
         atomic_fetch_or_explicit(&head->registered_accesses, bit, memory_order_seq_cst);
     return &head->access[group];
 }
 
-static inline void nestedslotboxmalloc_check_owners(nestedslotboxmalloc_head *head) {
+static inline void nestedslotboxmalloc_check_owners(void *memory) {
+    nestedslotboxmalloc_head *head = memory;
     for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index) {
-        pthread_mutex_t *lock = &head->access[index].lock;
-        int error = pthread_mutex_trylock(lock);
-        if (error == EBUSY) continue;
-        nestedslotboxmalloc_check_lock(head, lock, error);
-        nestedslotboxmalloc_unlock(lock);
+        blockmalloc_mutex *lock = &head->access[index].lock;
+        if (blockmalloc_mutex_try_lock(lock, &head->failed)) blockmalloc_mutex_unlock(lock);
     }
-}
-
-static inline bool nestedslotboxmalloc_try_lock_slots(nestedslotboxmalloc_slots *slots, uint64_t *starts) {
-    nestedslotboxmalloc_word first = atomic_load_explicit(&slots->starts_and_lock[0], memory_order_relaxed);
-    *starts = first;
-    return !(first & 1) && atomic_compare_exchange_strong_explicit(&slots->starts_and_lock[0],
-        &first, first | 1, memory_order_acquire, memory_order_relaxed);
-}
-
-static inline void nestedslotboxmalloc_wait(nestedslotboxmalloc_head *head, unsigned attempt) {
-    if (attempt % 4096 == 0) nestedslotboxmalloc_check_owners(head);
-    nestedslotboxmalloc_processor_pause();
-}
-
-static inline uint64_t nestedslotboxmalloc_lock_slots(nestedslotboxmalloc_head *head,
-        nestedslotboxmalloc_slots *slots) {
-    uint64_t starts;
-    for (unsigned attempt = 1; !nestedslotboxmalloc_try_lock_slots(slots, &starts); ++attempt)
-        nestedslotboxmalloc_wait(head, attempt);
-    return starts;
-}
-
-static inline void nestedslotboxmalloc_unlock_slots(nestedslotboxmalloc_slots *slots, uint64_t starts) {
-    atomic_store_explicit(&slots->starts_and_lock[0], starts & ~UINT64_C(1), memory_order_release);
 }
 
 static inline int nestedslotboxmalloc_find_free_run(uint64_t free_mask, int required_length) {
@@ -414,7 +332,7 @@ static inline unsigned nestedslotboxmalloc_next_slot(const nestedslotboxmalloc_b
 
 static inline bool nestedslotboxmalloc_try_candidate(nestedslotboxmalloc_context *context,
         nestedslotboxmalloc_slots *slots, uint64_t *starts) {
-    if (nestedslotboxmalloc_try_lock_slots(slots, starts)) return true;
+    if (blockmalloc_bit_try_lock(slots->starts_and_lock, starts)) return true;
     context->contended = true;
     return false;
 }
@@ -451,22 +369,22 @@ static inline int nestedslotboxmalloc_allocate_slots(nestedslotboxmalloc_context
         start = nestedslotboxmalloc_take_run(slots, length, prefix);
         if (start >= 0) starts = nestedslotboxmalloc_change_run(slots, starts, start, length, false);
     }
-    nestedslotboxmalloc_unlock_slots(slots, starts);
+    blockmalloc_bit_unlock(slots->starts_and_lock, starts);
     return start;
 }
 
 static inline int32_t nestedslotboxmalloc_allocate_record(const nestedslotboxmalloc_context *context) {
     nestedslotboxmalloc_head *head = context->head;
-    nestedslotboxmalloc_lock(head, &head->pool_lock);
+    blockmalloc_mutex_lock(&head->pool_lock, &head->failed);
     int32_t index = (int32_t)blocks_alloc(&head->node_pool, context->pool);
-    nestedslotboxmalloc_unlock(&head->pool_lock);
+    blockmalloc_mutex_unlock(&head->pool_lock);
     return index;
 }
 
 static inline void nestedslotboxmalloc_return_record(const nestedslotboxmalloc_context *context, int32_t index) {
-    nestedslotboxmalloc_lock(context->head, &context->head->pool_lock);
+    blockmalloc_mutex_lock(&context->head->pool_lock, &context->head->failed);
     blocks_free(&context->head->node_pool, context->pool, index);
-    nestedslotboxmalloc_unlock(&context->head->pool_lock);
+    blockmalloc_mutex_unlock(&context->head->pool_lock);
 }
 
 static inline unsigned nestedslotboxmalloc_reserve_leaf(const nestedslotboxmalloc_context *context,
@@ -533,7 +451,7 @@ static inline uint64_t nestedslotboxmalloc_create_child(nestedslotboxmalloc_cont
         context->contended = true;
     else
         offset = nestedslotboxmalloc_construct_child(context, parent, slot, usage);
-    nestedslotboxmalloc_unlock_slots(&parent->slots, starts);
+    blockmalloc_bit_unlock(parent->slots.starts_and_lock, starts);
     return offset;
 }
 
@@ -556,7 +474,7 @@ static inline void nestedslotboxmalloc_protect(nestedslotboxmalloc_access *acces
 
 static inline void nestedslotboxmalloc_leave(nestedslotboxmalloc_access *access) {
     atomic_store_explicit(&access->protected_offset, UINT64_MAX, memory_order_release);
-    nestedslotboxmalloc_unlock(&access->lock);
+    blockmalloc_mutex_unlock(&access->lock);
 }
 
 static inline void nestedslotboxmalloc_close_child(const nestedslotboxmalloc_context *context,
@@ -572,14 +490,14 @@ static inline void nestedslotboxmalloc_close_child(const nestedslotboxmalloc_con
         for (unsigned attempt = 1;; ++attempt) {
             uint64_t position = atomic_load_explicit(&reader->protected_offset, memory_order_seq_cst);
             if (position - base >= width) break;
-            nestedslotboxmalloc_wait(context->head, attempt);
+            blockmalloc_lock_wait(attempt, nestedslotboxmalloc_check_owners, context->head);
         }
     }
 }
 
 static inline bool nestedslotboxmalloc_detach_child(const nestedslotboxmalloc_context *context,
         nestedslotboxmalloc_node *parent, unsigned slot) {
-    uint64_t starts = nestedslotboxmalloc_lock_slots(context->head, &parent->slots);
+    uint64_t starts = blockmalloc_bit_lock(parent->slots.starts_and_lock, nestedslotboxmalloc_check_owners, context->head);
     unsigned word = slot / 64;
     uint64_t bit = nestedslotboxmalloc_bit(slot);
     uint64_t children = atomic_load_explicit(&parent->child_mask[word], memory_order_relaxed) & ~bit;
@@ -599,7 +517,7 @@ static inline bool nestedslotboxmalloc_detach_child(const nestedslotboxmalloc_co
     uint64_t available = atomic_load_explicit(&parent->slots.free_mask[word], memory_order_relaxed) | bit;
     atomic_store_explicit(&parent->slots.free_mask[word], available, memory_order_relaxed);
     bool empty = nestedslotboxmalloc_all_free(parent->slots.free_mask);
-    nestedslotboxmalloc_unlock_slots(&parent->slots, starts);
+    blockmalloc_bit_unlock(parent->slots.starts_and_lock, starts);
     return empty;
 }
 
@@ -702,7 +620,17 @@ int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body
     if (nestedslotboxmalloc_initialize_root(head, exponent / NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX)) return -1;
     atomic_init(&head->failed, 0);
     atomic_init(&head->registered_accesses, 0);
-    if (nestedslotboxmalloc_initialize_locks(head)) return -1;
+    if (blockmalloc_mutex_initialize(&head->pool_lock)) return -1;
+    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index) {
+        nestedslotboxmalloc_access *access = &head->access[index];
+        atomic_init(&access->changes, 0);
+        atomic_init(&access->protected_offset, UINT64_MAX);
+        if (blockmalloc_mutex_initialize(&access->lock)) {
+            while (index) blockmalloc_mutex_destroy(&head->access[--index].lock);
+            blockmalloc_mutex_destroy(&head->pool_lock);
+            return -1;
+        }
+    }
     head->slots_per_node = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
     memcpy(head->signature, NESTEDSLOTBOXMALLOC_SIGNATURE, sizeof(head->signature));
     return 0;
@@ -715,13 +643,10 @@ static inline bool nestedslotboxmalloc_initialized(const nestedslotboxmalloc_hea
 
 void nestedslotboxmalloc_destroy(void *head_memory) {
     nestedslotboxmalloc_head *head = head_memory;
-    if (!nestedslotboxmalloc_initialized(head)) nestedslotboxmalloc_lock_failure(EINVAL);
-    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index) {
-        int error = pthread_mutex_destroy(&head->access[index].lock);
-        if (error) nestedslotboxmalloc_lock_failure(error);
-    }
-    int error = pthread_mutex_destroy(&head->pool_lock);
-    if (error) nestedslotboxmalloc_lock_failure(error);
+    if (!nestedslotboxmalloc_initialized(head)) blockmalloc_lock_failure(EINVAL);
+    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
+        blockmalloc_mutex_destroy(&head->access[index].lock);
+    blockmalloc_mutex_destroy(&head->pool_lock);
     memset(head->signature, 0, sizeof(head->signature));
 }
 
@@ -747,7 +672,7 @@ uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size) {
         uint64_t observed = nestedslotboxmalloc_count_changes(head);
         if (!context.contended && attempt > 1 && changes == observed) break;
         changes = observed;
-        nestedslotboxmalloc_wait(head, attempt);
+        blockmalloc_lock_wait(attempt, nestedslotboxmalloc_check_owners, head);
     }
     nestedslotboxmalloc_leave(context.access);
     return offset;
@@ -775,7 +700,7 @@ static inline bool nestedslotboxmalloc_release_slots(nestedslotboxmalloc_slots *
         uint64_t starts, unsigned length) {
     starts = nestedslotboxmalloc_change_run(slots, starts, start, length, true);
     bool empty = nestedslotboxmalloc_all_free(slots->free_mask);
-    nestedslotboxmalloc_unlock_slots(slots, starts);
+    blockmalloc_bit_unlock(slots->starts_and_lock, starts);
     return empty;
 }
 
@@ -784,7 +709,7 @@ static inline bool nestedslotboxmalloc_access_slots(nestedslotboxmalloc_context 
         uint64_t offset, bool release, uint64_t *capacity) {
     if (offset & (nestedslotboxmalloc_slot_offset(level, 1) - 1)) return false;
     unsigned start = nestedslotboxmalloc_slot_index(level, offset);
-    uint64_t starts = nestedslotboxmalloc_lock_slots(context->head, slots);
+    uint64_t starts = blockmalloc_bit_lock(slots->starts_and_lock, nestedslotboxmalloc_check_owners, context->head);
     unsigned length = nestedslotboxmalloc_object_length(slots, box, level, start, starts);
     *capacity = nestedslotboxmalloc_slot_offset(level, length);
     if (release && length) {
@@ -795,7 +720,7 @@ static inline bool nestedslotboxmalloc_access_slots(nestedslotboxmalloc_context 
         }
         return nestedslotboxmalloc_release_slots(slots, start, starts, length);
     }
-    nestedslotboxmalloc_unlock_slots(slots, starts);
+    blockmalloc_bit_unlock(slots->starts_and_lock, starts);
     return false;
 }
 
