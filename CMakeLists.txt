@@ -16,8 +16,10 @@ target_include_directories(nestedslotboxmalloc
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
 )
-target_compile_definitions(nestedslotboxmalloc PRIVATE
-    $<$<CONFIG:Debug>:ENABLE_LOG>
+set(NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE 64 CACHE STRING "Number of equal slots in each box")
+target_compile_definitions(nestedslotboxmalloc
+    PUBLIC NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=${NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE}
+    PRIVATE $<$<CONFIG:Debug>:ENABLE_LOG>
 )
 
 set_target_properties(nestedslotboxmalloc PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1)
@@ -25,6 +27,12 @@ find_package(Threads REQUIRED)
 target_link_libraries(nestedslotboxmalloc PRIVATE Threads::Threads)
 enable_testing()
 add_subdirectory(tutorial)
+
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/packagex.cmake")
+
+if(NOT NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE STREQUAL "64")
+    return()
+endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/benchmark")
 foreach(program IN ITEMS
@@ -39,5 +47,3 @@ target_link_libraries(12_bench_lock PRIVATE Threads::Threads)
 foreach(program IN ITEMS 02_bench 07_bench_concurrent 08_bench_pure)
     add_test(NAME ${program} COMMAND ${program})
 endforeach()
-
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/packagex.cmake")

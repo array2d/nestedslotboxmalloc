@@ -23,6 +23,7 @@ debian/files*
 tutorial/test_failures.csv
 
 /workspace/
+/include/nestedslotboxmalloc/doc.h
 
 /doc/overleaf/.git
 /doc/overleaf/.olcli.json
