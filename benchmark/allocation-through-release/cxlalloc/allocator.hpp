@@ -2,8 +2,7 @@
 #include <filesystem>
 
 struct Allocator {
-    std::string name = "slotbox-" + std::to_string(getpid()) + "-" +
-                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    std::string name = shared_memory_name();
     void attach(unsigned process, unsigned workers, unsigned) { cxlalloc_init_process(name.c_str(), -1, "shm", arena_bytes, workers, process); }
     uint64_t allocate(size_t size) {
         uint64_t offset;

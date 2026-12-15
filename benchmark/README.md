@@ -1,8 +1,51 @@
-# Allocation, release and reuse
+# Cross-process page reuse, allocation and release
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/04-experimental-design.tex) · [Evaluation](../doc/overleaf/sections/05-evaluation.tex)
 
-The same two questions apply to eleven allocators. Seven allow another process to release a shared object. Four general-purpose heaps run as thread controls. Nested Slot Boxes participates in both groups with the same implementation. Read down a column within one group. Thread performance cannot establish cross-process performance.
+## Repeated refill under a fixed budget
+
+How much memory does the next writer need when a few objects from every batch stay live? Two producers alternate. A third process reads all live words, then releases the short-lived objects. All three stay alive. These are staged handoffs. See [parallel fresh batches](#allocation-through-release) for simultaneous workers and [offset reuse](#reuse-by-a-third-worker) for exact address matches.
+
+![Group peak memory with random and prefix survivors](../doc/overleaf/extra/page-reuse.svg)
+
+The mixed batch contains 4,096 × 512, 3,456 × 600, 512 × 4,096 and 64 × 32,768 requested bytes. Each refill retains another 1/64 of the original count per size, choosing from the objects that have not already survived. The prefix takes the first eligible indices. The random trace samples without replacement. Eight refills leave 1/8 retained. All layouts end each round with 8,128 objects and 8,365,056 requested bytes.
+
+**Completion, sorted by random successes descending and first peak ascending.** Each test gets a fresh Linux control group, no swap and the same memory limit for the coordinator and all workers combined. The two 32 MiB series use seeds 101–112 and 121–132. Peak columns are medians from separate 128 MiB random trials, in MiB. The plot shows the first series.
+
+| Allocator | Random at 32 MiB ↓ | Prefix at 32 MiB | First peak | Repeat peak |
+|---|---:|---:|---:|---:|
+| Boost sequential fit | 24/24 | 24/24 | 10.64 | 10.63 |
+| Boost tree best fit | 24/24 | 24/24 | 10.92 | 10.93 |
+| Nested Slot Boxes | 24/24 | 24/24 | 17.29 | 17.35 |
+| Binary buddy | 24/24 | 24/24 | 20.52 | 20.28 |
+| Lightning | 0/24 | 0/24 | 47.81 | 48.00 |
+| Cxlalloc | 0/24 | 24/24 | 48.08 | 48.07 |
+
+At 32 MiB the kernel terminated each random Cxlalloc service after the fourth refill and before a fifth result. Lightning stopped before recording its initial fill. The result is an operating-system group kill. No allocator failure code can be inferred. All groups completed at 64 MiB (first series only) and 128 MiB. Peak group charges include private pages, bookkeeping and kernel costs. The driver also holds sets of touched pages.
+
+**Refill time, fastest median first.** The independent six-allocator series used seeds 301–312, random retention and no imposed limit. Divide total release, allocation and write time across refills 1–8 by their total replacement count. The checked column adds all verification time. Quartiles use inclusive interpolation. All times are nanoseconds per replacement. The last column counts distinct pages intersecting requested bytes over all nine batches, expressed in MiB.
+
+| Allocator | Refill ↓ | Quartiles | Checked | Payload pages |
+|---|---:|---:|---:|---:|
+| Nested Slot Boxes | 207.98 | 187.87–434.41 | 322.26 | 14.44 |
+| Cxlalloc | 376.54 | 297.72–647.97 | 501.36 | 43.39 |
+| Boost tree best fit | 456.28 | 371.00–584.12 | 553.75 | 8.27 |
+| Binary buddy | 468.11 | 362.31–827.21 | 588.00 | 9.47 |
+| Lightning | 761.13 | 732.38–842.67 | 871.63 | 14.81 |
+| Boost sequential fit | 1,477.90 | 1,380.23–1,585.82 | 1,560.45 | 8.13 |
+
+Cxlalloc was faster on the allocator calls. A [separate paired study](cxlalloc-vs-nestedslotboxmalloc.md#repeated-refill-and-the-first-write) shows where writing reverses the ordering and where the advantage disappears. The Apple M4 comparison did not establish the same speed gain. The Linux tests used local memory on one Intel Core i9-9900KF. They do not measure a physical Compute Express Link device.
+
+### Evidence and replay
+
+- Filter [results.csv](results.csv) by `question=shared-lifetime`. Use `experiment`, `allocator`, `request_bytes` (zero means mixed), `survival`, `seed`, `limit_mebibytes` and `round`. Blank limits mean uncapped. Round zero is the initial fill. A blank round records termination before any batch. The service status applies to the whole trial. `total_nanoseconds` sums the four original phases. Immediate rewrite is a separate column.
+- `paired` covers 512, 600 and 4,096 bytes and mixed, two layouts, seeds 101–132. `six` covers those four workloads with random retention. `budget` measures mixed completion and peak charges. `rewrite` collects first-write and immediate-rewrite faults at 128 MiB for mixed and 4,096 bytes, both layouts, seeds 113–132. `macos` contains only the paired mixed random control from the Apple M4 port. It is preserved on Linux replay.
+- These records use [27331229](https://github.com/array2d/nestedslotboxmalloc/tree/27331229a0b3e1de487bda3e7543631cf297b9e8) and blockmalloc v0.2.1. The adapters share a 128 MiB arena or initial heap argument. Nested Slot Boxes adds a separate 4 MiB pool plus the Head prefix. Cxlalloc manages its own reservations. Its Linux release library had SHA-256 `6fef70915902fc1de927bad0515bddbfdfe9b0627d76367f69342c49f3f5142a`. The benchmark uses the shared-memory backend without explicit page population. Workers are unpinned. Each worker times its phase locally. Pipe handoffs are outside the timer.
+- [The driver](shared-lifetime/main.cpp) regenerates the original forward shuffle from a 32-bit Mersenne Twister seed. [The study](shared-lifetime/study.py) checks fingerprints across implementations, separately regenerates the first 32 survivors out of 2,048 objects and compares the first 4,096-byte refill with the [slab model](../doc/overleaf/sections/02-model-and-representation.tex). The original trials replayed saved indices. The consolidated runner generates them in the coordinator. Run the [reproduction commands](#reproduce-and-verify) to obtain a fresh sample.
+
+## Earlier comparison workloads
+
+The original two questions apply to eleven allocators. Seven allow another process to release a shared object. Four general-purpose heaps run as thread controls. Nested Slot Boxes participates in both groups with the same implementation. Read down a column within one group. Thread performance cannot establish cross-process performance.
 
 ## Allocation through release
 
@@ -163,7 +206,7 @@ Cxlalloc uses [size classes](https://github.com/nwtnni/cxlalloc/blob/eba659a27eb
 | glibc malloc | 0 | 0 | 0 |
 | jemalloc | 0 | 0 | 0 |
 
-## Protocol
+## Fresh-batch and offset-reuse protocol
 
 The two-level layout is `benchmark/<question>/<allocator>/`. [Allocation through release](allocation-through-release/main.cpp) and [released offset reuse](released-offset-reuse/main.cpp) each define one workload. Each second-level directory selects an adapter. Relative links let the refill experiment use exactly the same allocator code. Both questions share [worker creation, synchronization and byte checks](common/workload.hpp). The two Boost algorithms share the [Boost.Interprocess adapter](common/boost-interprocess.hpp). The four general-purpose heaps share the [process heap adapter](common/process-heap.hpp).
 
@@ -196,10 +239,12 @@ python3 benchmark/run.py measure
 python3 benchmark/run.py check
 ```
 
-Run the first two steps once. Rebuild after changing source. Measurement replaces [results.csv](results.csv) only after the entire matrix validates. The check command also works on macOS without the benchmark dependencies. It verifies the adapter sets, exact schedule, total times, sample counts and reuse bounds. It rejects missing, duplicated or out-of-order observations.
+The lifetime runs require a user systemd manager with delegated cgroup v2 memory accounting, `memory.peak` and swap control. They intentionally exercise group limits. Run the setup commands once. Add `--lifetime-only` to both `build` and `measure` to repeat only this study, preserving the original workloads and macOS control. Measurement checks the entire output before replacing `build/benchmark/results.csv`. The tracked archive stays unchanged.
 
-The file contains 1,296 repeated timing observations, 216 refill observations and 231 key and value cache observations. Group rows by question, execution mode, allocator, worker count, request size and retention stride. Zero request bytes denotes the mixed trace, zero stride releases all objects and blank fields are inapplicable. For the repeated timing rows with request sizes 0, 23 or 600 compute `1000 × objects / total_nanoseconds`. Sort the twelve rates and take the median of each half for the quartiles. The refill fraction is `reused_positions / replacements`.
+Run `python3 benchmark/run.py check` or `python3 benchmark/run.py report` on the tracked archive without building any dependencies. The checker verifies schedules, coverage, timing sums and shared survivor sets. The report prints group peaks per round, first-refill matches, refill quartiles, paired savings and rewrite diagnostics. Its timing vectors contain refill, checked refill, touched MiB, release, allocation and write, in that order. The rewrite vectors contain first write, repeat write and the two minor-fault totals.
+
+The original portion contains 1,296 repeated timing observations, 216 refill observations and 231 key and value cache observations. Group rows by question, execution mode, allocator, worker count, request size and retention stride. Zero request bytes denotes the mixed trace, zero stride releases all objects and blank fields are inapplicable. For the repeated timing rows with request sizes 0, 23 or 600 compute `1000 × objects / total_nanoseconds`. Sort the twelve rates and take the median of each half for the quartiles. The refill fraction is `reused_positions / replacements`.
 
 ## Earlier experiments
 
-The [snapshot at 953d2d0](https://github.com/array2d/nestedslotboxmalloc/tree/953d2d0d2f3cb4c0d4ad2a63afe0916ec454b3ea/benchmark) preserves all nine previous CSV files, their original drivers and reproduction instructions. The paper uses those records for fixed-budget capacity, lock comparisons, the historical six-way table and duration controls. Their work units and timers differ from this campaign. They are excluded from the current rankings. The [standalone diagnostics](diagnostics/) remain available for development, including the 8 GiB integrity workload.
+The [snapshot at 953d2d0](https://github.com/array2d/nestedslotboxmalloc/tree/953d2d0d2f3cb4c0d4ad2a63afe0916ec454b3ea/benchmark) preserves all nine previous CSV files, their original drivers and reproduction instructions. Their work units and timers differ from this campaign. They are excluded from the current rankings. The [standalone diagnostics](diagnostics/) remain available for development, including the 8 GiB integrity workload.

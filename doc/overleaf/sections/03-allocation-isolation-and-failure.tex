@@ -1,4 +1,10 @@
-\section{Allocation, isolation and failure}\label{section:allocation}
+\section{Making released space available across processes}\label{section:allocation}
+
+\subsection{What a remote release guarantees}\label{section:reuse}
+
+A \emph{remote release} is a release by a process other than the allocating process. Consider a box with live neighbors on either side of an object. Once the releaser publishes the restored bits and unlocks the box, every search can consider this hole. A writer does not have to notify the original producer. No process has an exclusive reservation on that hole.
+
+\textit{[Derived]} Suppose the arena is quiescent after release, there is exactly one legal run of the requested length in the whole arena, and no space to create another box. If the run belongs to a nonempty box, the next successful request of that size must use it. The free mask admits this run, the first release disables the leaf's prefix shortcut, and the search can reach the open box independently of its starting hint. The test in Section~\ref{section:failures} constructs precisely this case. With multiple suitable runs we give no same-offset guarantee. An empty box follows a separate detachment protocol.
 
 \subsection{Selecting a run}
 
@@ -50,7 +56,7 @@ The start map stores $S_1,\ldots,S_{N-1}$ and a lock bit at position zero. An ac
 A parent maintains a child bit $J_i$ and a separate entrance bit $O_i$. When both equal one, a traversal may enter the initialized child. While $J_i=1$ and $O_i=0$, the slot remains reserved. A traversal publishes a protected Body offset inside the intended interval before testing the entrance. The current offset also protects every ancestor interval that contains it. Moving to a sibling requires publishing an offset in that sibling and checking its entrance again before dereferencing its link. No pointer survives the call.
 
 \paragraph{Placement.}
-For the level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pass proceeds as follows.
+The implementation separates entry into an open child, a claim on a shared run, and construction of a missing child. For the level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pass proceeds as follows.
 \begin{enumerate}
 \item Protect the recent offset and start at the root. Visit open children in cyclic order from the slot selected by that offset. Apply Equation~\eqref{equation:prefix} before entering a leaf.
 \item At the target level, try the box lock. Skip a busy candidate and remember the contention. Under the lock, reject a completely empty non-root box awaiting detachment. Recompute the run, mark its slots occupied, publish its start and unlock.
@@ -60,7 +66,7 @@ For the level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pa
 A successful allocation or release updates the recent offset and increments its record's counter. A failed pass clears its protection and samples the sum of all counters. The caller retries at least once. It can report exhaustion on a later failed pass only if that pass observed no contention or child transition and the sum matched the previous sample. This test detects changes between samples. It provides no atomic snapshot of free space.
 
 \paragraph{Release and record reuse.}
-A query or release protects the requested offset and follows open links, saving the parents on its own stack. It waits for the unique target box lock. After verifying alignment and the start bit, it computes the run from Equation~\eqref{equation:boundary}. A query returns its capacity. Release restores its free bits, removes the start and unlocks the box. If any slot remains occupied, the traversal ends.
+A query or release protects the requested offset and follows open links, saving the parents on its own stack. It waits for the unique target box lock. After verifying alignment and the start bit, it computes the run from Equation~\eqref{equation:boundary}. A query returns its capacity. Release invalidates the leaf bound, restores the free bits and removes the start before unlocking. This unlock publishes the updated partition. If any slot remains occupied, the traversal ends.
 
 For an empty non-root box, the releaser closes the entrance before reading the registration mask. It waits for each other registered record whose protected offset lies in the child interval. During this wait it holds neither the leaf lock nor the parent box lock. It then locks the parent, clears the child bit, returns any record whose last user disappeared, restores the parent slot and unlocks. It repeats only if the parent is itself empty and below the root. An inline leaf releases a slot without returning the parent's record.
 

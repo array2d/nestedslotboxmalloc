@@ -1,6 +1,8 @@
-\section{Model and representation}\label{section:model}
+\section{From shared slots to data pages}\label{section:model}
 
 \subsection{From slot indices to byte offsets}
+
+The allocator separates shared metadata (the \emph{Head}) from the byte range available to the application (the \emph{Body}). The application chooses the memory budget and synchronizes its own reads and writes. The allocator manages offsets inside the Body. It neither maps pages on demand itself nor measures a process group.
 
 Each box has one \emph{nodehead}, a logical description stored in the Head, and one \emph{nodebody}, the interval of the Body that it describes. A child nodebody occupies exactly one slot of its parent. Several nodeheads can share one physical record. A child subdivides bytes that already belong to the parent. Table~\ref{table:notation} defines the notation.
 
@@ -57,7 +59,7 @@ o_B &= 62\cdot512=31744,\\
 I_B &= [31744,32768).
 \end{aligned}
 \end{equation}
-\textit{[Measured]} The separate and contiguous cases in \nolinkurl{tutorial/01_basic.c} both produced these offsets and capacities. A capacity query at 496 returned zero because that offset lies inside A. After release of A, an eight-byte request reused slot 63 at offset 504. Section~\ref{section:failures} specifies the correctness runs.
+\textit{[Measured]} The separate and contiguous cases in \nolinkurl{tutorial/01_basic.c} both produced these offsets and capacities. A capacity query at 496 returned zero because that offset lies inside A. After release of A, an eight-byte request reused slot 63 at offset 504. Section~\ref{section:failures} describes the tests.
 
 \subsection{Separate and contiguous mappings}
 
@@ -81,7 +83,7 @@ The boundary stays fixed after initialization. Both modes use the same allocatio
 
 The Head contains a fixed-size record pool managed by \texttt{blockmalloc}. An index selects a record in a contiguous array whose address is reconstructed from the local mapping. The prefix before the pool depends in part on the platform's mutex representation. All participants must agree on this layout.
 
-\textit{[Cited]} The example in Figure~\ref{figure:pool} uses the field layout of \nolinkurl{nestedslotboxmalloc.h} and the pool sizing rule in \nolinkurl{blocks_init} in \texttt{blockmalloc} 0.2.0. We assume the Linux layout with a 40-byte mutex and eight-byte alignment. These sizes depend on the platform.
+\textit{[Cited]} The example in Figure~\ref{figure:pool} uses the field layout of \nolinkurl{nestedslotboxmalloc.h} and the pool sizing rule in \nolinkurl{blocks_init} in \texttt{blockmalloc} 0.2.1. We assume the Linux layout with a 40-byte mutex and eight-byte alignment. These sizes depend on the platform.
 
 \textit{[Measured]} On the Linux host in Section~\ref{section:experiments} the prefix occupies 2,192 bytes. Its first 64 bytes include the layout signature, $N$ and the pool lock. The next 2,048 bytes contain 32 shared access records. The last 80 bytes hold the failure flag, registration mask, Body length and pool descriptor. At $N=64$ each pool record occupies 384 bytes. A 512-byte leaf uses only two 64-bit words of slot state. The smallest Body still needs one full root record.
 
@@ -142,3 +144,18 @@ C_b(r)=u\,2^{\lceil\log_2\max(1,r/u)\rceil}.
 For any positive request representable by both schemes, $C(r)\leq C_b(r)$. At level one this follows from divisibility by $u$. At a higher level, minimality of $k$ implies $r>(1-1/N)w_k>w_k/2$. As $w_k$ is a power of two, $C_b(r)$ is at least $w_k$ and is an integer multiple of it. Equation~\eqref{equation:rounding} picks the smallest such multiple that covers $r$.
 
 A run can also cross a buddy boundary. With slots 0 and 3 occupied and slots 1 and 2 free, a 16-byte request fits those two adjacent leaf slots. They belong to different aligned buddy pairs. Neither observation guarantees a larger live set, since metadata, run placement and earlier allocations constrain the remaining capacity.
+
+\subsection{How a few survivors can pin many slabs}\label{section:prediction}
+
+Consider an idealized first handoff. Let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume the slab size is a multiple of the system page size, each block covers whole pages, and the next producer cannot use a remotely released block in a nonempty slab. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with at least one survivor, and let $U_1$ be the cumulative size in bytes of distinct payload pages through the first refill.
+
+\textit{[Derived]} A slab avoids all survivors exactly when the sample comes from the other $M-b$ blocks. By linearity of expectation and counting the slots available to the new writer,
+\begin{equation}\label{equation:pinned}
+\begin{aligned}
+\mathbb{E}[Z]&=\frac{M}{b}\left(1-\frac{\binom{M-b}{s}}{\binom{M}{s}}\right),\\
+U_1&\ge d\,(M-s+bZ).
+\end{aligned}
+\end{equation}
+All $M$ original blocks have been touched. At most $M-bZ$ of them can absorb $M-s$ replacements, so at least $bZ-s$ additional blocks must be written. If survivors occupy the first $s$ consecutive blocks, $Z=\lceil s/b\rceil$. This bound applies to the stated handoff policy. Shared free runs need no whole-slab release, but padding and placement can still increase their footprint.
+
+\textit{[Cited]} In the tested Cxlalloc revision, \nolinkurl{size/large.rs} gives 128 blocks per 512~KiB slab for 4,096-byte requests. \textit{[Derived]} For $M=2048$, $b=128$ and $s=32$, the expected lower bound is 14.8771~MiB for random survivors. \textit{[Measured]} We also evaluated the bound with the actual survivors, treating each consecutive group of 128 allocation indices as one slab. In all 32 random and 32 prefix Linux trials of the paired series (Section~\ref{section:provenance}), the observed $U_1$ equaled the resulting bound. The random mean was 14.84375~MiB (range 13.875 to 15.875) and all prefix trials covered 8.375~MiB. The theoretical expectation averages over all possible samples. We performed this check after observing the traces. It does not reconstruct internal slab identities or predict later rounds.

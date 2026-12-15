@@ -8,7 +8,7 @@ const fontDirectory = resolve(require.resolve('node-tikzjax/package.json'), '../
 
 async function renderFigures() {
     const directory = resolve(__dirname, 'overleaf')
-    for (const name of ['slot-tree', 'node-pool', 'request-rounding', 'shared-memory-throughput']) {
+    for (const name of ['slot-tree', 'node-pool', 'request-rounding', 'page-reuse']) {
         const source = readFileSync(resolve(directory, name + '.tex'), 'utf8')
         const drawing = await renderTikz(String.raw`\begin{document}
 ${source}
