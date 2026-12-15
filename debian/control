@@ -2,7 +2,7 @@ Source: nestedslotboxmalloc
 Section: libs
 Priority: optional
 Maintainer: miaobyte <peng.li24@nio.com>
-Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev
+Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev (>= 0.2.1)
 Standards-Version: 4.5.0
 Homepage: https://github.com/array2d/nestedslotboxmalloc
 
@@ -15,6 +15,6 @@ Description: 64-way variable-size allocator library
 Package: libnestedslotboxmalloc1-dev
 Section: libdevel
 Architecture: any
-Depends: libnestedslotboxmalloc1 (= ${binary:Version}), libblockmalloc2-dev, ${misc:Depends}
+Depends: libnestedslotboxmalloc1 (= ${binary:Version}), libblockmalloc2-dev (>= 0.2.1), ${misc:Depends}
 Description: development files for libnestedslotboxmalloc1
  Header files and CMake configuration for developing against libnestedslotboxmalloc1.

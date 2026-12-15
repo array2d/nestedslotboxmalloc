@@ -120,17 +120,19 @@ A new leaf allocates from the high end, leaving a single free interval at the lo
 
 Each operation borrows one of 32 shared access records. The most recent offset guides searches at every level. A separate offset protects the current path. Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
 
-Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex.
+Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex. [blockmalloc lock operations](https://github.com/array2d/blockmalloc/blob/v0.2.1/include/blockmalloc/lock.h) implement the shared mutexes, packed slot locks and wait loop. Nested Slot Boxes selects the record and box, publishes protected offsets and decides when an empty box can be detached.
 
 A lookup walks down the tree once. Release retraces the path only when a box becomes empty. An empty non-root box stops accepting allocations. Release closes its entrance, then checks only access records that have ever been borrowed. Registration lasts until the arena is destroyed, so a fully used arena still checks up to 31 other records. Release waits for traversals whose protected offsets fall inside the closing box. Its parent slot stays reserved during this wait. The worker then locks the parent, detaches the child and restores the slot. This repeats up the path until a nonempty box or the root is reached. A suspended traversal can delay recycling. There is no bound on wait time.
 
 ## Use the allocator
 
-Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and the [blockmalloc header](https://github.com/array2d/blockmalloc). From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
+Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both [blockmalloc](https://github.com/array2d/blockmalloc) headers, `blockmalloc.h` and `lock.h`. From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
 
 ```sh
 ./ci/deps.sh
 ```
+
+When developing the two repositories together, run `./ci/deps.sh ../blockmalloc` to stage both headers from the local checkout. Repeat after changing either header.
 
 Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Build every participant with the same setting. A mismatched build rejects the Head before traversing it. The four-argument initializer is unchanged.
 
