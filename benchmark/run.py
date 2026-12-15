@@ -29,9 +29,32 @@ references = {
     "jemalloc": libraries / "libjemalloc.so.2",
 }
 participants = [("process", name) for name in shared] + [("thread", name) for name in references]
+cache_token_counts = tuple(1 << exponent for exponent in range(7, 21))
+cache_element_bytes = 2
+qwen_key_or_value_bytes = {
+    tokens * 2 * 256 * cache_element_bytes for tokens in (1, 16, 32, 64, *cache_token_counts)
+}
+deepseek_window_tokens = 128
+deepseek_shared_key_value_bytes = {
+    (deepseek_window_tokens + compressed) * 512 * cache_element_bytes
+    for tokens in cache_token_counts for compressed in (0, tokens // 4, tokens // 128)
+}
+key_value_cache_body_sizes = sorted(qwen_key_or_value_bytes | deepseek_shared_key_value_bytes)
 columns = ["question", "execution", "allocator", "round", "workers_per_group", "request_bytes",
            "retain_every", "objects", "allocate_nanoseconds", "write_nanoseconds",
            "verify_nanoseconds", "release_nanoseconds", "total_nanoseconds", "replacements", "reused_positions"]
+
+
+def object_count(request):
+    return min(32768, max(1, (128 << 20) // request)) if request else 32768
+
+
+def key_value_cache_cases():
+    for request in key_value_cache_body_sizes:
+        for allocator in shared:
+            if allocator == "nos-v" and request > 524288:
+                continue
+            yield timing, "process", allocator, 1, 1, request, ""
 
 
 def schedule():
@@ -49,10 +72,12 @@ def schedule():
             for stride in (0, 8, 64):
                 for execution, allocator in participants[turn:] + participants[:turn]:
                     yield reuse, execution, allocator, turn + 1, 1, request, stride
+    yield from key_value_cache_cases()
 
 
 def validate(row, expected):
-    if len(row) != len(columns) or list(map(str, row[:7])) != list(map(str, expected)) or int(row[7]) != 32768:
+    if (len(row) != len(columns) or list(map(str, row[:7])) != list(map(str, expected))
+            or int(row[7]) != object_count(expected[5])):
         raise ValueError(row)
     if row[0] == timing:
         phases = list(map(int, row[8:12]))
@@ -106,7 +131,7 @@ def build(dependencies):
 
 def observe(case, dependencies):
     question, execution, allocator, turn, workers, request, stride = case
-    arguments = (workers, request) if question == timing else (request, stride)
+    arguments = (workers, request, object_count(request)) if question == timing else (request, stride)
     command = [executable(question, execution, allocator), *map(str, arguments)]
     environment = os.environ.copy()
     environment.pop("LD_PRELOAD", None)

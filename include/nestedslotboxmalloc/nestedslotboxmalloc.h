@@ -20,6 +20,9 @@
  * 5. Our goal is to keep Nested Slot Boxes a pure allocation algorithm.
  *    It runs only when called, with no resident threads or background
  *    maintenance. It never compacts memory or moves live objects.
+ *
+ * 6. We want the same algorithm to allocate space in a large fixed-size
+ *    file or on a large fixed-size block device.
  */
 
 #ifndef NESTEDSLOTBOXMALLOC_H
