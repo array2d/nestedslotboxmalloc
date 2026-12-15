@@ -6,9 +6,11 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) describes the earlier design that reclaimed empty boxes after a failed search. This branch reclaims them during release.
+[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how a search skips busy leaves and how release safely returns an empty box to its parent.
 
 ## Shared-memory performance
+
+In a [paired experiment](doc/overleaf/sections/05-evaluation.tex) with 16 producers followed by 16 consumers, the revised search and release paths raised combined allocator throughput from 9.305 to 11.702 million mixed-size objects per second against an intermediate build. The [median paired change](doc/overleaf/extra/shared-memory-throughput.svg) was +9.5% across 36 pairs. The interval for the full batch included zero. With 600-byte objects the full-batch median fell by 2.7%.
 
 The table below reports the earlier implementation at [78b704c](https://github.com/array2d/nestedslotboxmalloc/tree/78b704c). Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
 
@@ -44,6 +46,24 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
 The allocator chooses the smallest slot width that fits a request in at most $N-1$ slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots. At $N=128$, the same request fits in 75 leaf slots (600 bytes).
+
+### Allocation and release in motion
+
+The two animations follow one 32 KiB arena. Blue tracks the shared Head. Orange shows the Body intervals that the metadata describes. The labels mark reservations only. Application code controls reads and writes.
+
+**Allocation.** A creates the first leaf. B uses two root slots. C takes the next free slot in the existing leaf, locking only that leaf.
+
+![Allocation in eight steps, from rounding A and publishing its leaf to allocating B at 31744 and C at 480.](doc/gif/malloc.gif)
+
+**Release.** Freeing C leaves A alive. Freeing A closes the empty leaf, waits for protected traversals and restores root slot 0. D then reuses the interval at offset 504.
+
+![Release in nine steps, showing the change from local release to child closure, safe detachment and reuse.](doc/gif/free.gif)
+
+Run [the generator](doc/gif/generate.py) with Python 3 and Pillow. It uses Arial on macOS or DejaVu Sans on Linux.
+
+```sh
+python3 doc/gif/generate.py
+```
 
 ### How the Head stores leaves
 
@@ -140,7 +160,7 @@ ctest --test-dir build --output-on-failure
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
 
-The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart illustrates the [historical six-way controls](https://github.com/array2d/nestedslotboxmalloc/tree/953d2d0d2f3cb4c0d4ad2a63afe0916ec454b3ea/benchmark), whose workers can recycle storage. To update the previews from the repository root, run the following commands.
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart compares the paired changes for allocation plus release and the complete four-phase batch. To update the previews from the repository root, run the following commands.
 
 ```bash
 npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5
