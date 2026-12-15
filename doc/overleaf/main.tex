@@ -1,4 +1,4 @@
-\documentclass[sigplan,10pt,review,anonymous]{acmart}
+\documentclass[sigplan,10pt,review,anonymous,nonacm,balance=false]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
 \usepackage{tikz}
@@ -6,14 +6,15 @@
 \setcopyright{none}
 
 \begin{document}
+\setlength{\emergencystretch}{2em}
 \title[Nested Slot Boxes]{Nested Slot Boxes: A Hierarchical Bitmap Allocator for Process-Shared Memory}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-Sharing a data region without placing allocator records in it requires both a compact external representation and a way for processes to update it concurrently.
-Nested Slot Boxes uses the fact that an object cannot cross a box boundary to encode a lock in an existing bitmap and keep each leaf at 16 bytes.
-\textit{[Measured]} With equal external metadata budgets and 128~MiB of data, this representation held 5,505,024 objects of 23 bytes versus 4,194,304 for binary buddy, while both held 262,144 objects of 257 bytes.
-On one Linux host with sixteen producers and sixteen separate consumers processing a batch of 32,768 mixed-size objects without reuse, Nested Slot Boxes ranked second among seven configurations at 5.521 million objects per second, behind Cxlalloc at 10.758 million.
+A shared-memory allocator must let one process release another process's object without losing track of traversals that still use its metadata.
+Nested Slot Boxes stores two bitmaps per leaf outside application data, skips leaves using a free-prefix bound and closes an empty child's entrance before returning its parent slot.
+\textit{[Measured]} On one Linux host with sixteen producers followed by sixteen consumers, combined allocation and release throughput for mixed requests rose from 9.305 to 11.702 million objects per second against an intermediate implementation, with a median paired gain of 9.5\%.
+Including writes and verification, the paired interval included zero, and the full-batch median for 600-byte objects fell by 2.7\%.
 \end{abstract}
 \keywords{dynamic storage allocation, shared memory, interprocess synchronization, fragmentation}
 \maketitle

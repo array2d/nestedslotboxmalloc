@@ -6,9 +6,11 @@ A header-only C11 allocator for shared memory with nested slot boxes and stable 
 
 One process can allocate an object and pass its offset to another process. The second process can read and release the object even if it maps the shared region at a different address. The offset stays fixed until release.
 
-[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) describes the earlier design that reclaimed empty boxes after a failed search. This branch reclaims them during release.
+[One lock bit per box](doc/overleaf/sections/03-allocation-isolation-and-failure.tex) lets processes update independent boxes concurrently. The [paper](doc/overleaf/main.tex) explains how a search skips busy leaves and how release safely returns an empty box to its parent.
 
 ## Shared-memory performance
+
+In a [paired experiment](doc/overleaf/sections/05-evaluation.tex) with 16 producers followed by 16 consumers, the revised search and release paths raised combined allocator throughput from 9.305 to 11.702 million mixed-size objects per second against an intermediate build. The [median paired change](doc/overleaf/extra/shared-memory-throughput.svg) was +9.5% across 36 pairs. The interval for the full batch included zero. With 600-byte objects the full-batch median fell by 2.7%.
 
 The table below reports the earlier implementation at [78b704c](https://github.com/array2d/nestedslotboxmalloc/tree/78b704c). Every producer finishes allocating before any consumer releases an object. Producers fill the entire batch of 32,768 objects. A separate process group verifies every byte and releases the objects. Only one group works at a time. The arrow shows the two group sizes.
 
@@ -44,6 +46,63 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
 The allocator chooses the smallest slot width that fits a request in at most $N-1$ slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots. At $N=128$, the same request fits in 75 leaf slots (600 bytes).
+
+### Allocation and release in motion
+
+Each animation shows **one call** in a 32 KiB arena. The first frame shows the existing allocations. Blue tracks the shared Head, and orange shows the Body intervals. The numbers in parentheses give occupied bytes. Only the application reads and writes object data.
+
+#### Allocation
+
+**An existing leaf has room.** A occupies leaf slots 61–63 and B occupies root slots 62–63. The first candidate accepts C on the first try. One leaf lock suffices. The root stays unlocked.
+
+![A single 8-byte request claims slot 60 at offset 480 without creating a child or retrying.](doc/gif/malloc/allocate-in-leaf.gif)
+
+<details>
+<summary>Empty root · Create the first leaf for A</summary>
+
+![A 23-byte request creates a leaf in slot 0, reserves 24 bytes and returns offset 488.](doc/gif/malloc/create-leaf.gif)
+
+</details>
+
+<details>
+<summary>Existing leaf · Place B directly in two root slots</summary>
+
+![A remains in its leaf while a 600-byte request reserves 1,024 bytes at offset 31,744.](doc/gif/malloc/allocate-root-run.gif)
+
+</details>
+
+<details>
+<summary>Returned root slot · Build a fresh leaf for D</summary>
+
+![With B still live and slot 0 free again, an 8-byte request creates a new leaf and returns 504.](doc/gif/malloc/reuse-root-slot.gif)
+
+</details>
+
+#### Release
+
+**Other objects remain in the leaf.** Freeing C restores slot 60. A stays in the same leaf, so the allocator leaves the parent slot and child link intact.
+
+![Release C at offset 480 under the leaf lock. A and B keep their offsets.](doc/gif/free/release-from-leaf.gif)
+
+<details>
+<summary>Last object in a leaf · Close the entrance and return the parent slot</summary>
+
+![Release A at 488, wait for protected traversals to leave the interval and detach the empty leaf. B remains live.](doc/gif/free/release-last-object.gif)
+
+</details>
+
+<details>
+<summary>Object in the root · Return both slots without touching the leaf</summary>
+
+![Release B at 31,744 and return root slots 62 and 63. The leaf under slot 0 still holds D.](doc/gif/free/release-root-run.gif)
+
+</details>
+
+Run [the generator](doc/gif/generate.py) with Python 3 and Pillow. It uses Arial on macOS or DejaVu Sans on Linux.
+
+```sh
+python3 doc/gif/generate.py
+```
 
 ### How the Head stores leaves
 
@@ -140,7 +199,7 @@ ctest --test-dir build --output-on-failure
 <details>
 <summary>Regenerate the GitHub previews from the paper’s TikZ sources</summary>
 
-The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart illustrates the [historical six-way controls](https://github.com/array2d/nestedslotboxmalloc/tree/953d2d0d2f3cb4c0d4ad2a63afe0916ec454b3ea/benchmark), whose workers can recycle storage. To update the previews from the repository root, run the following commands.
+The [renderer](doc/render-figures.cjs) reads the four TikZ sources in [overleaf/](doc/overleaf/) and writes the matching SVG previews to [overleaf/extra/](doc/overleaf/extra/). The throughput chart compares the paired changes for allocation plus release and the complete four-phase batch. To update the previews from the repository root, run the following commands.
 
 ```bash
 npm install --prefix build/figures --no-save --package-lock=false node-tikzjax@1.0.5 @resvg/resvg-js@2.6.2 svgo@3.3.5

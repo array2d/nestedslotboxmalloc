@@ -12,7 +12,7 @@
 \fill[headblue] (12,224) rectangle (214,260);
 \fill[bodyorange] (264,224) rectangle (548,260);
 \node[anchor=west,text=white,font=\large\sffamily\bfseries] at (24,242) {Head};
-\node[anchor=east,text=white] at (202,242) {Box descriptions};
+\node[anchor=east,text=white] at (202,242) {$N=64$ slots per box};
 \node[anchor=west,text=white,font=\large\sffamily\bfseries] at (276,242) {Body};
 \node[anchor=east,text=white] at (536,242) {32 KiB \quad Requested (occupied)};
 \foreach \rowPosition/\recordIndex/\role in {202/0/Root,91/1/Child}{
@@ -21,12 +21,13 @@
   \draw[slate,densely dashed,->,line width=.8pt] (218,\rowPosition) -- (260,\rowPosition);
   \node[anchor=west,text=bodyorange,font=\sffamily\bfseries] at (276,\rowPosition) {nodebody \recordIndex};
 }
-\node[anchor=west] at (24,176) {Slot 0 holds an inline leaf};
+\node[anchor=west] at (24,176) {Slot 0 opens an inline leaf};
 \node[anchor=west] at (24,156) {Object B starts in slot 62};
 \node[anchor=west,text=slate] at (24,136) {2 slots of 512 bytes};
 \draw[headblue,line width=.8pt,->] (31,123) -- (31,106);
+\node[anchor=west,text=headblue] at (24,25) {Prefix bound $=61$ slots};
 \node[anchor=west] at (24,65) {Start bit 61 for A};
-\node[anchor=west,text=slate] at (24,45) {Free bits 0 through 60};
+\node[anchor=west,text=slate] at (24,45) {Free slots 0 through 60};
 \node[anchor=east,text=slate] at (536,202) {64 slots of 512 bytes};
 \node[anchor=east,text=slate] at (536,91) {64 slots of 8 bytes};
 \foreach \rowPosition in {157,46}{
