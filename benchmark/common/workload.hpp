@@ -17,10 +17,24 @@
 constexpr size_t arena_bytes = size_t{8} << 30;
 constexpr unsigned objects = 32768;
 
-static unsigned char *shared(size_t bytes) {
+static unsigned char *control_memory(size_t bytes) {
     void *memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (memory == MAP_FAILED) std::abort();
     return static_cast<unsigned char *>(memory);
+}
+
+[[maybe_unused]] static unsigned char *shared(size_t bytes) {
+    constexpr size_t reservation = size_t{7} << 40;
+    static auto *base = static_cast<unsigned char *>(mmap(nullptr, reservation, PROT_NONE,
+                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    static size_t used = 0;
+    size_t extent = (bytes + 65535) & ~size_t{65535};
+    if (base == MAP_FAILED || extent > reservation - used) std::abort();
+    auto *start = base + used;
+    used += extent;
+    if (mmap(start, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS, -1, 0) != start)
+        std::abort();
+    return start;
 }
 
 #include <allocator.hpp>
@@ -62,14 +76,17 @@ inline void fill_object(void *data, unsigned index, unsigned length) {
 
 inline void verify_object(void *data, unsigned index, unsigned length) {
     unsigned char expected[4096];
-    fill_object(expected, index, length);
-    if (std::memcmp(expected, data, length)) std::abort();
+    auto *bytes = static_cast<unsigned char *>(data);
+    if (std::memcmp(bytes, &index, sizeof(index))) std::abort();
+    std::memset(expected, index, std::min<size_t>(length, sizeof(expected)));
+    for (size_t offset = sizeof(index); offset < length; offset += sizeof(expected))
+        if (std::memcmp(expected, bytes + offset, std::min(sizeof(expected), length - offset))) std::abort();
 }
 
 template<class Operation, class Controller>
 void run(unsigned groups, unsigned workers, Operation operation, Controller control) {
     Allocator pool;
-    auto *participants = new (shared(sizeof(Participants))) Participants(groups, workers);
+    auto *participants = new (control_memory(sizeof(Participants))) Participants(groups, workers);
     std::vector<std::thread> threads;
     unsigned count = groups * workers;
     auto participate = [&](unsigned worker) {

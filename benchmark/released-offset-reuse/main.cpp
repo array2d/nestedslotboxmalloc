@@ -7,7 +7,7 @@ int main(int count, char **arguments) {
     if ((request != 23 && request != 600) || (stride != 0 && stride != 8 && stride != 64)) return 2;
     auto retained = [stride](unsigned index) { return stride && index % stride == 0; };
     unsigned replacements = objects - (stride ? objects / stride : 0);
-    auto *matches = new (shared(sizeof(unsigned))) unsigned(0);
+    auto *matches = new (control_memory(sizeof(unsigned))) unsigned(0);
 
     auto work = [&](Allocator &pool, Participants &participants, unsigned group, unsigned) {
         auto *original = participants.offsets;

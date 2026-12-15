@@ -1,26 +1,30 @@
 #include "../common/workload.hpp"
+#include <iterator>
 
 static unsigned next_request(uint32_t &seed) {
     constexpr unsigned sizes[] = {8, 23, 64, 128, 256, 504, 505, 512, 513, 600, 1024, 2048, 4096};
     seed ^= seed << 13;
     seed ^= seed >> 17;
     seed ^= seed << 5;
-    return sizes[seed % 13];
+    return sizes[seed % std::size(sizes)];
 }
 
 int main(int count, char **arguments) {
-    if (count != 3) return 2;
+    if (count != 4) return 2;
     auto workers = std::stoul(arguments[1]);
     auto request = std::stoul(arguments[2]);
+    auto batch_size = std::stoul(arguments[3]);
     if ((workers != 1 && workers != 8 && workers != 16) ||
-        (request != 0 && request != 23 && request != 600)) return 2;
+        (request && request < sizeof(unsigned)) || request > (1UL << 30) ||
+        !batch_size || batch_size > objects || batch_size % workers) return 2;
     unsigned lengths[objects];
     uint32_t seed = 123456789;
-    for (unsigned &length : lengths) length = request ? request : next_request(seed);
+    for (unsigned index = 0; index < batch_size; ++index)
+        lengths[index] = request ? request : next_request(seed);
 
     auto work = [&](Allocator &pool, Participants &participants, unsigned group, unsigned rank) {
         auto *offsets = participants.offsets;
-        unsigned first = rank * (objects / workers), end = first + objects / workers;
+        unsigned first = rank * (batch_size / workers), end = first + batch_size / workers;
         auto phase = [&](auto operation) {
             participants.stages[group].wait();
             for (unsigned index = first; index < end; ++index) operation(index);
@@ -28,9 +32,9 @@ int main(int count, char **arguments) {
         };
         if (group == 0) {
             phase([&](unsigned index) { offsets[index] = pool.allocate(lengths[index]); });
-            phase([&](unsigned index) { fill_object(pool.address(offsets[index]), index, lengths[index]); });
+            phase([&](unsigned index) { fill_object(pool.address(offsets[index]), index + 1, lengths[index]); });
         } else {
-            phase([&](unsigned index) { verify_object(pool.address(offsets[index]), index, lengths[index]); });
+            phase([&](unsigned index) { verify_object(pool.address(offsets[index]), index + 1, lengths[index]); });
             phase([&](unsigned index) { pool.release(offsets[index], lengths[index]); });
         }
     };
@@ -46,5 +50,5 @@ int main(int count, char **arguments) {
             previous = end;
         }
     });
-    std::printf("%u,%lld,%lld,%lld,%lld\n", objects, elapsed[0], elapsed[1], elapsed[2], elapsed[3]);
+    std::printf("%lu,%lld,%lld,%lld,%lld\n", batch_size, elapsed[0], elapsed[1], elapsed[2], elapsed[3]);
 }
