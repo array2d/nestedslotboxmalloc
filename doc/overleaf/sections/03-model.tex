@@ -16,10 +16,10 @@ We merge half-open intersections per old object for $D$. $R$ counts repeated cov
 
 \paragraph{Capacity reserved by ownership.}
 \textit{[Derived]} Consider one pool and size class before any release. Each owner $i$ packs $n_i$ live blocks into exclusive slabs holding $b$ blocks of $d$ bytes each. A new owner cannot use the spare capacity
-\[
-d\sum_i \bigl(b\lceil n_i/b\rceil-n_i\bigr)\ \text{bytes}.
-\]
-Full slabs contribute zero. In a multi-host service, 10,000--100,000 threads might share far fewer allocation identities. If each identity held one 4~KiB block in its own 512~KiB slab, the unused 508~KiB per owner would total 4.84~GiB for 10,000 owners or 48.45~GiB for 100,000. These are hypothetical scales.
+\begin{equation}\label{equation:slack}
+S=d\sum_{i=1}^{T}\bigl(b\lceil n_i/b\rceil-n_i\bigr).
+\end{equation}
+Here $T$ counts distinct allocation identities with live blocks in this class. Only partly filled slabs contribute, so $0\le S\le T(b-1)d$. Adding owners can increase $S$ even at fixed live payload. A partition into full slabs still gives $S=0$. In a multi-host service, 10,000--100,000 threads might share far fewer allocation identities. If each identity held one 4~KiB block in its own 512~KiB slab, the unused 508~KiB per owner would total 4.84~GiB for 10,000 owners or 48.45~GiB for 100,000. These are hypothetical scales.
 
 \textit{[Cited]} The tested Cxlalloc revision~\cite{cxlalloc} limits thread identifiers to 512 per heap (\nolinkurl{lib.rs}, \nolinkurl{thread.rs}). Its default cache of unassigned slabs is empty. Partly filled slabs still belong to individual threads (\nolinkurl{heap.rs}).
 

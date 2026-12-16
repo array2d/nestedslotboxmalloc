@@ -1,7 +1,10 @@
 \section{Limitations}\label{section:limitations}
 
 \paragraph{Workloads and parallelism.}
-Our fanout choice is a compile-time decision. Selection and validation repeat the same traces on one machine. A different size order, concurrency level or latency objective may reverse the ranking. The short screen includes scheduling and first-use effects and cannot establish steady-state rates. The longer tests cover two cycles. The separate regional study inherits history across stages and measures one epoch per stage. SQLite supplies one eligible class and no process assignments. The synthetic dictionary and tensor traces cannot predict service latency.
+Our fanout choice is a compile-time decision. Selection and validation repeat the same traces on one machine. A different size order, concurrency level or latency objective may reverse the ranking. The short screen includes scheduling and first-use effects and cannot establish steady-state rates. The fanout pressure tests cover two cycles. The separate regional study inherits history across stages and measures one epoch per stage. SQLite supplies one eligible class and no process assignments. The dictionary and tensor replays cannot predict service latency.
+
+\paragraph{Tensor scope.}
+One small decoder with random weights supplies one CPU allocation history. The profiler may include framework workspaces. Replication synchronizes all streams, and only the cache persists between steps. Delaying releases and extending sizes to 1~GiB are synthetic interventions. We omit tensor copies, model execution and device memory management. Assigning a different worker changes both release ownership and cache locality. The owner experiment measures reach inside a chosen address window with one size class at a time. It does not model simultaneous allocation by thousands of distinct owners.
 
 \paragraph{Comparison scope.}
 The flat control searches from a shared cursor and does not maintain a directory of runs. A different index or placement policy can change its results. More regions reduce lock sharing but constrain the largest contiguous request. Thread heaps do not implement the process contract. None of the allocator comparisons equates physical memory charges by setting the same initial size. The cache bitmaps in Table~\ref{table:cache} use much larger units.

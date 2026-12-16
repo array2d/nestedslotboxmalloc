@@ -58,7 +58,8 @@ columns = ["question", "execution", "allocator", "round", "workers_per_group", "
 fanout_columns = ("epoch failed_request_bytes replacement_p99_nanoseconds allocation_p99_nanoseconds "
                   "box_visits candidate_checks bitmap_words busy_locks child_links placement_passes "
                   "pool_failures open_children").split()
-additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation")
+tensor_questions = ("owner-capacity", "tensor-events", "dynamic-tensor")
+additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation", *tensor_questions)
 additional_columns = fanout_columns + (
     "logical_body_bytes head_bytes highest_offset record_index_bits dense_records dense_record_header_bytes dense_pool_bytes "
     "dense_indexable dense_head_bytes dense_objects short_pool_objects free_bytes longest_run_bytes").split()
@@ -169,11 +170,13 @@ def check(path):
         if question != "bitmap-fragmentation":
             raise ValueError(question)
         diagnostics = fanout.validate_bitmap(csv.DictReader(records, fieldnames=header))
+        events, trials = import_module("dynamic-tensor.run").check(sections)
         if next(sections, None) is not None:
             raise ValueError("Unexpected observations")
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
           f"{concurrent} handoff, {archived} archived, {epochs} fanout observations, "
-          f"{theoretical} theoretical Head-only trials and {diagnostics} serial bitmap diagnostics")
+          f"{theoretical} theoretical Head-only trials, {diagnostics} serial bitmap diagnostics, "
+          f"360 ownership observations, {events} decoder events and {trials} tensor trials")
 
 
 def executable(question, execution, allocator):

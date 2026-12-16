@@ -49,7 +49,7 @@ def instrument(target):
     (target / header).write_text(source)
 
 
-def compile_case(name):
+def compile_case(name, source=directory, output=build):
     counted = name.startswith("count-")
     case = name.removeprefix("count-").removeprefix("replay-")
     allocator = case
@@ -61,7 +61,7 @@ def compile_case(name):
         flags.extend([f"-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}", f"-DBOX_FANOUT={width}"])
         if counted:
             flags.extend(["-DCOUNT_SEARCH", "-I" + str(build / "counters")])
-        inputs.append(build / (name + ".o"))
+        inputs.append(output / (name + ".o"))
         subprocess.run(["cc", "-std=c11", *flags, "-I", root / "include", "-c",
                         root / "src/nestedslotboxmalloc.c", "-o", inputs[0]], check=True)
     elif case in trees:
@@ -80,7 +80,7 @@ def compile_case(name):
     subprocess.run(["g++", "-std=gnu++17", *flags, "-Wall", "-Wextra", "-Werror",
                     f"-DUSE_THREADS={int(case in references)}", "-I", adapter, "-I", root / "include",
                     "-Ipackages/usr/include", "-iquote", "lightning/inc", "-iquote", "cxlalloc/cxlalloc-static/include",
-                    "-iquote", ".", directory / "main.cpp", *inputs, "-lrt", "-ldl", "-o", build / name],
+                    "-iquote", ".", source / "main.cpp", *inputs, "-lrt", "-ldl", "-o", output / name],
                    cwd=dependencies, check=True)
 
 
@@ -91,15 +91,11 @@ def compile_all(names):
         list(pool.map(compile_case, names or participants + ["count-" + name for name in boxes]))
 
 
-def observe(name, mode, workers, workload, capacity, batch, epochs):
-    if name == "nos-v" and workload in ("tensor", "wide"):
-        return "unsupported", []
-    binary = build / ("count-" + name if mode == "count" else name)
+def execute(name, command):
     environment = os.environ.copy()
     environment.pop("LD_PRELOAD", None)
     if benchmark.references.get(name):
         environment["LD_PRELOAD"] = str(dependencies / benchmark.references[name])
-    command = [binary, workers, batch, epochs, workload, mode, capacity]
     with TemporaryFile(mode="w+") as capture, subprocess.Popen(
             list(map(str, command)), env=environment, stdout=capture, start_new_session=True) as process:
         try:
@@ -118,9 +114,18 @@ def observe(name, mode, workers, workload, capacity, batch, epochs):
             if name == "cxlalloc":
                 for mapping in Path("/dev/shm").glob(f"slotbox-{process.pid}-*"):
                     mapping.unlink()
-            return status, []
+            return status, ""
         capture.seek(0)
-        output = capture.read()
+        return status, capture.read()
+
+
+def observe(name, mode, workers, workload, capacity, batch, epochs):
+    if name == "nos-v" and workload in ("tensor", "wide"):
+        return "unsupported", []
+    binary = build / ("count-" + name if mode == "count" else name)
+    status, output = execute(name, [binary, workers, batch, epochs, workload, mode, capacity])
+    if status != "success":
+        return status, []
     records = [list(map(int, line.split(","))) for line in output.splitlines()]
     for index, row in enumerate(records):
         if len(row) != 14 or row[0] != index or not 0 <= row[1] <= batch or row[3] < 1:
@@ -392,6 +397,8 @@ def archive():
         for filename in ("theoretical.csv", "bitmap.csv"):
             with (build / filename).open() as observations:
                 writer.writerows(csv.DictReader(observations))
+        original.seek(0)
+        writer.writerows(row for row in csv.DictReader(original) if row["question"] in benchmark.tensor_questions)
     benchmark.check(destination)
 
 
