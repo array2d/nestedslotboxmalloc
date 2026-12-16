@@ -1,9 +1,9 @@
 \section{Conclusion}
 
-A remote free can leave a count, a position or a position the next process can claim. The difference mattered for a single size class in our SQLite replay. With the same 49 slabs assigned to the successor, restoring positions reduced the observed six-of-six budget by 12~MiB. The same shift occurred with the 28 target slabs alone. Shared run masks make the positions available at release without a separate transfer. Tree best fit used less memory. Nested Slot Boxes sustained more mixed replacements at eight workers, while changing request sizes and worker count could reverse the comparison with Cxlalloc. The practical question is how much capacity must remain available when a producer stops participating.
+In the SQLite replay, both a shared tree and Nested Slot Boxes reused over 99\% of the selected bytes. With eight workers rotating mixed sizes at 64~MiB, boxes sustained more replacements even when trees searched the last released region first. With hashed starts, 16 trees had lower tail allocation latency at that load and reached 128~MiB. Boxes failed during growth to 112~MiB.
 
 \paragraph{Artifact availability.}
-The repository includes the staged and concurrent drivers in \nolinkurl{benchmark/shared-lifetime/} and \nolinkurl{benchmark/process-handoff/}. Their observations are in \nolinkurl{benchmark/results.csv}. The archive also records the fixed-slab replay outcomes. The experimental Rust build, detailed address traces and sensitivity programs are separate research materials. The macOS port contributes only its mixed random observations. The earlier single-refill study and integrity notes remain at revision \texttt{5c6a0a57}.
+The repository contains the staged and small-screen drivers and records the fixed-slab outcomes, region endpoints and parallel stages in \nolinkurl{benchmark/results.csv}. The experimental Rust changes, detailed interval traces, pressure drivers and search counters are separate research materials. The macOS data cover only mixed random retention.
 
 \paragraph{Use of AI tools.}
-OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and manuscript drafting. The measurements come from recorded executions of the programs.
+OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and drafting. Measurements come from recorded program runs.

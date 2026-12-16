@@ -12,7 +12,7 @@ For each released block $h$, let $I_h$ denote its old requested byte interval. F
 D=\sum_{h\in H}\left|I_h\cap\bigcup_i J_i\right|,\qquad
 R=\sum_{h\in H}\sum_i |I_h\cap J_i|.
 \end{equation}
-The cardinality here counts bytes. $D$ counts an old byte once, whereas $R$ can exceed the old payload. In the aligned class tested below, reuse starts at the original block boundary. We compute each intersection from the shorter requested length and take its maximum per block for $D$. Class capacity includes padding. A new payload page is an offset page absent from all pre-handoff requests. Neither measure gives resident memory.
+Both quantities count bytes. $D$ counts each old byte once and $R$ includes repeated coverage. For variable runs we intersect half-open intervals and merge overlaps per old object for $D$. Only when new requests start at the same boundary does this reduce to taking the maximum overlap length there. We exclude padding. A new payload page is an offset page absent from all pre-handoff requests. Neither measure tracks physical residency.
 
 \subsection{How a few survivors can pin many slabs}\label{section:prediction}
 

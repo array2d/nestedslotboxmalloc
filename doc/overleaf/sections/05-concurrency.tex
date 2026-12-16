@@ -12,7 +12,9 @@ The start map stores $S_1,\ldots,S_{N-1}$ and a lock bit at position zero. An ac
 
 \textit{[Cited]} An operation borrows one of 32 process-shared access records under its mutex. On Linux the initial probe uses the logical processor number. After a full round of unsuccessful probes the caller waits for a record. The first borrower sets its registration bit, which stays set until the arena is destroyed. Each record stores a recent offset, a protected offset and a completed-change counter. No record owns free space.
 
-A parent maintains a child bit $J_i$ and a separate entrance bit $O_i$. When both equal one, a traversal may enter the initialized child. While $J_i=1$ and $O_i=0$, the slot remains reserved. A traversal publishes a protected Body offset inside the intended interval before testing the entrance. The current offset also protects every ancestor interval that contains it. Moving to a sibling requires publishing an offset in that sibling and checking its entrance again before dereferencing its link. No pointer survives the call.
+A child bit $J_i$ reserves the slot. An entrance bit $O_i$ opens the initialized child. A traversal publishes a protected Body offset inside the child interval before checking $O_i$. This position protects every containing ancestor. Zero is valid. The value $2^{64}-1$ means no protection.
+
+On the hint path the offset is already protected when the traversal scans open bits. To change branches it publishes the sibling base and tests that entrance again. Only after the protected check does it read the child index or leaf location. If a slot closed and reopened before this check, the traversal reads the newly published link. It carries no old index across the check. If closure follows the check, reclamation waits for the traversal to leave the interval.
 
 \paragraph{Placement.}
 For level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pass proceeds as follows.
