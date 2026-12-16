@@ -4,7 +4,7 @@
 
 ## Concurrent replacement
 
-[Rotating work across processes](process-handoff/README.md) measures six allocators at 1, 2, 4, 8 and 16 workers. Each epoch verifies, releases and replaces the previous worker's objects. At eight workers Nested Slot Boxes completed 9.248 million mixed replacements per second and Cxlalloc completed 7.529. Fixed 600-byte replacements reversed that order, at 11.467 and 14.884 respectively. Separate trials measure individual allocation and release percentiles. A [controlled transfer](process-handoff/README.md#positions-and-allocation-rights) tests why a successor can miss available space.
+[Rotating work across processes](process-handoff/README.md) measures six allocators at 1, 2, 4, 8 and 16 workers. Each epoch verifies, releases and replaces the previous worker's objects. At eight workers Nested Slot Boxes completed 9.248 million mixed replacements per second and Cxlalloc completed 7.529. Fixed 600-byte replacements reversed that order, at 11.467 and 14.884 respectively. Separate trials measure individual allocation and release percentiles. A [controlled transfer](process-handoff/README.md#positions-and-allocation-rights) tests why a successor can miss available space. The [fixed-slab replay](process-handoff/README.md#fixed-slab-replay) holds slab membership constant and records 624 memory-limit trials and 24 address observations.
 
 ## Repeated refill under a fixed budget
 
@@ -243,7 +243,7 @@ python3 benchmark/run.py measure
 python3 benchmark/run.py check
 ```
 
-The lifetime runs require a user systemd manager with delegated cgroup v2 memory accounting, `memory.peak` and swap control. They intentionally exercise group limits. Run the setup commands once. Add `--lifetime-only` to both `build` and `measure` to repeat only this study, preserving the original workloads and macOS control. Use `--handoff-only` for concurrent replacement. Measurement checks the entire output before replacing `build/benchmark/results.csv`. The tracked archive stays unchanged.
+The lifetime runs require a user systemd manager with delegated cgroup v2 memory accounting, `memory.peak` and swap control. They intentionally exercise group limits. Run the setup commands once. Add `--lifetime-only` to both `build` and `measure` to repeat only this study, preserving the original workloads and macOS control. Use `--handoff-only` for concurrent replacement. Measurement checks the entire output before replacing `build/benchmark/results.csv`. Every measurement preserves the fixed-slab research records. The checker verifies their SHA-256 digest. The tracked archive stays unchanged.
 
 Run `python3 benchmark/run.py check` or `python3 benchmark/run.py report` on the tracked archive without building any dependencies. The checker verifies schedules, coverage, timing sums and shared survivor sets. The report prints group peaks per round, first-refill matches, refill quartiles, paired savings and rewrite diagnostics. Its timing vectors contain refill, checked refill, touched MiB, release, allocation and write, in that order. The rewrite vectors contain first write, repeat write and the two minor-fault totals. The final section lists handoff throughput and median trial call percentiles by size and worker count, highest rate first.
 

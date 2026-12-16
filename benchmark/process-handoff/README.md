@@ -77,3 +77,31 @@ A separate research experiment replays SQLite memory callbacks with three extern
 | Cxlalloc, positions only | 39 | 0/6 | 0/6 | 38.70 | 0 | 3,051 |
 
 All 2,578 candidates were 2,312-byte requests in a 4,096-byte class. All twelve instrumented trials agreed on the 15,068 pre-transfer allocation offsets. The joint intervention reused 5,960,272 distinct bytes of old payload. This closes 12 of the observed 18 MiB gap to the tree under the six-completion criterion. It leaves 6 MiB unexplained. A page here is a 4 KiB interval of offsets. Its presence does not establish physical residency. The [paper](../../doc/overleaf/sections/06-implementation.tex) distinguishes these measurements from the public concurrent runner. The experimental Rust build, trace and 252 budget trials are held separately from the checked-in archive.
+
+## Fixed-slab replay
+
+The first transfer above moved 23 slabs when positions were hidden and 49 after restoration. To keep membership constant, we captured the sets before changing the experimental Cxlalloc bitmap. We used the same SQLite trace and stopped both predecessors before the successor began. See [the protocol](../../doc/overleaf/sections/06-implementation.tex) and [Table 1](../../doc/overleaf/sections/07-evaluation.tex).
+
+1. Identify the 28 target slabs by heap and index. They contain all 2,578 selected holes. Two already occur on the predecessors' lists. The 21 other listed slabs form a disjoint set.
+2. With all application allocation calls paused, optionally restore the selected bits, reconcile remote counts and relink newly available slabs.
+3. Rebuild the sized lists in identifier order. Transfer the target set, the other set, both or neither. Assign ownership even when no bits are visible. Only slabs with visible space enter the lists. Check ownership at all selected positions.
+4. After both predecessors stop, replay 120,797 allocations in the successor. Record page intervals separately from the memory-limit trials.
+
+**Sorted by the lowest tested limit with six completions, then median peak at 192 MiB, both ascending.** Limits and peaks use MiB. The 38 MiB column shows how often an adjacent limit succeeded. All configurations completed six runs at 39 MiB.
+
+| Restored positions | Slabs transferred | Limit ↑ | Peak ↑ | Completed at 38 | Reused positions | New pages |
+|---|---|---:|---:|---:|---:|---:|
+| Yes | All 49 | 27 | 27.20 | 6/6 | 2,578 | 100 |
+| Yes | Targets | 27 | 27.35 | 6/6 | 2,578 | 106 |
+| Yes | Others | 39 | 38.14 | 5/6 | 0 | 2,917 |
+| No | Others | 39 | 38.20 | 4/6 | 0 | 2,917 |
+| No | All 49 | 39 | 38.58 | 5/6 | 0 | 3,016 |
+| Yes | None | 39 | 38.70 | 0/6 | 0 | 3,051 |
+| No | None | 39 | 38.77 | 0/6 | 0 | 3,051 |
+| No | Targets | 39 | 38.92 | 0/6 | 0 | 3,150 |
+
+All 24 instrumented trials agreed on the offsets and slab identifiers of the first 15,068 allocations. For the same 49 slabs, restoration avoided 2,818 first touches in slabs with no prior payload and 98 in target slabs. The remaining 99 new pages in previously touched slabs outside the two sets did not change. Reusing a position changes later placement decisions. The 12 MiB budget difference includes these effects and control-group charges. All selected holes came from one size class, so the result cannot establish a gain across sizes.
+
+Select `question=fixed-slab-handoff` in [results.csv](../results.csv). The three parts of `experiment` give the observation type (`budget` or `offsets`), position state (`restored` or `unrestored`) and transfer set (`none`, `targets`, `others` or `all`). Each setting has six budget trials per limit at 24–29, 32, 36–40 and 192 MiB. Of 624 trials, 242 completed and 382 ended in a control-group memory kill. Killed services have no reported peak. Compute the peak column from successful budget trials at 192 MiB only.
+
+Each setting also has three instrumented trials at 192 MiB. Here `objects` counts selected holes, `replacements` counts successor requests, `reused_positions` counts distinct selected positions used again, `payload_bytes` counts distinct old payload bytes covered and `touched_bytes` counts newly touched 4 KiB page intervals in bytes. The public runner preserves this archive. Repeating the intervention requires the separate experimental library and trace driver.

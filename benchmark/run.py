@@ -1,5 +1,6 @@
 import argparse
 import csv
+from hashlib import sha256
 from importlib import import_module
 from itertools import groupby
 import os
@@ -14,6 +15,8 @@ root = directory.parent
 sys.path.insert(0, str(directory / "shared-lifetime"))
 import study
 handoff = import_module("process-handoff.run")
+fixed_slab_handoff = "fixed-slab-handoff"
+fixed_slab_digest = "02195f80c52854d02e39a62803a3e6f61edc8728f3f95f254c957fd70433f717"
 timing = "allocation-through-release"
 reuse = "released-offset-reuse"
 shared = {
@@ -121,9 +124,14 @@ def check(path):
         if question != handoff.question:
             raise ValueError(question)
         concurrent = handoff.check(csv.reader(records), study.allocators)
+        question, records = next(sections)
+        replay = list(records)
+        if question != fixed_slab_handoff or sha256("".join(replay).encode()).hexdigest() != fixed_slab_digest:
+            raise ValueError("Changed fixed-slab replay archive")
         if next(sections, None) is not None:
             raise ValueError("Unexpected observations")
-    print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime and {concurrent} handoff observations")
+    print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
+          f"{concurrent} handoff and {len(replay)} fixed-slab observations")
 
 
 def executable(question, execution, allocator):
@@ -194,18 +202,20 @@ def measure(dependencies, destination, selected):
                 for _ in study.archive():
                     for _ in range(9):
                         writer.writerow(next(reader))
-                if selected == handoff.question:
-                    writer.writerows(row for row in reader if row[0] == study.question)
-                if selected == study.question:
-                    previous = [row for row in reader if row[0] == handoff.question]
-            if selected != handoff.question:
+                sections = groupby(reader, lambda row: row[0])
+                previous = {name: list(records) for name, records in sections
+                            if name == fixed_slab_handoff or selected and name != selected}
+            if selected == handoff.question:
+                writer.writerows(previous[study.question])
+            else:
                 for case in study.schedule():
                     writer.writerows(study.rows(case, *study.observe(case, executable)))
                     temporary.flush()
             if selected == study.question:
-                writer.writerows(previous)
+                writer.writerows(previous[handoff.question])
             else:
                 writer.writerows(handoff.measure(study.allocators, lambda name: executable(handoff.question, "process", name)))
+            writer.writerows(previous[fixed_slab_handoff])
             temporary.flush()
             check(path)
             path.chmod(0o644)

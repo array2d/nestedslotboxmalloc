@@ -1,45 +1,52 @@
 \section{Evaluation}\label{section:evaluation}
 
-\subsection{Does either intervention suffice?}
-\textit{[Measured]} Across twelve instrumented replays, all 15,068 allocation offsets before C started agreed in order. B freed 2,578 objects from A in slabs with surviving neighbors still managed by A. Every selected object requested 2,312 bytes from a 4,096-byte class, for 10,559,488 class bytes. Despite the variable input, this intervention tests one class. C made 120,797 allocation requests.
+\subsection{Which positions can the successor use?}
+\textit{[Measured]} In the earlier scan, transferring linked lists alone moved 23 slabs. Restoring positions first increased this to 49. This changed both the information and the slab population. We therefore repeated the experiment with membership fixed in advance. Across 24 instrumented runs, all 15,068 pre-handoff allocation offsets and slab identifiers agreed. The same 28 slabs formed $T$, of which two were already linked. The other 21 linked slabs formed $O$.
+
+\begin{table*}[t]
+\caption{Fixed-slab replay in the experimental Cxlalloc build. Rows follow the smallest tested six-of-six limit, then median peak at 192~MiB, both ascending. Each of the five middle columns counts completions out of six at the indicated limit in MiB. All settings failed at 24 and 25 and completed at 40 and 192. At 28, 29, 36 and 37 the counts matched 32. All three offset traces per setting agreed on the new 4~KiB pages and reused positions.}
+\label{table:handoff}
+\centering\small
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak (MiB) & New pages & Reused\\
+\midrule
+Yes & $T\cup O$ &0&6&6&6&6&27&27.20&100&2,578\\
+Yes & $T$       &0&6&6&6&6&27&27.35&106&2,578\\
+Yes & $O$       &0&0&0&5&6&39&38.14&2,917&0\\
+No  & $O$       &0&0&0&4&6&39&38.20&2,917&0\\
+No  & $T\cup O$ &0&0&0&5&6&39&38.58&3,016&0\\
+Yes & None      &0&0&0&0&6&39&38.70&3,051&0\\
+No  & None      &0&0&0&0&6&39&38.77&3,051&0\\
+No  & $T$       &0&0&0&0&6&39&38.92&3,150&0\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} Each of the 2,578 selected requests was 2,312 bytes in a 4,096-byte class. C made 120,797 requests. Only restoration with transfer of $T$ enabled reuse of the selected positions. Every position was used in both such settings. One position received eight requests of 2,248 bytes each, leaving 64 old bytes uncovered. Equation~\eqref{equation:overlap} gives $D=5{,}960{,}272$ distinct bytes and $R=65{,}590{,}992$ bytes with repeats. The eligible cohort represents one class despite the variable input.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[x=0.00135cm,y=0.56cm,font=\footnotesize]
-\foreach \level/\amount/\setting in {3/3051/Neither,2/3051/Positions,1/3016/Rights,0/100/Both}{
+\begin{tikzpicture}[x=0.00132cm,y=0.52cm,font=\footnotesize]
+\foreach \level/\amount/\setting in {3/2818/Unseen slabs,2/99/Other prior,1/99/Target slabs,0/0/Other linked}{
 \node[anchor=east] at (0,\level) {\setting};
-\fill[blue!65!black] (0,\level-0.27) rectangle (\amount,\level+0.27);
-\node[anchor=west] at (\amount,\level) {\amount};
+\fill[blue!65!black] (0,\level-0.03) rectangle (\amount,\level+0.28);
+\node[anchor=west] at (\amount,\level+0.13) {\amount};
 }
-\draw (0,-0.52)--(0,3.52);
+\foreach \level/\amount in {3/0,2/99,1/1,0/0}{
+\fill[black!40] (0,\level-0.37) rectangle (\amount,\level-0.08);
+\node[anchor=west] at (\amount,\level-0.23) {\amount};
+}
+\draw (0,-0.45)--(0,3.35);
 \end{tikzpicture}
-\caption{New 4~KiB payload pages touched by C, ordered by count descending. Each count repeated in all three instrumented runs of the corresponding Cxlalloc variant. Both interventions together made all 2,578 selected positions reusable.}
-\Description{Neither operation or restoring only positions led to 3,051 new offset pages. Transferring rights alone led to 3,016. Combining them led to 100.}
+\caption{New payload pages with the same 49 slabs assigned to C. Each upper bar omits restoration and each lower bar includes it. A slab is unseen if no earlier payload touched it. Other prior slabs exclude $T$ and $O$. The last pair represents $O$.}
+\Description{Restoration removes 2,818 first touches in previously unseen slabs and 98 in target slabs. The other categories do not change.}
 \label{figure:intervention}
 \end{figure}
 
-\textit{[Measured]} Returning positions alone restored the bits to A. Transferring lists alone moved 23 linked slabs to C. With both changes, 49 slabs moved and C acquired all selected positions. Only this setting reused any of those positions. It reused all of them, covering $D=5{,}960{,}272$ distinct old payload bytes and $R=68{,}091{,}336$ bytes counting repeats (Equation~\eqref{equation:overlap}). Figure~\ref{figure:intervention} counts new pages across all requests. We infer access from the eligible class and the ownership intervention at handoff. The offsets establish actual reuse separately. They do not enumerate all later choices available inside the allocator.
+\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Figure~\ref{figure:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
 
-\begin{table}[t]
-\caption{SQLite replay, sorted by the smallest tested limit with six completions out of six, then by peak ascending. Limits and charges are in MiB. The adjacent column reports completions 1~MiB below that limit. Peak is the median at 192~MiB. The original control uses the unmodified library.}
-\label{table:handoff}
-\centering\small
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-Policy & Limit & Below & At 32 & Peak\\
-\midrule
-Boost tree best fit &21&5/6&6/6&20.43\\
-Nested Slot Boxes &22&0/6&6/6&21.60\\
-Cxlalloc, both &27&0/6&6/6&26.98\\
-Cxlalloc, neither &39&0/6&0/6&38.54\\
-Cxlalloc, original &39&0/6&0/6&38.63\\
-Cxlalloc, rights &39&5/6&0/6&38.67\\
-Cxlalloc, positions &39&0/6&0/6&38.70\\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textit{[Measured]} In 252 budget trials, 160 completed and 92 ended in a control-group memory kill. The joint intervention lowered the six-of-six budget by 12~MiB. Neither intervention alone changed it (Table~\ref{table:handoff}). A single completion criterion would give different results for tree best fit and the rights-only case. These are observed boundaries on a discrete grid. The joint change closes 12 of the 18~MiB separating original Cxlalloc from tree best fit under this criterion. The residual 6~MiB remains unexplained. In particular, a charged byte need not belong to the payload.
+Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
 
 \subsection{What does sharing cost inside the same design?}
 \textit{[Measured]} In a separate control we restrict reuse in nonempty boxes to their creating writer. We fill 2,048 objects of 4,096 bytes, keep 32 and replace the rest with a different writer. Over 24 random masks the first refill required a mean of 212 new starting positions at $N=64$ with the restriction and zero without it. Both means were zero for prefix retention. At $N=256$ the random means were 1,728 and zero. This artificial restriction tests the value of access independent of the choice of allocator.
@@ -164,4 +171,6 @@ Prefix & Mixed & 248.39 & 203.65 & $-19.31\ [-24.08,-6.34]$ & $-19.20$\\
 
 \subsection{Correctness checks}\label{section:failures}
 
-\textit{[Measured]} We exercised the single-hole case of Section~\ref{section:reuse} at every supported slot count from 16 through 1,024 in powers of two. One process fills the root except for one child and fills that child. A second releases the middle object. A third obtains the only available run while the first waits. We checked the returned offset and the capacities of the live neighbors. The allocator test suite passed on Linux and macOS. These checks cover specific schedules and cannot prove progress under arbitrary contention.
+\textit{[Measured]} We exercised the single-hole case of Section~\ref{section:reuse} at every supported slot count from 16 through 1,024 in powers of two. One process fills the root except for one child and fills that child. A second releases the middle object. A third obtains the only available run while the first waits. We checked the returned offset and the capacities of the live neighbors. The allocator test suite passed on Linux and macOS.
+
+\textit{[Measured]} We also forced a two-process race in a three-level, 64-slot tree. One process entered a non-root box with one 600-byte object and paused before taking the box lock. A second freed that object. Pipe barriers resumed the first process either after unlock but before closure, or after closure but before scanning readers. A 600-byte request tested direct placement and a 23-byte request tested child creation. In 24 repetitions of each combination on each of Linux x86-64 and macOS Arm64, all 192 attempts rejected the empty box. After detachment, each replacement remained reachable with capacity 1,024 or 24 bytes and could be freed. These schedules do not prove general progress.

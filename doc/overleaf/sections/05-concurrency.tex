@@ -15,12 +15,13 @@ The start map stores $S_1,\ldots,S_{N-1}$ and a lock bit at position zero. An ac
 A parent maintains a child bit $J_i$ and a separate entrance bit $O_i$. When both equal one, a traversal may enter the initialized child. While $J_i=1$ and $O_i=0$, the slot remains reserved. A traversal publishes a protected Body offset inside the intended interval before testing the entrance. The current offset also protects every ancestor interval that contains it. Moving to a sibling requires publishing an offset in that sibling and checking its entrance again before dereferencing its link. No pointer survives the call.
 
 \paragraph{Placement.}
-The implementation separates entry into an open child, a claim on a shared run, and construction of a missing child. For the level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pass proceeds as follows.
+For level $k$ and length $m$ from Equation~\eqref{equation:rounding}, one pass proceeds as follows.
 \begin{enumerate}
-\item Protect the recent offset and start at the root. Visit open children in cyclic order from the slot selected by that offset. Apply Equation~\eqref{equation:prefix} before entering a leaf.
-\item At the target level, try the box lock. Skip a busy candidate and remember the contention. Under the lock, reject a completely empty non-root box awaiting detachment. Recompute the run, mark its slots occupied, publish its start and unlock.
-\item If no child succeeds, try the parent lock and find a free slot starting at the low end. Construct the missing path and its first object before making it reachable. For each new link clear its free bit, set its child bit and open its entrance, in that order. A pool mutex protects record checkout and return. Roll back unpublished records on failure.
+\item Protect the recent offset and visit open children in cyclic order from that hint. Apply Equation~\eqref{equation:prefix} before entering a leaf.
+\item At level $k$, try the box lock. Under the lock, reject an empty non-root box. Otherwise recompute the run, mark its slots occupied, publish its start and unlock.
+\item If traversal fails above $k$, try the lock of the box that would host a new child. \emph{Under that same lock, reject an empty non-root host before reserving a slot.} Otherwise take a low free slot and construct the missing path with its first object. Clear the slot's free bit, set its child bit and open the entrance in order. A pool mutex protects record checkout and return. Roll back unpublished records on failure.
 \end{enumerate}
+Both paths record contention on a busy lock or a rejected empty box. An empty root remains eligible.
 
 A successful allocation or release updates the recent offset and increments its record's counter. A failed pass clears its protection and samples the sum of all counters. The caller retries at least once. It can report exhaustion on a later failed pass only if that pass observed no contention or child transition and the sum matched the previous sample. This test detects changes between samples. It provides no atomic snapshot of free space.
 
@@ -35,6 +36,9 @@ For an empty non-root box, the releaser closes the entrance before reading the r
 \begin{equation}\label{equation:visits}
 V=\sum_{i=1}^{h}(r_i-1)\leq31h,\qquad h\leq K-1 .
 \end{equation}
+
+\paragraph{Why an empty box stays empty.}
+\textit{[Derived]} Let $P$ be a published non-root box. The last object release and the last child detachment both test emptiness while holding $P$'s lock. A linked child, even with its entrance closed, still occupies a slot. Hence an empty $P$ has no descendant through which a traversal could install an object. Every insertion into $P$ requires step 2 or 3 under the same lock. If insertion wins, its slot prevents the empty verdict while occupied. If the empty verdict comes first, both steps reject $P$, even for an entrant that passed the entrance earlier. This covers the gap between unlock and closure and the subsequent wait. Construction of an unpublished path is safe because its first object precedes publication to the existing tree. Waiting protects outstanding traversals. The locked rejection prevents a new live object from outlasting them.
 
 \subsection{Why live intervals stay disjoint}
 

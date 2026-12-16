@@ -2,7 +2,6 @@
 \documentclass[sigplan,10pt,review,anonymous,nonacm]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
-\usepackage{balance}
 \usepackage{tikz}
 \citestyle{acmnumeric}
 \setcopyright{none}
@@ -15,8 +14,8 @@
 \begin{abstract}
 When a producer pauses and a consumer frees some of its objects, can a third process use the holes beside the survivors?
 We separate knowing the positions of free blocks from having permission to allocate them and implement both in Nested Slot Boxes using shared run masks without private allocation regions.
-In a Linux replay of SQLite allocation events, restoring positions and transferring allocation rights together reduced the smallest tested limit with six completions in six trials from 39 to 27~MiB in an experimental Cxlalloc build, while either intervention alone left it at 39~MiB.
-Boost tree best fit and Nested Slot Boxes completed at 21 and 22~MiB respectively, but the latter sustained more concurrent replacements in a separate eight-process mixed-size test.
+In a Linux replay of SQLite allocations, we fixed the same 49 slabs under the successor's control in an experimental Cxlalloc build and restored the positions of 2,578 holes, reducing the smallest tested limit with six completions in six trials from 39 to 27~MiB.
+Boost tree best fit and Nested Slot Boxes met this criterion at 21 and 22~MiB in a separate scan, while boxes sustained more concurrent replacements in an eight-process mixed-size test.
 \end{abstract}
 \keywords{shared memory, dynamic storage allocation, remote release, page reuse}
 \maketitle

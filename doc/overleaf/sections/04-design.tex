@@ -26,13 +26,13 @@ s_j&=\lfloor o/w_j\rfloor\bmod N,\quad k\le j\le K,\\
 \label{figure:tree}
 \end{figure*}
 
-\textit{[Derived]} Figure~\ref{figure:tree} illustrates a 32~KiB Body with $N=64$. Its 64 root slots each span 512 bytes. A request for 23 bytes creates a child in root slot 0. Object A occupies three eight-byte slots starting at child slot 61. Object B requests 600 bytes and occupies two root slots starting at slot 62. Their offsets and half-open intervals are
+\textit{[Derived]} Figure~\ref{figure:tree} illustrates a 32~KiB Body with $N=64$. Its 64 root slots each span 512 bytes. A request for 23 bytes creates a child in root slot 0. Object A occupies three eight-byte slots starting at child slot 61. Object B requests 600 bytes and occupies two root slots starting at slot 62. Their offsets and reserved intervals $Q_A,Q_B$, including padding, are
 \begin{equation}\label{equation:example}
 \begin{aligned}
 o_A &= 0\cdot512+61\cdot8=488,\\
-I_A &= [488,512),\\
+Q_A &= [488,512),\\
 o_B &= 62\cdot512=31744,\\
-I_B &= [31744,32768).
+Q_B &= [31744,32768).
 \end{aligned}
 \end{equation}
 
@@ -120,6 +120,6 @@ q < \lceil m/g\rceil &\implies f\le qg<m .
 \end{aligned}
 \end{equation}
 
-The parent stores $q$ in one byte per leaf. Even at the largest supported $N$, a known bound needs at most 128 groups. A small bound rules out a candidate before the search enters that leaf. A large bound proves nothing about availability. The allocator rechecks under the leaf lock. In Figure~\ref{figure:tree} a second request for 62 slots can skip A's leaf because $q=61$.
+The parent stores $q$ in an atomic byte per leaf. The unlocked filter reads it with relaxed ordering. A stale small value can skip an opportunity during a concurrent release. A large value authorizes no placement. The lock holder reloads the bound before changing the mask. In Figure~\ref{figure:tree} a second request for 62 slots can skip A's leaf because $q=61$.
 
-For a multiword leaf, successful placement refreshes the rounded bound. Since $g$ divides 64, the final nonempty group lies in one word. Counting its free bits and adding the widths of earlier words recovers $f$. For one word the bound may remain loose because that word always contains the entire prefix. The first release sets $q$ to the reserved value 255 under the leaf lock. The bitmap search then handles holes until the leaf is rebuilt. A root leaf uses the bitmap directly.
+For a multiword leaf, successful placement refreshes the rounded bound. Since $g$ divides 64, the final nonempty group lies in one word. Counting its free bits and adding the widths of earlier words recovers $f$. For one word the bound may remain loose because that word always contains the entire prefix. The first release stores 255 under the leaf lock before restoring any bits. This disables prefix selection until reconstruction. A search synchronized after the release sees that invalidation or a later write. An overlapping search has no snapshot guarantee. A root leaf uses the bitmap directly.

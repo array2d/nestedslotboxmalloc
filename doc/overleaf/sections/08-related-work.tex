@@ -8,6 +8,9 @@ Hoard transfers superblocks between per-processor heaps and a global heap~\cite{
 
 Cxlalloc's small heap separates a local bitmap from a remote counter~\cite{cxlalloc} (Sections~3.1 and~3.2.1, Figure~4). In the pinned implementation, the remote path in \nolinkurl{heap.rs} decrements the counter. Returning a block to the owner locally can instead update its bitmap. This distinction motivates Equation~\eqref{equation:pinned}. The counter can make individual remote releases cheap. Our per-phase measurements show that advantage even when refill as a whole takes longer. Cxlalloc also addresses recovery and device configurations that we do not evaluate.
 
+\paragraph{Shared indexes.}
+PostgreSQL uses one lock per small-object size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS searches buckets of free blocks under bucket locks~\cite{opensips}. Both accept variable requests. Our lock follows the box containing the run. Even requests of one size can proceed in different boxes. We have no direct timing comparison with these systems.
+
 \paragraph{Where metadata lives.}
 Vmem uses external boundary tags to describe resources that cannot hold their own metadata~\cite{vmem} (Section~4.4.1). Our Head similarly lives outside the application bytes. A pair of masks describes all runs in a leaf. Several leaf descriptions share a record. This reduces dense metadata cost but leaves a sparse record allocated as long as any of its leaves survives.
 
