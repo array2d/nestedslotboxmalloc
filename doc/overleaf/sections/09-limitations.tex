@@ -1,17 +1,17 @@
 \section{Limitations}\label{section:limitations}
 
 \paragraph{Workloads and parallelism.}
-SQLite supplies one eligible size class and no process assignments. The dictionary trace lacks operation types. Neither gives handoff frequency in a live service. Our pressure tests use barriers, regular groups, one variable sequence and up to 16 regions on one eight-core host. Stages share history. A single epoch at 64~MiB advances each object by one of eight positions. We cannot infer sustained rates, accumulated fragmentation or the best region count.
+SQLite provides one eligible class and no process assignments. Dictionary operations are synthetic. Live handoff frequencies remain unknown. Regional tests use barriers, regular groups, one variable sequence and at most 16 regions. Stages share history. One epoch at 64~MiB cannot establish steady-state rates. Section~\ref{section:cache} measures hits, index rotation and hot-set transfers separately. Synthetic requests cannot predict inference latency.
 
 \paragraph{Portability and accounting.}
-\textit{[Measured protocol]} The secondary host used an Apple M4, macOS 26.3, 16~KiB pages and Apple Clang 21 with the same optimization flags. Its Cxlalloc port used Rust 1.98.1, adapted memory barriers and mapped the small and large regions in advance. Device access, page population and fault-driven heap growth were disabled. The macOS comparison checks sensitivity. It cannot replicate a Linux control-group limit. Neither experiment used a physical Compute Express Link device or multiple hosts.
+\textit{[Measured protocol]} Our Apple M4 used macOS 26.3, 16~KiB pages and Apple Clang 21 with matching flags. The Cxlalloc port (Rust 1.98.1) adapted barriers and premapped small and large regions without device access, population or fault-driven growth. Linux group limits do not carry over. Neither host used physical Compute Express Link hardware.
 
-Only the staged refill study tracks page sets inside budget trials. We did not repeat it without tracking. Unspecified sampling order produced one inconsistent current/peak pair for Boost sequential fit. The repeat read current first. Both series use final sampled peaks and retain every outcome.
+Staged budget trials always tracked page sets. Sampling order yielded one inconsistent current/peak pair for Boost sequential fit. The repeat sampled current first. Both series retain all final sampled peaks.
 
 \paragraph{Integrity and recovery.}
-Consumer aborts interrupted two earlier single-refill trials (Cxlalloc prefix and buddy random). A later shared-page bit discrepancy recurred without an allocator on the same backing. Its cause remains unknown. The eight-refill results warrant independent replication. Live-interval checks cannot certify hardware integrity. The owner-exit test checks detection only. Timed runs never deliberately kill lock owners.
+Consumers aborted two early single refills (Cxlalloc prefix and buddy random). An unexplained bit discrepancy recurred on the same backing without an allocator. The eight-refill results need replication. We tested owner-death detection separately from timing.
 
 \paragraph{Scope of the model.}
 Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed placement or kernel charges. Stable offsets preclude compaction. The dense tree in Equation~\eqref{equation:cost} exceeds our record pool by 598,660 bytes. Even with spare records a run may not fit.
 
-Linux uses process-shared locks. We tested neither durability nor bare-metal performance.
+We did not test durability or bare-metal performance.

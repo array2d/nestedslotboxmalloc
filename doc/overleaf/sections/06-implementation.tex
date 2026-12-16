@@ -1,9 +1,9 @@
 \section{Implementation and experiments}\label{section:experiments}
 
 \subsection{Controlled handoff in a database trace}
-We recorded SQLite 3.37.2 memory callbacks~\cite{sqlite} for a database with 2,048 rows and variable-length values. For keys $i=1,\ldots,2048$ the value length is $64+((1103515245i+12345)\bmod 6000)$ bytes. We set the database page size to 2,048 bytes and enable full automatic vacuuming. The replay has 135,865 allocations and as many releases. It preserves the overlap of old and new values for all 41 resizes by allocating, copying the common prefix and checking it before release. This forces even an in-place resize to move. The peak live request sum is 15,036,600 bytes. We assign processes to events externally. SQLite itself did not run across three processes.
+We traced SQLite 3.37.2~\cite{sqlite} with 2,048-byte pages, full auto-vacuum and values of $64+((1103515245i+12345)\bmod 6000)$ bytes for keys $i=1,\ldots,2048$. The 135,865 allocations and matching releases peaked at 15,036,600 requested bytes. For all 41 resizes we allocated anew and copied and checked the common prefix before releasing the original. We assigned processes during replay only.
 
-A fills the table. B deletes all but every fourth key. C performs eight refills interleaved with seven deletions and drains the trace. We pin A, B, C and the coordinator to logical processors 2--5 respectively (Section~\ref{section:systems}). Allocation stops during the handoff. A and B remain stopped throughout C's replay.
+A fills the table. B keeps every fourth key. Both pause. C alternates eight refills with seven deletions, then drains the trace. A, B, C and the coordinator use logical processors 2--5 respectively.
 
 \paragraph{Fixing the slabs before intervention.}
 In an experimental Cxlalloc build we identify each slab by heap and index. Let $T$ contain slabs with holes from A released by B, still owned by A with surviving neighbors. Let $O$ contain the remaining slabs linked on A's or B's size-class lists. We snapshot both sets before changing any bitmap. Three independent switches control restoration of the selected bits, transfer of $T$ to C and transfer of $O$ to C. Each of eight configurations follows the same steps.
@@ -21,7 +21,7 @@ For each setting, three instrumented runs at 192~MiB record offsets and slab ide
 In three additional replays per unmodified library at 192~MiB we match the same logical objects allocated by A and freed by B. We verify that their requested intervals are vacant at handoff and apply Equation~\eqref{equation:overlap} to C's requests using each allocator's own offsets.
 
 \subsection{Concurrent replacement}\label{section:replacement}
-Each worker takes a predecessor's objects, checks the old bytes, releases the objects, allocates replacements and writes the new contents. An epoch spans the earliest start to the latest finish. We sum epoch times, excluding growth, checks between epochs and teardown. Separate trials measure nearest-rank call percentiles. We pin workers to consecutive logical processors from zero. One worker provides a local control.
+Each worker checks, releases, replaces and writes its predecessor's objects. We sum epochs from earliest start to latest finish, excluding growth, intervening checks and teardown. Separate trials record nearest-rank call percentiles. We pin workers consecutively from logical processor zero.
 
 In the six-library screen, 1, 2, 4, 8 or 16 workers rotate stripes of 2,048 objects for eight epochs. Lengths stay fixed at 600 bytes or repeat the \emph{mixed} sequence 23, 64, 128, 256, 600, 1,024, 2,312 and 4,096 bytes. We divide 16,384 by the median elapsed seconds of six services under a 512~MiB group limit. We rotate library order and alternate timed and instrumented trials.
 
@@ -56,12 +56,12 @@ Verification reads survivors too. Neither metric includes the initial batch, ana
 
 \subsection{Systems and comparison boundaries}\label{section:systems}
 
-We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the regional comparison, a 128~MiB Body or initial heap argument. Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
+We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the regional and cache comparisons, a 128~MiB Body or initial heap argument. Unless specified, Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
 
-Binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
+In the memory tests binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
 
 \subsection{Provenance and statistics}\label{section:provenance}
 
 The \nolinkurl{shared-lifetime} budget series use mixed sizes, both layouts and six allocators. Seeds 101--112 cover 32, 64 and 128~MiB. Seeds 121--132 repeat 32 and 128~MiB. Uncapped trials cover four workloads, using seeds 301--312 for all six with random survivors and 101--132 for boxes and Cxlalloc with both layouts. The macOS subset uses mixed random retention. Rewrite controls use seeds 113--132 at 128~MiB, both layouts, mixed and 4,096-byte requests.
 
-We report trial medians, inclusive quartiles or observed ranges. For each paired seed we compute $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ and take the median of the resulting percentages. We show order statistics 10 and 23 of 32 to describe between-seed spread. A positive value favors Nested Slot Boxes. A prefix seed repeats the same placement pattern. Reused seeds across series do not constitute independent evidence.
+We report medians with inclusive quartiles or ranges. Paired savings are the median of $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ across seeds, with ranks 10 and 23 of 32 for spread. Prefix seeds repeat placement. Series sharing seeds are dependent.

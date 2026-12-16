@@ -4,12 +4,12 @@
 Wilson et al.\ distinguish policy from mechanism and question random lifetime models~\cite{wilson}. We vary survivor identities at fixed counts and size order at a fixed histogram.
 
 \paragraph{Who may reuse a hole?}
-Hoard transfers superblocks between per-processor heaps and a global heap~\cite{hoard}. BatchIt groups deallocations destined for the same slab before handing them back to the owner~\cite{batchit}. These designs address synchronization and transfer costs in multithreaded systems. Our policy allows another process to claim released slots in a nonempty box through its shared mask. The application still has to determine when the last reader is finished.
+Hoard transfers superblocks between processor heaps and a global heap~\cite{hoard}. BatchIt batches remote releases by destination slab~\cite{batchit}. Our shared mask lets another process claim a hole beside live objects. The application must still exclude stale readers.
 
-Cxlalloc separates a local bitmap from a remote counter~\cite{cxlalloc} (Sections~3.1 and~3.2.1, Figure~4). In \nolinkurl{heap.rs}, remote release decrements the counter while local release can update the bitmap. This motivates Equation~\eqref{equation:pinned}. We measure cheaper remote calls even when the whole refill costs more. We exclude recovery and device configurations.
+Cxlalloc~\cite{cxlalloc} (Sections~3.1, 3.2.1 and Figure~4) decrements a counter on remote release and can update the bitmap locally (\nolinkurl{heap.rs}). This distinction motivates Equation~\eqref{equation:pinned}. We exclude recovery and device configurations.
 
 \paragraph{Shared indexes.}
-PostgreSQL locks by size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS locks free-block buckets~\cite{opensips}. We lock by box, so equal-size allocations can proceed in parallel. Section~\ref{section:regions} varies region count with Boost trees. Neither server allocator was timed.
+PostgreSQL locks by size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS locks free-block buckets~\cite{opensips}. Box locks permit concurrent equal-size allocations. We timed neither server.
 
 \paragraph{Where metadata lives.}
 Vmem uses external boundary tags for resources unable to hold metadata~\cite{vmem} (Section~4.4.1). Our external Head packs several leaves per record. One surviving leaf keeps that record allocated.

@@ -181,7 +181,7 @@ Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
 \end{tabular}
 \end{table*}
 
-\textit{[Measured]} In the uncapped six-allocator series Nested Slot Boxes led Cxlalloc on mixed refill time in 10 of 12 pairs (Table~\ref{table:six}). Its median refill time also ranked first for each of the three single-size random workloads. The quartiles overlap on the mixed workload. The fastest median and the smallest footprint belong to different allocators.
+\textit{[Measured]} Boxes beat Cxlalloc in 10 of 12 mixed pairs with overlapping quartiles (Table~\ref{table:six}) and led all three single-size random workloads by median refill time.
 
 \textit{[Measured]} For mixed random retention boxes won 26 of 32 paired trials on $T$. Their median saving was 36.81\% (ranks 10 and 23 were 16.05\% and 43.53\%). For prefix retention they won 8 of 32 with a median saving of $-19.31\%$. Random 600-byte trials also reversed order when verification was included, from 11.39\% on $T$ to $-3.55\%$ on $T_v$.
 
@@ -196,12 +196,44 @@ Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
 
 At a 32~MiB service limit, median times over eight completions each were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit, 116.69 for eight-byte buddy, 117.25 for boxes and 239.07 for Boost sequential fit. Lightning and page-granularity buddy lost all eight trials each to group kills. At 192~MiB all eight designs completed every trial. Native slabs still led (98.70 versus 117.58~ms for boxes). Updates serialize, lengths stay fixed per key and we did not count transferable holes.
 
+\subsection{When do contiguous cache fragments help?}\label{section:cache}
+
+\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After a 4~KiB sector test, we set the unit for all contiguous allocators to eight tokens on a 32~GiB Body (92~KiB left). Boxes used a 55,848-byte Head. We enabled assertions and \nolinkurl{-O3 -march=native}.
+
+\begin{table}[t]
+\caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}
+\label{table:cache}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Index & M1 & M8 & Hit & Disk\\
+\midrule
+16 bitmaps &24.80&29.87&--&--\\
+Boxes &6.85&21.83&83.19&960\\
+32-token pages &33.18&4.57&63.22&940\\
+64-token pages &33.51&4.55&47.41&972\\
+16-token pages &32.63&4.38&75.92&905\\
+8-token pages &31.47&4.28&84.36&873\\
+Bitmap &27.32&3.88&83.77&976\\
+OffsetAllocator &22.06&1.96&84.23&962\\
+Buddy &2.70&0.92&70.58&965\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} Workers released and replaced 20,480 entries per epoch for 16 epochs without payload access (Table~\ref{table:cache}, nine runs). Each page stack, buddy, next-fit bitmap and OffsetAllocator~\cite{offsetallocator} used one shared mutex. Hashing entries to starting regions with cyclic search across 16 locked bitmaps beat boxes at eight processes (28.22--30.13 versus 20.17--23.44 million/s).
+
+\textit{[Measured]} One process visited 49,152 shuffled keys, then drew 98,304 uniform requests with replacement (seeds 1--5), evicting least recently used entries on allocation failure. Coarser units raised the box hit rate from 72.11\% to 83.19\% (83.17--83.26\%). Including retries, boxes took 6,483~ns/request versus 26 for OffsetAllocator.
+
+\textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, verifying, replacing and writing precomputed tensors on a file-backed Linux loop device with direct I/O. After coalescing adjacent pages, eight-token stacks averaged 7.89 calls per replacement versus two for boxes and OffsetAllocator. Boxes beat the stack in all eight runs (952--966 versus 862--879/s), gaining 9.94\% by ratio of medians. OffsetAllocator reached 952--971/s.
+
 \subsection{What carries across machines?}
 
-\textit{[Measured]} The same mixed random indices gave median $U_8$ of 14.50~MiB for Nested Slot Boxes and 44.03~MiB for Cxlalloc in both paired series. On the Apple M4 the median paired time saving was $-1.86\%$ with ranks 10 and 23 at $-6.39\%$ and $4.07\%$. The data support the direction of the footprint difference on these machines. They do not establish a portable time advantage.
+\textit{[Measured]} Mixed random median $U_8$ stayed at 14.50~MiB for boxes and 44.03~MiB for Cxlalloc on both hosts. On the Apple M4 the paired time saving was $-1.86\%$ (ranks 10 and 23 at $-6.39\%$ and $4.07\%$). Only footprint order persisted.
 
 \subsection{Correctness checks}\label{section:failures}
 
 \textit{[Measured]} At every supported $N$ (powers of two from 16 to 1,024), A filled all but one root slot and filled a child there. B freed its middle object. C obtained that exact run while A waited. We checked neighboring capacities. The suite passed on Linux and macOS.
 
-\textit{[Measured]} We also forced a two-process race in a three-level, 64-slot tree. One process entered a non-root box with one 600-byte object and paused before taking the box lock. A second freed that object. Pipe barriers resumed the first process either after unlock but before closure, or after closure but before scanning readers. A 600-byte request tested direct placement and a 23-byte request tested child creation. In 24 repetitions of each combination on each of Linux x86-64 and macOS Arm64, all 192 attempts rejected the empty box. After detachment, each replacement remained reachable with capacity 1,024 or 24 bytes and could be freed. These schedules do not prove general progress.
+\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cannot prove progress.
