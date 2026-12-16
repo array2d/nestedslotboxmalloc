@@ -3,6 +3,8 @@
 \subsection{What remains after a process stops?}
 Processes share coherent memory, possibly at different addresses. The application retains mappings, passes offsets, publishes writes and excludes stale readers before release. Reusing an offset does not preserve object identity.
 
+Nested Slot Boxes runs only when called. This passive allocator chooses placement. The caller chooses which object to release. Moving a live object, even during a call, could invalidate an offset held by a paused process. Only the application can coordinate such references (Section~\ref{section:limitations}).
+
 A worker may pause indefinitely outside the allocator. No thread or process may reserve free space for its exclusive use. A successor must be able to claim compatible space without waking a producer, flushing a private cache or relocating live data. An access record may delay a caller but never reserves a free block (Section~\ref{section:allocation}). A paused lock holder can block progress.
 
 \subsection{Allocation policies}

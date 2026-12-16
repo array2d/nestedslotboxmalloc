@@ -89,6 +89,22 @@ An empty candidate set means that the request exceeds the maximum object size $(
 \paragraph{Comparison with binary buddies.}
 A buddy allocator rounds to the next power-of-two block of at least $u$ bytes~\cite{wilson,buddy}. This is a multiple of $w_k$ since $r>(1-1/N)w_k>w_k/2$ for $k>1$. Equation~\eqref{equation:rounding} picks the smallest covering multiple, so capacity cannot exceed buddy rounding. A run can also span adjacent slots 1 and 2 when their aligned partners 0 and 3 are busy. Metadata and placement can still reduce the live set.
 
+\subsection{How much free space can be unusable?}
+
+\begin{proposition}[External fragmentation at fixed offsets]\label{proposition:fragmentation}
+In an $N$-slot box with no run of $m$ consecutive free slots, $2\le m<N$, the maximum number of free slots is
+\[
+N-\lfloor N/m\rfloor .
+\]
+After a full placement of one-slot objects, the caller can attain this bound by releases alone, regardless of placement order.
+\end{proposition}
+
+\begin{proof}
+Partition the slots from the left into $\lfloor N/m\rfloor$ disjoint groups of $m$ and a possible shorter suffix. Each full group must contain an occupied slot. To attain the bound, keep the last object of each full group and release all others, including the suffix. The longest free run has length $m-1$. The survivors retain their offsets, so the allocator cannot merge the gaps.
+\end{proof}
+
+\textit{[Derived]} With sufficient Head space, fill every level-two box with 64 objects of 512 bytes each. Retain only slots $7,15,\ldots,63$ in each box. No box empties, so no parent slot becomes free. Each box has 56 free slots (87.5\%), yet none can supply the eight consecutive slots needed for 4,096 bytes. Section~\ref{section:fragmentation} examines a different release sequence.
+
 \subsection{Selecting a run}
 
 \textit{[Cited]} In each box, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
