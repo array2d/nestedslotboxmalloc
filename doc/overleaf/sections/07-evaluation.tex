@@ -1,11 +1,141 @@
 \section{Evaluation}\label{section:evaluation}
 
-\paragraph{How much space can a new thread reach?}
+\subsection{Which fanout wins on a fresh replay?}\label{section:fanoutresults}
+
+\textit{[Measured]} Each of the seven fanouts had the largest median validation rate on at least one of the 15 short cases. The 64-slot configuration led five, more than any other width. Equation~\eqref{equation:choice} chose the eventual leader in four cases, including three with one worker. With 16 workers on rotating mixed sizes, it chose 64 slots. That choice delivered 5.59 million replacements/s against 16.50 for 128 slots. A short calibration can select poorly even on a repeat of the same trace.
+
+\paragraph{One build across cases.}
+\textit{[Derived]} To compare trace-specific and fixed choices, divide each validation rate by the highest validation rate on that case. This ratio uses a retrospective maximum, so it favors the observed leader. Each case receives equal weight.
+
+\textit{[Measured]} The three-run choice achieved a median ratio of 82.68\% across the screen, with a range of 33.88--100\%. Always using 64 slots gave 76.68\% (32.37--100\%). The fixed 256-slot choice reached 76.34\% (33.95--100\%). The medians favor 64 over 256 by only 0.34 percentage points. These are descriptions of the sampled trials. We do not establish a statistically unique best width.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.92cm,y=.49cm,font=\scriptsize]
+\foreach \i/\tick in {0/1,1/2,2/4,3/8,4/16,5/32,6/64,7/128}{
+ \draw[black!18] (0,\i) -- (6,\i);
+ \node[left] at (0,\i) {\tick};
+}
+\foreach \i/\tick in {0/16,1/32,2/64,3/128,4/256,5/512,6/1024}{
+ \node[below] at (\i,0) {\tick};
+}
+\draw[black!70] (0,7)--(0,0)--(6,0);
+\node[rotate=90] at (-.97,3.5) {Count (log scale)};
+\node at (3,-1.26) {Slots per box};
+\draw[very thick,blue!65!black] plot[mark=*,mark size=1.35pt] coordinates {(0,2.58496) (1,2.32193) (2,2.00000) (3,2.00000) (4,1.58496) (5,1.58496) (6,1.58496)};
+\draw[thick,teal!80!black,dashed] plot[mark=square*,mark size=1.5pt] coordinates {(0,1.66927) (1,3.32675) (2,1.08439) (3,1.37106) (4,2.34485) (5,3.12100) (6,2.35347)};
+\draw[thick,orange!80!black] plot[mark=triangle*,mark size=2pt] coordinates {(0,2.00578) (1,3.43801) (2,1.58968) (3,2.57220) (4,4.40687) (5,6.14772) (6,6.35222)};
+\node[anchor=west,blue!65!black] at (0,6.55) {$\bullet$ Root depth};
+\node[anchor=west,teal!80!black] at (0,5.78) {$\blacksquare$ Candidates};
+\node[anchor=west,orange!80!black] at (0,5.01) {$\blacktriangle$ Free-mask words};
+\end{tikzpicture}
+\caption{A shallower root can require more word probes. \textit{[Derived]} Depth counts logical levels. \textit{[Measured]} Candidates and words are per replacement, medians of three counted runs. Eight processes rotate 2,048 mixed objects.}
+\Description{From 64 to 1,024 slots the logical depth falls by one and the free-mask word count rises from 3.01 to 81.70 per replacement.}
+\label{figure:fanout}
+\end{figure}
+
+\paragraph{Where the extra work occurs.}
+\textit{[Measured]} In Figure~\ref{figure:fanout}, the 64-slot configuration examined 2.12 candidate runs and 3.01 free-mask words per replacement. At 1,024 slots those counts rose to 5.11 and 81.70, while internal boxes visited fell from 3.81 to 2.00. Median rates fell from 15.23 to 7.89 million/s. Holding lengths stable reversed the rate ordering (12.79 versus 22.07 million/s). The respective stable interquartile ranges were 4.07--23.12 and 21.60--22.71. The counters identify work done, not elapsed cycles attributable to each operation.
+
+\paragraph{A zero count can hide search.}
+\textit{[Measured]} In the fixed 600-byte screen with eight workers, 128-slot boxes averaged 126.89 open-child probes per replacement in the median trial, yet fewer than 0.01 candidate run checks. Each fresh leaf holds one such object in 75 slots. Its remaining 53 slots cannot serve a second. The prefix test rejects these leaves before the run search, but the traversal still visits their entrances. Median replacement throughput was 7.00 million/s at 128 slots and 24.29 at 64. Counting only words in the run search would miss this difference.
+
+\begin{table*}[t]
+\caption{A short lead can disappear under pressure. \textit{[Measured]} Millions of replacements/s with eight workers, median of trials 4--7. Rows within each group follow decreasing short rotating rate, with inclusive quartiles in brackets. Fixed, stable, rotating, boundary and tensor are short traces. The next two columns rotate 64 or 96~MiB of requests. Wide uses an 8~GiB arena. Numbers after names denote slots for boxes and regions for trees and bitmaps. F indicates allocation failure, X an abnormal exit, T a 30-second timeout and U an unsupported size. We withhold the rate if any scheduled run fails.}
+\label{table:comparison}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Implementation & Fixed & Stable & Rotating $\downarrow$ [Q1, Q3] & Boundary & Tensor & 64 MiB & 96 MiB & Wide\\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Separate processes}}\\
+Cxlalloc & 58.22 & 55.81 & 42.58 [32.94, 47.26] & 46.23 & 0.20 & 123.92 & 126.16 & 0.17\\
+nOS-V & 25.81 & 22.99 & 20.85 [16.81, 23.95] & 21.58 & U & X & X & U\\
+Bitmap 32 & 27.72 & 25.66 & 17.87 [14.54, 18.72] & 22.16 & F & F & F & F\\
+Boxes 64 & 24.29 & 12.79 & 15.23 [10.56, 17.31] & 11.81 & 1.01 & 10.77 & 9.53 & 2.57\\
+Boxes 128 & 7.00 & 10.37 & 14.35 [10.82, 15.42] & 8.50 & 2.36 & 13.96 & 12.69 & 1.93\\
+Boxes 256 & 18.54 & 21.17 & 12.59 [10.52, 13.33] & 5.34 & 1.19 & 13.52 & 14.76 & 1.09\\
+Boxes 1024 & 16.50 & 22.07 & 7.89 [6.05, 8.76] & 15.72 & 2.18 & 1.16 & F & 1.14\\
+Boxes 512 & 12.90 & 19.89 & 7.05 [6.75, 7.63] & 12.21 & 2.73 & 3.57 & 2.87 & 0.85\\
+Boxes 32 & 12.52 & 19.34 & 5.34 [1.98, 9.31] & 9.64 & 1.85 & 3.27 & F & 0.77\\
+Boost trees 16 & 6.89 & 7.65 & 5.11 [3.60, 5.77] & 6.13 & 0.75 & 5.89 & 6.16 & F\\
+Boost trees 32 & 13.71 & 13.09 & 5.06 [3.44, 6.10] & 8.76 & 0.91 & 8.86 & 8.18 & F\\
+Lightning & 4.25 & 3.62 & 4.01 [3.12, 4.61] & 4.75 & 0.19 & X & X & X\\
+Boxes 16 & 19.07 & 14.73 & 3.46 [2.26, 6.69] & 5.91 & 2.38 & 8.88 & F & 0.95\\
+Bitmap 8 & 11.02 & 9.48 & 3.22 [0.88, 5.60] & 7.70 & 0.09 & F & F & F\\
+Boost trees 8 & 6.79 & 4.96 & 2.28 [1.22, 3.41] & 4.09 & 0.19 & 3.68 & 3.71 & F\\
+Bitmap 16 & 18.24 & 18.04 & 1.77 [1.74, 3.96] & 12.42 & 0.24 & F & F & F\\
+Boost trees 4 & 2.48 & 3.66 & 1.73 [1.32, 1.94] & 2.37 & 0.13 & 2.15 & 2.17 & 0.35\\
+Bitmap 4 & 5.14 & 4.33 & 1.27 [0.37, 2.21] & 3.23 & 0.03 & F & F & F\\
+Boost trees 2 & 1.86 & 2.09 & 0.94 [0.56, 1.32] & 1.69 & 0.19 & 1.36 & 1.52 & 0.16\\
+Binary buddy & 0.82 & 0.59 & 0.90 [0.83, 0.95] & 0.94 & 0.22 & 0.83 & 0.81 & 0.07\\
+Boost tree & 0.76 & 0.84 & 0.81 [0.51, 1.00] & 1.02 & 0.16 & 0.76 & 0.98 & 0.09\\
+Bitmap 2 & 3.86 & 2.01 & 0.80 [0.34, 1.23] & 1.45 & 0.01 & F & F & F\\
+Boost sequential & 3.36 & 0.81 & 0.46 [0.37, 0.51] & 0.68 & 0.11 & T & T & 0.13\\
+Bitmap 1 & 2.46 & 1.63 & 0.41 [0.31, 0.49] & 1.34 & 0.02 & F & F & F\\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Threads in one process}}\\
+jemalloc & 127.05 & 131.49 & 77.75 [47.77, 125.19] & 134.57 & 0.70 & 624.34 & 427.30 & 0.64\\
+TCMalloc & 152.15 & 104.85 & 71.88 [41.91, 99.38] & 61.71 & 0.42 & 240.74 & 196.75 & 0.14\\
+mimalloc & 71.15 & 51.92 & 49.42 [25.41, 75.14] & 37.23 & 0.11 & 56.44 & 64.12 & 0.03\\
+glibc malloc & 79.99 & 14.11 & 29.86 [27.98, 30.01] & 104.50 & 0.29 & 42.24 & 45.17 & 0.28\\
+Boxes 64 & 16.30 & 19.51 & 8.99 [2.88, 15.58] & 13.92 & 4.86 & 11.28 & 9.62 & 1.23\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{When does a flat index suffice?}
+
+\textit{[Measured]} Table~\ref{table:comparison} compares 24 process configurations and five thread controls. On the short rotating trace, 32 flat regions delivered 17.87 million replacements/s versus 15.23 for 64-slot boxes. Their interquartile ranges overlap. Cxlalloc recorded 42.58 million/s and retained the largest median process rate at both pressure targets. Its policy allows private reuse and growth beyond the initial size. These rates compare implementations under the same request sequence and worker count. They do not establish equal capacity or ownership.
+
+\paragraph{A rotation can exhaust contiguous runs.}
+\textit{[Measured]} All six flat configurations failed at least one run of each sustained rotation. In a separate deterministic replay, a single worker visited objects in increasing order. At the first failure we reconstructed both masks from all remaining intervals and checked every bit. At the 64~MiB target all six failed in epoch six with 67,003,136 bytes free. At 96~MiB they failed in epoch three or four with over 33 million bytes free. In all twelve cases the longest region-local run measured 4,072--4,088 bytes for a 4,096-byte request. This explains the serial failures. The concurrent traces can visit different states.
+
+\paragraph{Tree height cannot establish feasibility.}
+\textit{[Measured]} At 96~MiB all seven widths completed the stable workload. When sizes rotated, 16-, 32- and 1,024-slot boxes failed even though their respective rounded totals were 116.62, 100.72 and 96.02~MiB and none violated the necessary packing bound. At 64~MiB the calibration chose 256 slots, while 128 led validation. At 96~MiB those choices reversed. Both widths completed both traces. Fitting and ranking are distinct decisions.
+
+\paragraph{Wide requests change the comparison.}
+\textit{[Measured]} At one worker, 64-slot boxes recorded 6.37 [5.69, 7.63] million replacements/s versus 0.12 [0.09, 0.13] for Cxlalloc. At eight workers they recorded 2.57 [1.05, 4.20] versus 0.17 [0.13, 0.20]. Each epoch has only 16 replacements. The wide trace measures allocation and release, without copying or computing on tensors. Eight Boost regions leave less than 1~GiB usable per region after metadata. With 16 or 32 regions even the region span is smaller than the largest request. The single flat bitmap also failed despite having no partition boundary.
+
+\subsection{Theoretical address-space test (Head only)}\label{section:theoretical}
+
+\textit{[Theoretical test]} How far can the offset calculation reach without mapping a Body? For $N=2^b$ and a 64-bit byte count, $B_K=2^{3+bK}$ gives $K_{\max}=\lfloor60/b\rfloor$. At $N=64$ the last four depths represent 32~TiB, 2~PiB, 128~PiB and 8~EiB. Two dense bits per eight bytes would require $B_K/32$ bytes, or 256~PiB at the last depth. This storage cost is derived.
+
+We ran the allocator on the Apple M4 with a shared 4~MiB Head pool plus 2,984 prefix bytes. We never mapped or accessed a Body. At each level A holds the first $N-1$ slots as a single object and descends into the last slot. With $K+1$ objects covering the range, the next eight-byte request must fail. B frees the highest eight bytes. C must recover the same offset and repeats the release and allocation 32,768 times. C then releases every object. A checks reclamation by filling the root with two complementary runs.
+
+\textit{[Theoretical test result]} All 64 legal fanout--depth combinations passed three times for each of two index widths (384 trials). Four widths ($16,32,64,1024$) reached $2^{63}-8$ as the highest start. The others reached 512~PiB minus eight bytes ($128,256$) or 128~PiB minus eight bytes ($512$). This exercises one sparse path. It establishes neither dense Head capacity nor physical memory or device performance. We exclude these trials from allocator rankings.
+
+\paragraph{Full populations of minimum-size objects.}
+\textit{[Theoretical test]} Using both index widths, we tested every legal Body through 128~MiB without accessing payload. For each configuration we checked that every eight-byte offset appeared once, the next request failed, and reducing the predicted pool by eight bytes prevented a full population. All 48 pairs passed. For 64 slots and 32-bit indices at 128~MiB, the smaller pool held 16,775,680 of 16,777,216 objects. The missing page described 24 leaves of 64 objects each.
+
+\begin{table}[t]
+\caption{Head sizes at $N=64$ with eight-byte objects, ordered by logical Body size. \textit{[Derived]} Equation~\eqref{equation:cost} includes the Linux prefix. A dash marks a record count beyond the signed index range. Values above 128~MiB are projections only.}
+\label{table:dense}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Body $\uparrow$ & 32-bit indices & 64-bit indices\\
+\midrule
+128 MiB & 4.573 MiB & 5.073 MiB\\
+8 GiB & 292.542 MiB & 324.558 MiB\\
+512 GiB & 18.284 GiB & 20.285 GiB\\
+32 TiB & --- & 1.276 TiB\\
+2 PiB & --- & 81.643 TiB\\
+128 PiB & --- & 5.103 PiB\\
+8 EiB & --- & 326.571 PiB\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Derived]} At 32~TiB the default layout would need 3,238,268,993 records, beyond $2^{31}$. Wider indices change how the tree packs leaves and permit 2,164,527,169 records for the same population. At 8~EiB the dense layout in Table~\ref{table:dense} needs 326.571~PiB of Head, compared with 256~PiB for two flat masks. The hierarchy saves metadata when many leaves are absent. At full density, its parents and block headers have a measurable space cost.
+
+\subsection{How much space can a new thread reach?}
 \textit{[Measured]} In one Linux process we distributed 256 equal requests round-robin among $1,2,4,\ldots,128,192,256$ threads on a fresh heap. They paused. Another thread requested enough objects to bring live payload to 128~MiB. We counted new bytes placed in the box Body or within 128~MiB starting at Cxlalloc's lowest initial address. Cxlalloc could grow beyond it.
 
 With 4~KiB objects and 1, 64, 128 and 256 owners, Cxlalloc placed 127, 96, 64 and 0~MiB inside. Boxes placed 127~MiB throughout. With 256~KiB objects both placed 64~MiB through 128 owners. At 256 owners Cxlalloc placed zero and boxes still placed 64~MiB. All three runs per setting agreed. Joining producers with objects live preserved the counts. When producers freed everything first, both placed 128~MiB. We measured offsets only.
 
-\subsection{Which positions can the successor use?}
+\subsection{Which positions can the successor use?}\label{section:handoffresults}
 \textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.
 
 \begin{table*}[t]

@@ -4,6 +4,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -129,8 +130,101 @@ static void verify_body(const char *phase) {
     report(phase, 1, BODY_BYTES, nanoseconds() - begin);
 }
 
+static int theoretical_head_only(unsigned depth) {
+    unsigned bits = NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX;
+    if (!depth || depth > 60 / bits) return 2;
+    uint64_t capacity = UINT64_C(8) << (depth * bits);
+    uint64_t prefix[60 / NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX];
+    head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
+    head = shared_memory(head_bytes);
+    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE))
+        errx(1, "theoretical initialization failed");
+    uint64_t span = capacity, last = 0;
+    for (unsigned level = 0; level < depth; ++level) {
+        uint64_t width = span / NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+        last = nestedslotboxmalloc_allocate(head, width);
+        prefix[level] = nestedslotboxmalloc_allocate(head, span - width);
+        if (last != capacity - width || prefix[level] != capacity - span ||
+            nestedslotboxmalloc_allocated_size(head, last) != width ||
+            nestedslotboxmalloc_allocated_size(head, prefix[level]) != span - width)
+            errx(1, "invalid interval at level %u", level);
+        if (width > 8) nestedslotboxmalloc_free(head, last);
+        span = width;
+    }
+    if (nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+        errx(1, "allocation beyond logical end");
+    pid_t releaser = fork();
+    if (releaser < 0) err(1, "fork releaser");
+    if (!releaser) {
+        nestedslotboxmalloc_free(head, last);
+        _exit(0);
+    }
+    wait_for_child();
+    uint64_t *elapsed = shared_memory(sizeof(*elapsed));
+    pid_t successor = fork();
+    if (successor < 0) err(1, "fork successor");
+    if (!successor) {
+        if (nestedslotboxmalloc_allocate(head, 8) != last) errx(1, "offset handoff failed");
+        uint64_t begin = nanoseconds();
+        for (unsigned step = 0; step < 32768; ++step) {
+            nestedslotboxmalloc_free(head, last);
+            if (nestedslotboxmalloc_allocate(head, 8) != last) errx(1, "lost final slot");
+        }
+        *elapsed = nanoseconds() - begin;
+        nestedslotboxmalloc_free(head, last);
+        for (unsigned level = depth; level > 0; --level)
+            nestedslotboxmalloc_free(head, prefix[level - 1]);
+        _exit(0);
+    }
+    wait_for_child();
+    uint64_t width = capacity / NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+    if (nestedslotboxmalloc_allocate(head, capacity - width) != width ||
+        nestedslotboxmalloc_allocate(head, width) != 0) errx(1, "incomplete reclamation");
+    nestedslotboxmalloc_free(head, 0);
+    nestedslotboxmalloc_free(head, width);
+    nestedslotboxmalloc_destroy(head);
+    printf("%" PRIu64 ",%zu,%" PRIu64 ",%" PRIu64 "\n", capacity, head_bytes, last, *elapsed);
+    return 0;
+}
+
+static int dense_head_only(unsigned depth, size_t pool) {
+    unsigned bits = NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX;
+    if (!depth || depth > 60 / bits) return 2;
+    uint64_t capacity = UINT64_C(8) << (depth * bits);
+    size_t count = capacity / 8;
+    unsigned char *seen = shared_memory(count / 8);
+    head_bytes = nestedslotboxmalloc_metadata_size(pool);
+    head = shared_memory(head_bytes);
+    size_t short_count = 0;
+    if (!nestedslotboxmalloc_initialize(head, head_bytes - 8, capacity, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+        while (nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+            if (++short_count >= count) errx(1, "smaller pool already sufficient");
+        nestedslotboxmalloc_destroy(head);
+    }
+    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE))
+        errx(1, "dense initialization failed");
+    for (size_t index = 0; index < count; ++index) {
+        uint64_t offset = nestedslotboxmalloc_allocate(head, 8);
+        if (offset >= capacity || offset % 8) errx(1, "dense allocation failed at %zu", index);
+        unsigned bit = 1u << (offset / 8 % 8);
+        if (seen[offset / 64] & bit) errx(1, "duplicate offset");
+        seen[offset / 64] |= bit;
+    }
+    if (nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
+        errx(1, "allocation beyond dense capacity");
+    for (size_t offset = 0; offset < capacity; offset += 8)
+        nestedslotboxmalloc_free(head, offset);
+    nestedslotboxmalloc_destroy(head);
+    printf("%zu,%zu,%zu\n", head_bytes, count, short_count);
+    return 0;
+}
+
 int main(int argument_count, char **arguments) {
+    if (argument_count == 4 && !strcmp(arguments[1], "dense-head-only"))
+        return dense_head_only((unsigned)strtoul(arguments[2], NULL, 10), strtoull(arguments[3], NULL, 10));
     if (argument_count != 3) return 2;
+    if (!strcmp(arguments[1], "theoretical-head-only"))
+        return theoretical_head_only((unsigned)strtoul(arguments[2], NULL, 10));
     implementation = arguments[1];
     round_number = (unsigned)strtoul(arguments[2], NULL, 10);
     setvbuf(stdout, NULL, _IOLBF, 0);

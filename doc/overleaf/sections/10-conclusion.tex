@@ -1,9 +1,13 @@
 \section{Conclusion}
 
-Both indexes reused over 99\% of selected SQLite bytes. At 64~MiB boxes beat hinted trees on the first mixed step. Sixteen hashed trees had lower allocation tail latency and reached 128~MiB. In the 112~MiB fill diagnostics, boxes offered seven consecutive slots at most. Shared access could not supply the eighth. For attention caches, boxes cut device calls versus small pages, while partitioned bitmaps led parallel index updates.
+Fanout determines which requests share a box, how many levels the allocator crosses and how many bitmap words it may inspect. A single-word mask favors 64 slots for direct descent on our machine. Rotating requests expose costs beyond that path. At 96~MiB three widths failed while four completed. A short calibration identified the leading width on only four of 15 cases on held-out repetitions.
+
+We recommend ruling out infeasible widths first, then checking sustained replacement on a fresh replay with the intended size order and worker count. The 64-slot build led the wide trace. Cxlalloc led sustained mixed rotation. A flat index can be faster for short traces and still run out of contiguous space later. These outcomes delimit where a hierarchy helps. The theoretical offset test addresses reach alone.
 
 \paragraph{Artifact availability.}
-In \nolinkurl{benchmark/results.csv}, filter the \nolinkurl{question} column by \nolinkurl{fixed-slab-handoff} for Table~\ref{table:handoff} and \nolinkurl{shared-region-pressure} for Figure~\ref{figure:pressure} and Table~\ref{table:hint}. The \nolinkurl{experiment} prefixes \nolinkurl{ordinal} and \nolinkurl{previous} distinguish hashed and release-hint trials. Running \texttt{python3 benchmark/run.py check} verifies both archive digests. We keep intervention patches, traces, counters and the pressure and cache drivers separately.
+Run \nolinkurl{python3 benchmark/fanout-selection/run.py report} for calibration, validation, tail latency and search counts. In \nolinkurl{benchmark/results.csv}, \nolinkurl{fanout-selection} supplies Figure~\ref{figure:fanout} and Table~\ref{table:comparison}. The \nolinkurl{bitmap-fragmentation} rows record the serial replays. The \nolinkurl{theoretical-head-only} rows separate logical reach from dense Head arithmetic and small-range checks.
+
+For the earlier experiments, filter the \nolinkurl{question} column by \nolinkurl{fixed-slab-handoff} for Table~\ref{table:handoff} and \nolinkurl{shared-region-pressure} for Figure~\ref{figure:pressure} and Table~\ref{table:hint}. The \nolinkurl{experiment} prefixes \nolinkurl{ordinal} and \nolinkurl{previous} distinguish hashed and release-hint trials. Running \texttt{python3 benchmark/run.py check} verifies both archive digests. We keep intervention patches, traces, counters and the pressure and cache drivers separately.
 
 \paragraph{Use of AI tools.}
 OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and drafting. Measurements come from recorded program runs.

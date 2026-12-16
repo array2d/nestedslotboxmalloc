@@ -1,6 +1,206 @@
-# Cross-process page reuse, allocation and release
+# Fanout, shared allocation and cross-process reuse
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
+
+## Choosing a fanout
+
+[Runner](fanout-selection/run.py) · [Worker loop](fanout-selection/main.cpp) · [Flat double bitmap](fanout-selection/flat-bitmap/allocator.hpp) · [Model and packing bound](../doc/overleaf/sections/04-design.tex) · [All observations](results.csv)
+
+**Which width should I build?** Choose a width that finishes the trace, then compare throughput and latency on fresh runs. The first three timing trials select the highest median rate among widths that pass verification and finish selection. Four later trials evaluate that choice. In the 15 short cases the selection matched the validation leader four times. The default of 64 led five times. Every width led at least once. With one vote per case, 64 slots achieved a median of 76.68% of the fastest observed rate per case, versus 76.34% for 256. The data do not resolve such a small gap.
+
+### Seven fanouts on the same mixed rotation
+
+Eight processes replace 2,048 objects per epoch for eight epochs. Rows follow slots per box in ascending order. Depth counts the logical root levels including any reserved tail. Candidate and free-mask counts are medians of per-run means from three separate instrumented trials. The rate is millions of complete replacements per second, with inclusive quartiles across four validation runs. Latency is the median across three trials of the median within-epoch 99th percentile in nanoseconds. Timed work excludes payload access.
+
+| Slots ↑ | Levels | Candidates | Free-mask words | Failed box locks | Rate [Q1, Q3] | Replacement p99 | Allocation p99 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 6 | 3.18 | 4.02 | 0.010 | 3.46 [2.26, 6.69] | 2,003.0 | 1,519.5 |
+| 32 | 5 | 10.03 | 10.84 | 0.008 | 5.34 [1.98, 9.31] | 18,631.5 | 17,404.5 |
+| 64 | 4 | 2.12 | 3.01 | 0.007 | 15.23 [10.56, 17.31] | 912.0 | 685.5 |
+| 128 | 4 | 2.59 | 5.95 | 0.017 | 14.35 [10.82, 15.42] | 1,699.5 | 1,301.5 |
+| 256 | 3 | 5.08 | 21.21 | 0.030 | 12.59 [10.52, 13.33] | 2,053.0 | 1,808.5 |
+| 512 | 3 | 8.70 | 70.90 | 0.030 | 7.05 [6.75, 7.63] | 5,194.5 | 4,961.0 |
+| 1024 | 3 | 5.11 | 81.70 | 0.009 | 7.89 [6.05, 8.76] | 5,868.5 | 5,672.5 |
+
+Only widths 16, 64 and 256 have exact 128 MiB roots. The other widths reserve the high tail of the smallest legal root before filling. Each process maps only the usable Body. Each width uses a 4 MiB record pool and the same fixed prefix. The pool holds fewer records as the nodes grow. All programs use fresh arenas. The experiments do not change the public allocator interface or choose a new width while an arena is live.
+
+### Cross-process and thread controls
+
+The tables report millions of replacements per second. Each group is sorted by the column marked ↓. Boxes are labeled by slots per box. Numbered bitmaps and trees are labeled by region count. A region is available to any worker. Objects cannot straddle regions. The initial region comes from a hash of the object number, and replacement starts in the region just released. Bitmap cursors are shared. Each bitmap stores one free bit and one start bit per eight bytes, with a 64-byte control per region. At 128 MiB the masks take 4 MiB. At 8 GiB they take 256 MiB. The other allocators retain their own metadata, ownership and growth policies.
+
+**F** denotes an allocation failure, **T** a 30-second deadline, **X** an abnormal exit and **U** an unsupported size. No rate is assigned to a configuration with an incomplete trial. An exit alone does not identify the cause. The benchmark runs a full payload check separately from timing. A failed worker or timeout in that check suppresses timing for that configuration. A returned allocation failure is recorded in every attempted run.
+
+#### Shared allocators
+
+| Implementation | Rotating 1 | Rotating 8 ↓ [Q1, Q3] | Rotating 16 | Fixed 8 | Stable 8 | Boundary 8 | Tensor 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Cxlalloc | 27.48 | 42.58 [32.94, 47.26] | 42.12 | 58.22 | 55.81 | 46.23 | 0.20 |
+| nOS-V | 7.44 | 20.85 [16.81, 23.95] | X | 25.81 | 22.99 | 21.58 | U |
+| Bitmap 32 | 1.62 | 17.87 [14.54, 18.72] | 3.21 | 27.72 | 25.66 | 22.16 | F |
+| Boxes 64 | 4.85 | 15.23 [10.56, 17.31] | 5.59 | 24.29 | 12.79 | 11.81 | 1.01 |
+| Boxes 128 | 5.25 | 14.35 [10.82, 15.42] | 16.50 | 7.00 | 10.37 | 8.50 | 2.36 |
+| Boxes 256 | 4.62 | 12.59 [10.52, 13.33] | 13.62 | 18.54 | 21.17 | 5.34 | 1.19 |
+| Boxes 1024 | 0.60 | 7.89 [6.05, 8.76] | 13.00 | 16.50 | 22.07 | 15.72 | 2.18 |
+| Boxes 512 | 1.09 | 7.05 [6.75, 7.63] | 5.70 | 12.90 | 19.89 | 12.21 | 2.73 |
+| Boxes 32 | 4.31 | 5.34 [1.98, 9.31] | 11.07 | 12.52 | 19.34 | 9.64 | 1.85 |
+| Boost trees 16 | 7.15 | 5.11 [3.60, 5.77] | 2.84 | 6.89 | 7.65 | 6.13 | 0.75 |
+| Boost trees 32 | 3.86 | 5.06 [3.44, 6.10] | 1.77 | 13.71 | 13.09 | 8.76 | 0.91 |
+| Lightning | 10.22 | 4.01 [3.12, 4.61] | 2.32 | 4.25 | 3.62 | 4.75 | 0.19 |
+| Boxes 16 | 5.73 | 3.46 [2.26, 6.69] | 9.29 | 19.07 | 14.73 | 5.91 | 2.38 |
+| Bitmap 8 | 0.67 | 3.22 [0.88, 5.60] | 5.60 | 11.02 | 9.48 | 7.70 | 0.09 |
+| Boost trees 8 | 6.47 | 2.28 [1.22, 3.41] | 2.11 | 6.79 | 4.96 | 4.09 | 0.19 |
+| Bitmap 16 | 1.61 | 1.77 [1.74, 3.96] | 2.68 | 18.24 | 18.04 | 12.42 | 0.24 |
+| Boost trees 4 | 4.15 | 1.73 [1.32, 1.94] | 1.19 | 2.48 | 3.66 | 2.37 | 0.13 |
+| Bitmap 4 | 0.41 | 1.27 [0.37, 2.21] | 0.64 | 5.14 | 4.33 | 3.23 | 0.03 |
+| Boost trees 2 | 8.52 | 0.94 [0.56, 1.32] | 1.23 | 1.86 | 2.09 | 1.69 | 0.19 |
+| Binary buddy | 2.63 | 0.90 [0.83, 0.95] | 0.40 | 0.82 | 0.59 | 0.94 | 0.22 |
+| Boost tree | 8.90 | 0.81 [0.51, 1.00] | 0.81 | 0.76 | 0.84 | 1.02 | 0.16 |
+| Bitmap 2 | 0.24 | 0.80 [0.34, 1.23] | 0.76 | 3.86 | 2.01 | 1.45 | 0.01 |
+| Boost sequential | 26.76 | 0.46 [0.37, 0.51] | 0.42 | 3.36 | 0.81 | 0.68 | 0.11 |
+| Bitmap 1 | 0.12 | 0.41 [0.31, 0.49] | 0.35 | 2.46 | 1.63 | 1.34 | 0.02 |
+
+#### Thread controls within one process
+
+| Implementation | Rotating 1 | Rotating 8 ↓ [Q1, Q3] | Rotating 16 | Fixed 8 | Stable 8 | Boundary 8 | Tensor 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| jemalloc | 93.23 | 77.75 [47.77, 125.19] | 166.46 | 127.05 | 131.49 | 134.57 | 0.70 |
+| TCMalloc | 89.70 | 71.88 [41.91, 99.38] | 86.81 | 152.15 | 104.85 | 61.71 | 0.42 |
+| mimalloc | 37.61 | 49.42 [25.41, 75.14] | 75.40 | 71.15 | 51.92 | 37.23 | 0.11 |
+| glibc malloc | 29.02 | 29.86 [27.98, 30.01] | 32.80 | 79.99 | 14.11 | 104.50 | 0.29 |
+| Boxes 64 | 6.25 | 8.99 [2.88, 15.58] | 15.57 | 16.30 | 19.51 | 13.92 | 4.86 |
+
+### Sustained pressure and wide tensors
+
+Fresh 128 MiB arenas start at 63,232 or 94,720 mixed requests, rounding 64 or 96 MiB up to groups of 128. Eight processes keep sizes stable or rotate them over 16 epochs. Wide tensors use 16 buffers from 1 KiB through 1 GiB in a separate 8 GiB run. Each group is ordered by rotating throughput at the 64 MiB target. Values use the same units and failure codes as above. The wide runs compare the same usable range with unequal metadata budgets.
+
+| Processes | Stable 64 | Rotating 64 ↓ [Q1, Q3] | Stable 96 | Rotating 96 | Wide 1 | Wide 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| Cxlalloc | 27.85 | 123.92 [111.26, 125.43] | 84.25 | 126.16 | 0.12 | 0.17 |
+| Boxes 128 | 24.39 | 13.96 [11.76, 14.26] | 21.70 | 12.69 | 3.90 | 1.93 |
+| Boxes 256 | 36.45 | 13.52 [11.07, 14.50] | 36.66 | 14.76 | 4.62 | 1.09 |
+| Boxes 64 | 40.03 | 10.77 [9.44, 10.82] | 32.51 | 9.53 | 6.37 | 2.57 |
+| Boxes 16 | 16.14 | 8.88 [8.72, 9.07] | 15.52 | F | 4.31 | 0.95 |
+| Boost trees 32 | 16.93 | 8.86 [8.51, 8.91] | 15.55 | 8.18 | F | F |
+| Boost trees 16 | 10.56 | 5.89 [5.81, 5.98] | 10.19 | 6.16 | F | F |
+| Boost trees 8 | 6.52 | 3.68 [3.63, 3.72] | 6.23 | 3.71 | F | F |
+| Boxes 512 | 34.21 | 3.57 [3.47, 3.81] | 35.40 | 2.87 | 3.78 | 0.85 |
+| Boxes 32 | 15.89 | 3.27 [3.17, 3.32] | 59.04 | F | 5.66 | 0.77 |
+| Boost trees 4 | 3.85 | 2.15 [1.99, 2.19] | 3.78 | 2.17 | 0.59 | 0.35 |
+| Boost trees 2 | 2.04 | 1.36 [1.31, 1.38] | 1.97 | 1.52 | 0.62 | 0.16 |
+| Boxes 1024 | 36.32 | 1.16 [1.14, 1.17] | 39.67 | F | 3.11 | 1.14 |
+| Binary buddy | 0.83 | 0.83 [0.80, 0.83] | 0.81 | 0.81 | 0.43 | 0.07 |
+| Boost tree | 0.94 | 0.76 [0.73, 0.82] | 1.01 | 0.98 | 0.99 | 0.09 |
+| Bitmap 1 | 1.01 | F | 0.58 | F | F | F |
+| Bitmap 16 | 3.19 | F | 7.30 | F | F | F |
+| Bitmap 2 | 1.21 | F | 1.12 | F | F | F |
+| Bitmap 32 | 17.13 | F | 17.08 | F | F | F |
+| Bitmap 4 | 1.14 | F | F | F | F | F |
+| Bitmap 8 | 3.44 | F | 2.37 | F | F | F |
+| Boost sequential | 0.09 | T | 0.11 | T | 1.09 | 0.13 |
+| Lightning | X | X | X | X | 2.14 | X |
+| nOS-V | X | X | X | X | U | U |
+
+| Threads | Stable 64 | Rotating 64 ↓ [Q1, Q3] | Stable 96 | Rotating 96 | Wide 1 | Wide 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| jemalloc | 444.48 | 624.34 [589.17, 652.64] | 590.37 | 427.30 | 0.98 | 0.64 |
+| TCMalloc | 237.73 | 240.74 [229.20, 247.98] | 179.72 | 196.75 | 1.61 | 0.14 |
+| mimalloc | 63.79 | 56.44 [54.44, 58.96] | 68.63 | 64.12 | 0.02 | 0.03 |
+| glibc malloc | 30.06 | 42.24 [39.15, 45.96] | 47.53 | 45.17 | 0.28 | 0.28 |
+| Boxes 64 | 25.91 | 11.28 [10.87, 11.56] | 32.61 | 9.62 | 7.55 | 1.23 |
+
+### What changes with the workload?
+
+- In the short eight-process rotation, 32 bitmap regions reached 17.87 million replacements/s, compared with 15.23 for 64-slot boxes. Their interquartile ranges overlap. Cxlalloc recorded 42.58 and led both sustained rotations. Its private reuse and capacity growth remain enabled.
+- All seven box widths completed the stable 96 MiB case. Rotating the same multiset caused failures with 16, 32 and 1,024 slots despite rounded totals of 116.62, 100.72 and 96.02 MiB. A bound on total rounded demand alone cannot guarantee placement.
+- All six bitmap configurations failed a sustained rotation at each target. Under `question=bitmap-fragmentation`, one worker replays the same object order serially. At the first rejected request the checker reconstructs every live interval and both masks, then measures free bytes and the longest run within any one region. All 12 replays failed to place 4,096 bytes, with a longest run of 4,072–4,088 bytes. The 64 MiB target still had 67,003,136 bytes free. Concurrent schedules can produce different holes.
+- On the wide trace, 64-slot boxes led the completed process trials at one worker with 6.37 [5.69, 7.63] million replacements/s and at eight with 2.57 [1.05, 4.20]. Cxlalloc reached 0.12 [0.09, 0.13] and 0.17 [0.13, 0.20]. These eight-epoch runs contain only 128 replacements each. They measure allocator work on synthetic lengths and exclude payload copies and model computation.
+- The one-process tensor checks for the single Boost tree and 32 Boost trees stopped abnormally. Thirty subsequent diagnostic repeats for each and for the 64-slot control passed. We retain the original outcomes. The nOS-V logs reported exhaustion of shared memory. The cause of Lightning's exits remains undetermined.
+
+## Theoretical address-space test (Head only)
+
+[Offset test](diagnostics/nestedslotboxmalloc/large-shared-memory.c) · [Runner](fanout-selection/run.py) · [Recorded trials](results.csv) under `question=theoretical-head-only`
+
+**Theoretical test.** All capacities below describe logical offsets. No Body is mapped, reserved or accessed. The C allocator executes against a shared Head on an Apple M4 with macOS 26.3 and Apple Clang 21. Every sparse trial uses a 4 MiB pool plus a 2,984-byte prefix. Its success establishes that this sparse shape fits that pool. A dense population of small objects can require far more metadata.
+
+For fanout $N=2^b$ and depth $K$, the logical capacity is $B=8N^K$ bytes. With 64-bit byte counts the highest legal depth is $\lfloor 60/b\rfloor$. Rows are ordered by fanout. Each depth from 1 through the maximum has three trials for each of two index widths.
+
+| Slots ↑ | Maximum depth | Largest logical Body | Passed trials |
+|---:|---:|---:|---:|
+| 16 | 15 | 8 EiB | 90/90 |
+| 32 | 12 | 8 EiB | 72/72 |
+| 64 | 10 | 8 EiB | 60/60 |
+| 128 | 8 | 512 PiB | 48/48 |
+| 256 | 7 | 512 PiB | 42/42 |
+| 512 | 6 | 128 PiB | 36/36 |
+| 1,024 | 6 | 8 EiB | 36/36 |
+
+At each level process A holds the lower $N-1$ slots as one object and subdivides the highest slot until the final eight bytes are occupied. The $K+1$ disjoint objects cover the entire range. A further eight-byte request must fail. Process B releases the last object. Process C must recover exactly $B-8$, then repeats that release and allocation 32,768 times. After C drains the tree, A refills the root with two complementary objects. At 8 EiB the last start is 9,223,372,036,854,775,800. Offset zero is also checked.
+
+For 64 slots the last four depths span 32 TiB, 2 PiB, 128 PiB and 8 EiB. The flat control would require $B/32$ bytes for its two dense masks alone, respectively 1 TiB, 64 TiB, 4 PiB and 256 PiB. These are arithmetic sizes. Only Nested Slot Boxes ran the offset test. The other adapters do not provide the same detached Head interface. No allocator ranking, memory bandwidth, device throughput or dense-capacity claim follows from these trials.
+
+In the archive, `logical_body_bytes`, `head_bytes` and `highest_offset` are integer byte counts. Read them as integers to avoid losing the last eight bytes to floating-point rounding. `total_nanoseconds` covers only the successor's repeated metadata operations on a single path. Those times are excluded from all throughput tables.
+
+## Head size for eight-byte objects
+
+**Theoretical test and sizing model.** A minimum-size object occupies one eight-byte slot. A leaf covers $8N$ bytes, so a 64-slot leaf manages 512 bytes and can hold 64 such objects. It has two 64-bit mask words. The 16-byte pair belongs to a larger shared record. Counting one full record per object or per leaf would overestimate the Head.
+
+The following sizes come from the two compiled layouts, ordered by signed index width at $N=64$. The [geometry table](../doc/n_analysis.csv) covers every fanout. A record can describe a parent or store a page of leaf pairs.
+
+| Index width ↑ | Record size | Inline leaves | Pairs per extra record | Extra records for a full parent | Records per full level-two box |
+|---:|---:|---:|---:|---:|---:|
+| 32 bits | 384 B | 16 | 24 | 2 | 3 |
+| 64 bits | 640 B | 32 | 40 | 1 | 2 |
+
+For a signed index of $d$ bytes, the record size is $D=(d+2)N$. A level-two parent includes $I=d\min(N,64)/16$ inline leaves. The rest need $G=\lceil(N-I)/(4(d+2))\rceil$ additional records. A legal root of depth $K$ contains $N^K$ minimum-size objects in $N^{K-1}$ leaves. At $K=1$ the root needs one record. For $K\ge 2$ there are $M=N^{K-2}$ level-two parents. Counting those parents, their leaf pages and all ancestors gives
+
+$$
+P=\frac{M-1}{N-1}+M(1+G), \qquad
+S=8\left\lceil\frac{P(D+h)}{8}\right\rceil, \qquad H=H_0+S.
+$$
+
+Here $P$ counts records, $S$ is the aligned record pool and $H_0$ is the fixed prefix from `nestedslotboxmalloc_metadata_size(0)`. For the block header $h$, try 2, 4 and 8 bytes in order. Select the first whose provisional capacity $\lfloor S/(D+2)\rfloor$ is below $2^{13}$, below $2^{29}$ or unrestricted, respectively. This follows `blocks_init` in blockmalloc 0.2.1. The signed index admits $2^{8d-1}$ records including index zero. The calculation covers the final dense tree with no pending reclamation.
+
+**Derived sizes for 64 slots, ordered by depth.** Head includes the 2,192-byte Linux prefix. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
+
+| Depth ↑ | Logical Body | Records, 32-bit | Head, 32-bit | Head / Body | Records, 64-bit | Head, 64-bit | Head / Body |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 512 B | 1 | 2.523 KiB | 504.688% | 1 | 2.773 KiB | 554.688% |
+| 2 | 32 KiB | 3 | 3.273 KiB | 10.229% | 2 | 3.398 KiB | 10.620% |
+| 3 | 2 MiB | 193 | 74.898 KiB | 3.657% | 129 | 83.023 KiB | 4.054% |
+| 4 | 128 MiB | 12,353 | 4.573 MiB | 3.573% | 8,257 | 5.073 MiB | 3.963% |
+| 5 | 8 GiB | 790,593 | 292.542 MiB | 3.571% | 528,449 | 324.558 MiB | 3.962% |
+| 6 | 512 GiB | 50,597,953 | 18.284 GiB | 3.571% | 33,820,737 | 20.285 GiB | 3.962% |
+| 7 | 32 TiB | 3,238,268,993 | Index limit | — | 2,164,527,169 | 1.276 TiB | 3.986% |
+| 8 | 2 PiB | 207,249,215,553 | Index limit | — | 138,529,738,817 | 81.643 TiB | 3.986% |
+| 9 | 128 PiB | 13,263,949,795,393 | Index limit | — | 8,865,903,284,289 | 5.103 PiB | 3.986% |
+| 10 | 8 EiB | 848,892,786,905,153 | Index limit | — | 567,417,810,194,497 | 326.571 PiB | 3.986% |
+
+**Validation.** Every legal Body up to and including 128 MiB was filled through its Head, once for each of 48 combinations of fanout, depth and index type. All offsets were unique and eight-byte aligned. Each exact pool admitted one object per slot and refused an extra object. Reducing the pool by eight bytes prevented a full population in every case. At 128 MiB and 64 slots, the 32-bit layout required 4,792,968 pool bytes and held 16,777,216 objects. The smaller pool held 16,775,680. One missing page costs 24 leaves of 64 slots each. This test used no Body.
+
+The archive records the index width, predicted record count, header width, aligned pool bytes and index feasibility under `record_index_bits`, `dense_records`, `dense_record_header_bytes`, `dense_pool_bytes` and `dense_indexable`. Only round one contains the additional full-population check, with `dense_head_bytes`, `dense_objects` and `short_pool_objects`. The recorded Head includes the Mac prefix of 2,984 bytes. Blank fields indicate that a dense check was not run. A zero for `dense_indexable` means that the predicted record count exceeds the chosen type.
+
+## Reproduce the fanout study
+
+From the repository root, stage dependencies as described in [Reproduce and verify](#reproduce-and-verify). Run in a fresh build directory. Each measurement writes its own staging file once. The standard process and thread comparisons used Ubuntu 22.04, an Intel Core i9-9900KF, GNU C and C++ 11.4, `-O3 -march=native -DNDEBUG` and Python 3.10. The timing data use the default 32-bit record indices. The theoretical action requires only the staged blockmalloc headers, a C11 compiler and Python. It also runs on macOS.
+
+```sh
+python3 benchmark/fanout-selection/run.py build
+python3 benchmark/fanout-selection/run.py screen
+python3 benchmark/fanout-selection/run.py pressure
+python3 benchmark/fanout-selection/run.py wide
+python3 benchmark/fanout-selection/run.py bitmap-replay
+python3 benchmark/fanout-selection/run.py theoretical
+python3 benchmark/fanout-selection/run.py archive
+```
+
+The archive command writes and checks `build/benchmark/results.csv`. To validate or summarize the tracked observations directly, run the following commands.
+
+```sh
+python3 benchmark/run.py check
+python3 benchmark/fanout-selection/run.py report
+```
+
+Filter by `question=fanout-selection` for measured comparisons. The `experiment` field combines suite, workload and mode. Epoch zero is the excluded initial fill. Later epochs transfer a contiguous stripe to the next worker. In `time` mode the rate divides completed replacements by the sum of the intervals from first worker start to last worker finish in each replacement epoch. Each case has one separate payload check, seven timing runs, three latency runs and, for each box width, three counter runs. The seed is 50031. The runner records all scheduled outcomes, including failures and excluded runs. A failure in any mode suppresses the final rate. Calibration uses only verification and the first three timing runs.
 
 ## Concurrent replacement
 

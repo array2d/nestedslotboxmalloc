@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <vector>
 
-constexpr size_t arena_bytes = size_t{8} << 30;
+inline size_t arena_bytes = size_t{8} << 30;
 constexpr unsigned objects = 32768;
 
 #include "shared-memory.hpp"
