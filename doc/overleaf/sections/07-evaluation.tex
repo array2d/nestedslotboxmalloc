@@ -50,8 +50,8 @@ Other prior & 99 & 99 & 0\\
 
 \textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
 
-\paragraph{Who actually overwrote the old bytes?}
-\textit{[Measured]} Across nine unmodified replays the same 2,578 objects supplied 5,960,336 requested bytes. All three runs per library agreed. Boost tree best fit and Nested Slot Boxes touched every old interval. Their distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither touched a new payload page after handoff. They had already touched 3,738 and 3,981 pages respectively. Original Cxlalloc touched 5,217 before handoff and 3,051 new pages after it, with no overlap on the selected intervals. Both shared indexes made effective use of the holes. This leaves open which one to use under contention.
+\paragraph{How much did C's requests overlap the released intervals?}
+\textit{[Measured]} Nine unmodified replays tracked the same 2,578 intervals totaling 5,960,336 requested bytes. All three runs per library agreed. With Boost tree best fit and Nested Slot Boxes, C's requests intersected every selected interval. Distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither count in Equation~\eqref{equation:overlap} measures bytes written. Payload page counts stayed at 3,738 and 3,981 respectively after handoff. With original Cxlalloc, C's requests missed every selected interval and added 3,051 pages to the previous 5,217.
 
 \paragraph{Within-design control.}
 \textit{[Measured]} We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting nonempty boxes to their creator forces the new writer to use a mean of 212 new addresses (192--224) over 24 random masks at $N=64$ and 1,728 (1,504--2,016) at $N=256$. Retaining a prefix requires zero and 96 respectively. Removing the restriction yields zero in every first refill.
@@ -114,7 +114,7 @@ We repeated the test with one common driver object linked to separate adapters a
 \draw[treecolor,thick,dashed] (10.6,-0.72)--(11.4,-0.72) node[right]{Boost, 16 regions};
 \fill[treecolor] (10.95,-0.77) rectangle (11.05,-0.67);
 \end{tikzpicture}
-\caption{After growth, boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Points show median rates over five trials and median trial percentiles over three separate runs. Boxes failed during growth to 112~MiB (dotted line) in all eight runs. We omit uncompleted stages.}
+\caption{Boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Points show medians over five timing and three separate latency trials. The dotted line marks the 112~MiB live-request target. All eight box runs stopped during filling, before timing that stage.}
 \Description{The box rate starts at 9.23 million replacements per second and stays near six from 32 to 96 MiB. Its allocation tail rises above nine microseconds. The tree continues through 128 MiB.}
 \label{figure:pressure}
 \end{figure*}
@@ -148,9 +148,16 @@ Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
 \paragraph{Latency and search.}
 \textit{[Measured]} Figure~\ref{figure:pressure} shows why the completion rate alone can mislead. At 64~MiB with rotating sizes the median trial 99th percentiles for allocation and release were 11,170 and 280~ns for boxes versus 5,804 and 5,911~ns for 16 trees. Leaving each object's length unchanged reduced the box allocation percentile to 212~ns. In the separate counted runs both size orders had a median of four box visits per allocation. Their 99th percentiles were 4 for stable sizes and 958 for rotation. The slowest 1\% of rotating allocations accounted for a median 40.82\% of visits. This association does not isolate time spent searching.
 
-\paragraph{When growth stops.}
-\textit{[Measured]} Under rotation, boxes completed 96~MiB but failed at the next target. All five tree configurations reached 128~MiB. With stable mixed sizes boxes reached 112~MiB. The 16-region tree itself completed only one of five timing trials at 128~MiB under variable rotation.
+\paragraph{Why the 112~MiB fill stopped.}\label{section:fragmentation}
+\textit{[Measured]} Under mixed rotation, boxes completed 96~MiB but stopped while filling toward 112~MiB (Figure~\ref{figure:pressure}). All five tree configurations reached 128~MiB. Under variable rotation the 16-region tree completed only one of five timing trials at 128~MiB.
 
+\textit{[Derived]} The 112~MiB target calls for 110,528 objects. Each group of eight requests totals 8,503 bytes and occupies 9,176 after rounding (Equation~\eqref{equation:rounding}). A complete fill would occupy 120.90~MiB of the 128~MiB Body. Rounding alone leaves 7.10~MiB.
+
+\textit{[Measured]} In the diagnostic repeats, all 16 rotating runs stopped on 4,096-byte requests. At the barrier, 7.17~MiB remained free with one worker and 12.60--13.48~MiB with eight. Peak record use never exceeded 6,496 of 10,810. In every run the longest free run in any level-two box was seven 512-byte slots. The request needed eight. All 16 retries failed. All 32 stable-size and fill-only controls reached the target.
+
+The stopped layouts establish external fragmentation. Proposition~\ref{proposition:fragmentation} explains why shared access cannot guarantee a fit. It does not predict the failure threshold or rule out a better placement for this workload.
+
+\paragraph{Dispersed survivors.}
 \textit{[Measured]} In the separate three-process test with dispersed survivors, the first failed mixed request left 116.26~MiB live in boxes and 130.80~MiB in 16 trees. Even limiting the trees to 128~MiB in a separate run allowed 126.84~MiB. Boxes could not place a 4,096-byte run despite 2.54~MiB of unused slots and 4,161 of 10,810 records in use. The failed search made 8,322 visits over two passes. Fixed 504-byte requests exhausted the record pool at 110.25~MiB. Fixed 600-byte requests exhausted the Body at 75~MiB because each occupied 1,024 bytes (Equation~\eqref{equation:rounding}).
 
 \subsection{Does survivor placement predict completion?}\label{section:budget}
@@ -203,7 +210,13 @@ At a 32~MiB service limit, median times over eight completions each were 98.85~m
 
 \subsection{When do contiguous cache fragments help?}\label{section:cache}
 
-\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After a 4~KiB sector test, we set the unit for all contiguous allocators to eight tokens on a 32~GiB Body (92~KiB left). Boxes used a 55,848-byte Head. We enabled assertions and \nolinkurl{-O3 -march=native}.
+\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After testing 4~KiB sectors, we used eight-token units for Table~\ref{table:cache}. We enabled assertions and \nolinkurl{-O3 -march=native}.
+
+\textit{[Derived]} The 32~GiB device holds 186,413 units of 184,320 bytes, leaving 92~KiB. Boxes, both bitmap designs, OffsetAllocator, buddy and eight-token pages address all 186,413 units. Buddy rounds unit counts up to powers of two. Whole 16-, 32- and 64-token pages cover 186,412, 186,412 and 186,408 units respectively.
+
+\textit{[Measured]} Each eight-byte unit in the three-level logical root ($64^3$ units, Equation~\eqref{equation:span}) represents eight tokens. We reserve unit ranges $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in that order. We concatenate the remaining ranges in ascending order from device offset zero and retain each logical offset for release.
+
+\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two extra records for leaves (Equation~\eqref{equation:records}). Including the root gives $1+46(1+2)=139$ records. With two-byte headers, rounding $139(384+2)$ bytes up to a multiple of eight and adding the 2,192-byte prefix bounds the Head at 55,848 bytes.
 
 \begin{table}[t]
 \caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}

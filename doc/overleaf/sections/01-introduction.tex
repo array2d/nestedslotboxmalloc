@@ -9,6 +9,6 @@ A shared tree allows such claims~\cite{boost}. Nested Slot Boxes recursively div
 \paragraph{Contributions.}
 \begin{enumerate}
 \item We separate eligibility from actual byte reuse and bound first-refill page coverage under whole-slab reuse (Section~\ref{section:model}).
-\item We give a shared run representation and show why empty boxes cannot accept new objects during reclamation (Sections~\ref{section:design} and~\ref{section:allocation}).
+\item We bound how many free slots can coexist with a failed request in a box and show why empty boxes must reject insertions during reclamation (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
 \item We isolate the interaction of visibility and ownership in a database replay, then measure throughput, tail latency and failure under equal shared budgets (Section~\ref{section:evaluation}).
 \end{enumerate}
