@@ -98,6 +98,71 @@ Boxes 64 & 16.30 & 19.51 & 8.99 [2.88, 15.58] & 13.92 & 4.86 & 11.28 & 9.62 & 1.
 \paragraph{Wide requests change the comparison.}
 \textit{[Measured]} At one worker, 64-slot boxes recorded 6.37 [5.69, 7.63] million replacements/s versus 0.12 [0.09, 0.13] for Cxlalloc. At eight workers they recorded 2.57 [1.05, 4.20] versus 0.17 [0.13, 0.20]. Each epoch has only 16 replacements. The wide trace measures allocation and release, without copying or computing on tensors. Eight Boost regions leave less than 1~GiB usable per region after metadata. With 16 or 32 regions even the region span is smaller than the largest request. The single flat bitmap also failed despite having no partition boundary.
 
+\subsection{Does the wide result carry over to a decoder?}\label{section:tensorresults}
+
+\textit{[Measured]} Cxlalloc led the process configurations on the complete decoder trace for all four assignments. At eight rotating workers it sustained 47.83 million pairs/s. The fastest box width was 1,024 at 16.34 million/s (Table~\ref{table:dynamic}). The earlier wide trace would have suggested a different ranking.
+
+\begin{table*}[t]
+\caption{Cxlalloc leads the decoder replay among processes. The 64-slot build leads Cxlalloc on both wide sequences. \textit{[Measured]} Millions of completed allocation and release pairs per second at eight rotating workers, ordered within groups by decreasing decoder median. Brackets give inclusive quartiles over seven trials. The two wide columns change the order within a stream. The last two columns include synchronization gaps on the same wide runs. F marks an allocation failure, X an abnormal exit and U an unsupported size. We withhold rates on any incomplete configuration.}
+\label{table:dynamic}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Decoder and variants} & \multicolumn{2}{c}{Wide, first action} & \multicolumn{2}{c}{With gaps, first action}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
+Implementation & Decoder $\downarrow$ [Q1, Q3] & Cache & Retained & Release & Allocate & Release & Allocate\\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Separate processes}}\\
+Cxlalloc & 47.83 [43.95, 48.45] & 15.40 & 7.76 & 0.301 & 0.267 & 0.249 & 0.213\\
+Boxes 1024 & 16.34 [14.66, 17.10] & 10.04 & 6.43 & 3.35 & 3.32 & 1.17 & 1.20\\
+Boxes 512 & 14.94 [14.36, 16.01] & 9.88 & 8.54 & 3.41 & 3.49 & 1.19 & 1.16\\
+Boxes 256 & 14.61 [14.33, 14.88] & 10.65 & 4.05 & 3.81 & 0.715 & 1.23 & 0.234\\
+Boxes 64 & 14.07 [12.85, 14.56] & 11.20 & 6.22 & 3.56 & 0.940 & 1.25 & 0.298\\
+Boxes 128 & 12.25 [11.29, 12.91] & 1.22 & 1.62 & F & F & F & F\\
+Boxes 32 & 12.08 [11.54, 12.14] & 10.11 & 5.90 & 1.64 & 2.73 & 0.610 & 1.04\\
+Boxes 16 & 7.72 [7.67, 7.89] & 10.70 & 8.71 & F & F & F & F\\
+Bitmap 16 & 7.35 [6.80, 7.44] & 1.71 & 0.458 & F & F & F & F\\
+Bitmap 8 & 7.28 [7.02, 7.43] & 1.50 & 0.410 & F & F & F & F\\
+Bitmap 32 & 7.21 [6.77, 7.23] & 1.78 & 0.269 & F & F & F & F\\
+Bitmap 4 & 5.87 [5.69, 5.93] & 0.793 & 0.448 & F & F & F & F\\
+Boost trees 8 & 5.17 [5.03, 5.24] & 1.13 & 1.38 & F & F & F & F\\
+Boost trees 32 & 5.04 [4.82, 5.20] & 2.97 & 1.83 & F & F & F & F\\
+Boost trees 16 & 4.93 [4.64, 5.20] & 1.21 & 1.52 & F & F & F & F\\
+Boost trees 4 & 4.90 [4.81, 4.98] & 0.977 & 1.01 & 0.653 & 0.416 & 0.470 & 0.316\\
+Bitmap 2 & 2.62 [2.57, 2.76] & 0.509 & 0.203 & F & F & F & F\\
+Lightning & 2.25 [2.22, 2.30] & 0.239 & 0.179 & X & X & X & X\\
+Boost trees 2 & 1.94 [1.92, 1.95] & 0.919 & 0.727 & 0.277 & 0.280 & 0.239 & 0.242\\
+Boost sequential & 1.75 [1.68, 1.78] & 0.959 & 0.431 & 0.207 & 0.296 & 0.172 & 0.255\\
+Bitmap 1 & 1.11 [1.08, 1.16] & 0.240 & 0.041 & F & F & F & F\\
+Binary buddy & 1.07 [1.06, 1.08] & 0.906 & 0.519 & 0.495 & 0.385 & 0.344 & 0.304\\
+Boost tree & 0.904 [0.889, 0.909] & 0.440 & 0.238 & 0.157 & 0.173 & 0.140 & 0.155\\
+nOS-V & X & 9.59 & 7.32 & U & U & U & U\\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Threads in one process}}\\
+TCMalloc & 57.24 [54.26, 64.52] & 16.28 & 5.78 & 0.954 & 0.667 & 0.616 & 0.421\\
+jemalloc & 44.70 [40.96, 50.51] & 4.86 & 3.86 & 1.13 & 0.374 & 0.668 & 0.216\\
+glibc malloc & 32.99 [31.77, 33.79] & 1.97 & 2.16 & 0.365 & 0.334 & 0.286 & 0.276\\
+mimalloc & 15.39 [13.71, 15.68] & 5.02 & 3.34 & 0.046 & 0.034 & 0.040 & 0.029\\
+Boxes 64 & 14.53 [13.71, 14.65] & 11.36 & 7.69 & 4.06 & 3.95 & 1.35 & 1.30\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Which objects change hands?}
+\textit{[Measured]} Of 3,808 pairs per captured stream, 3,680 begin and end within a step. The 128 cache pairs survive to the next step. They account for 3.36\% of pairs and 24.42\% of requested bytes. Even with rotation most releases in the complete trace remain local. At eight workers the local and rotating medians were 46.09 and 47.83 million pairs/s for Cxlalloc and 14.57 and 14.07 for 64-slot boxes. On cache pairs alone the corresponding rates were 6.93 and 15.40 for Cxlalloc and 10.16 and 11.20 for boxes. Remote release alone does not predict the ordering.
+
+\paragraph{How long does the old storage live?}
+\textit{[Measured]} Delaying cache release by four steps increased the peak requested bytes in a serial traversal of 16 streams from 5,291,008 to 25,722,880. At eight rotating workers the median leader among boxes changed from 64 slots to 16. With delayed release, the quartiles for 16 slots (5.06--9.09 million pairs/s) overlap those for Cxlalloc (5.23--10.75). With 16 rotating workers, 64-slot boxes reached 3.96 [1.71, 6.46] versus 1.19 [0.84, 1.50] for Cxlalloc. Without that synthetic delay, Cxlalloc led the same 64-slot build 5.48 to 3.89.
+
+\paragraph{What does allocation order change?}
+\textit{[Measured]} At eight rotating workers the five active-rate columns in Table~\ref{table:dynamic} have five different median-leading box widths. On wide sequences the leader changed from 256 slots with release first to 512 with allocation first. These are descriptive maxima over all seven trials. This comparison has no separate selection phase.
+
+For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.301 [0.280, 0.315] for Cxlalloc. The median allocation and release 99th percentiles were 2,489 and 1,412~ns versus 145,963 and 153,623~ns. Including gaps narrowed the advantage from $11.8\times$ to $5.0\times$ (1.249 versus 0.249 million pairs/s). Allocating first reduced the corresponding rates with gaps to 0.298 and 0.213 million pairs/s. Their ranges overlap (0.224--1.414 and 0.051--0.240). An application that copies to a new tensor cannot assume the release-first gain.
+
+\paragraph{Incomplete replays.}
+\textit{[Measured]} Of 580 configurations, 480 completed. Allocation failed in 83, including five that passed verification. Eight exceeded the nOS-V size limit. Three nOS-V decoder checks and six Lightning wide checks exited abnormally. All seven box widths completed the three decoder variants. At eight rotating workers, 16 and 128 slots failed both wide orders, as did all flat bitmaps. A high rate for the short wide trace does not guarantee completion under repeated resizing.
+
 \subsection{Theoretical address-space test (Head only)}\label{section:theoretical}
 
 \textit{[Theoretical test]} How far can the offset calculation reach without mapping a Body? For $N=2^b$ and a 64-bit byte count, $B_K=2^{3+bK}$ gives $K_{\max}=\lfloor60/b\rfloor$. At $N=64$ the last four depths represent 32~TiB, 2~PiB, 128~PiB and 8~EiB. Two dense bits per eight bytes would require $B_K/32$ bytes, or 256~PiB at the last depth. This storage cost is derived.
@@ -130,10 +195,40 @@ Body $\uparrow$ & 32-bit indices & 64-bit indices\\
 
 \textit{[Derived]} At 32~TiB the default layout would need 3,238,268,993 records, beyond $2^{31}$. Wider indices change how the tree packs leaves and permit 2,164,527,169 records for the same population. At 8~EiB the dense layout in Table~\ref{table:dense} needs 326.571~PiB of Head, compared with 256~PiB for two flat masks. The hierarchy saves metadata when many leaves are absent. At full density, its parents and block headers have a measurable space cost.
 
-\subsection{How much space can a new thread reach?}
-\textit{[Measured]} In one Linux process we distributed 256 equal requests round-robin among $1,2,4,\ldots,128,192,256$ threads on a fresh heap. They paused. Another thread requested enough objects to bring live payload to 128~MiB. We counted new bytes placed in the box Body or within 128~MiB starting at Cxlalloc's lowest initial address. Cxlalloc could grow beyond it.
+\subsection{How much space can a new thread reach?}\label{section:owners}
 
-With 4~KiB objects and 1, 64, 128 and 256 owners, Cxlalloc placed 127, 96, 64 and 0~MiB inside. Boxes placed 127~MiB throughout. With 256~KiB objects both placed 64~MiB through 128 owners. At 256 owners Cxlalloc placed zero and boxes still placed 64~MiB. All three runs per setting agreed. Joining producers with objects live preserved the counts. When producers freed everything first, both placed 128~MiB. We measured offsets only.
+\textit{[Measured]} We varied the number of producers while holding the live payload constant. In one Linux process, $T$ threads shared 256 equal requests round-robin on a fresh heap and paused outside the allocator. A new identity then requested enough objects to bring the live payload to 128~MiB. We counted the successor's payload inside the 128~MiB Body for boxes and inside a window of the same length starting at Cxlalloc's lowest initial address. Cxlalloc could extend beyond the window. Every request succeeded.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.026cm,y=0.023cm,font=\scriptsize]
+\foreach \y in {0,32,64,96,128}{
+  \draw[black!18] (0,\y)--(256,\y);
+  \node[left] at (0,\y) {\y};
+}
+\foreach \x in {1,32,64,128,192,256}{
+  \draw (\x,0)--(\x,-2) node[below] {\x};
+}
+\draw (0,128)--(0,0)--(256,0);
+\node[rotate=90] at (-33,64) {Payload outside (MiB)};
+\node at (128,-26) {Producer threads with live objects};
+\draw[blue!70!black,thick] plot[mark=*,mark size=1.35pt] coordinates {(1,0) (2,0) (4,1) (8,3) (16,7) (32,15) (64,31) (128,63) (192,95) (256,127)};
+\draw[orange!85!black,thick,dashed] plot[mark=square*,mark size=1.45pt] coordinates {(1,0) (2,0) (4,0) (8,0) (16,0) (32,0) (64,0) (128,0) (192,32) (256,64)};
+\draw[teal!75!black,very thick,dotted] (1,0)--(256,0);
+\draw[blue!70!black,thick] (8,114)--(28,114) node[right,fill=white] {Cxlalloc, 4 KiB};
+\draw[orange!85!black,thick,dashed] (8,94)--(28,94) node[right,fill=white] {Cxlalloc, 256 KiB};
+\draw[teal!75!black,very thick,dotted] (8,78)--(28,78) node[right,fill=white] {Boxes, both sizes};
+\end{tikzpicture}
+\caption{More owners displace Cxlalloc requests beyond the window sooner for smaller blocks. \textit{[Measured]} Successor payload allocated outside a 128~MiB window. Each series holds 256 objects live. The points agree across three trials. Dotted baseline at zero for boxes.}
+\Description{With 256 producers the successor obtains all 127 or 64 MiB outside the Cxlalloc window, depending on size. Both box series stay at zero.}
+\label{figure:owners}
+\end{figure}
+
+\textit{[Derived]} We tested powers of two from 1 to 256 producers and also tested 192. With 4~KiB blocks the live objects occupy 1~MiB. At these counts, exclusive 512~KiB slabs leave $\max(0,T/2-1)$~MiB unavailable to the successor by Equation~\eqref{equation:slack}. For 256~KiB blocks the same count occupies 64~MiB and the prediction becomes $\max(0,T/2-64)$~MiB. These expressions use the tested round-robin partitions. Other partitions require the sum over owners.
+
+\textit{[Measured]} The predictions match the payload displaced outside Cxlalloc's window at every point in Figure~\ref{figure:owners}. At 4~KiB the successor placed 127, 96, 64 and 0~MiB inside with 1, 64, 128 and 256 owners. At 256~KiB no loss appeared through 128 owners. Boxes placed the entire additional 127 or 64~MiB inside for every count.
+
+Joining producers while keeping their objects live gave identical results. When producers freed all objects before exiting, both allocators placed all 128~MiB inside. The 360 trials isolate a temporary loss of shareable space for a new identity. The metric says nothing about resident memory, permanent leakage or throughput.
 
 \subsection{Which positions can the successor use?}\label{section:handoffresults}
 \textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.

@@ -2,6 +2,125 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
+## Dynamic tensor allocation and release
+
+[Replay driver](dynamic-tensor/main.cpp) · [Capture, schedule and report](dynamic-tensor/run.py) · [Raw observations](results.csv) · [Paper protocol](../doc/overleaf/sections/06-implementation.tex)
+
+**Does a lead on large synthetic buffers predict a lead on a decoder trace?** Cxlalloc led all four process assignments for the complete decoder. With eight rotating processes it reached 47.83 million pairs per second against 14.07 for the default 64 slots. When the workload cycled through 1 KiB to 1 GiB instead, 64 slots led Cxlalloc 3.56 to 0.301 with release first. Including synchronization gaps narrowed that lead to 1.25 versus 0.249. Allocating first narrowed it further to 0.298 versus 0.213 with gaps. The last two ranges overlap. These are allocator replays without inference or tensor copies.
+
+Across the five traces at eight rotating workers, the highest observed box medians belonged to five different widths. Decoder, cache, retained, release first and allocate first favored 1,024, 64, 16, 256 and 512 slots respectively. All seven repetitions enter each median here. These descriptive maxima do not test a selection rule on held-out trials.
+
+All 29 configurations took part at each of 20 conditions. Of the 580 groups, 480 completed, 83 reported allocation failure, eight exceeded the size limit of nOS-V, and nine exited abnormally. Five groups passed verification and failed later. The abnormal exits occurred in three nOS-V decoder checks and six Lightning wide checks. No failure is counted as zero throughput.
+
+### What changes between traces?
+
+We recorded the CPU memory events of a randomly initialized, two-layer Transformers LlamaModel. The prompt has 128 tokens. Each of 31 subsequent calls repeats its first token. We then discard the cache. Two independent captures yielded identical sequences after replacing addresses with allocation numbers. The recording contains 3,808 pairs from 4 through 262,144 bytes. Of these, 128 survive into the next step and match the key and value storage addresses and lengths at step boundaries. They account for 3.36% of allocations and 24.42% of requested bytes.
+
+Each trial replays 16 streams against one heap. The table is ordered by the number of pairs per timing trial. The peak is the sum of outstanding requested bytes for a serial traversal in step and stream order. Parallel interleaving, rounding, metadata and resident memory can all change the actual footprint.
+
+| Trace | Pairs per trial ↑ | Passes | Pairs per pass | Cross-step pairs per pass | Serial peak per pass (bytes) |
+|---|---:|---:|---:|---:|---:|
+| Wide, allocate first | 4,096 | 2 | 2,048 | 2,048 | 3,671,000,064 |
+| Wide, release first | 4,096 | 2 | 2,048 | 2,048 | 3,536,651,264 |
+| Cache | 32,768 | 16 | 2,048 | 2,048 | 5,291,008 |
+| Retained | 32,768 | 16 | 2,048 | 2,048 | 25,722,880 |
+| Decoder | 121,856 | 2 | 60,928 | 2,048 | 5,571,584 |
+
+- **Decoder** replays the full profiler sequence, including temporary workspaces. **Cache** selects the four observed storage buffers per step. **Retained** synthetically delays those releases by four steps. Each stream gets an independent copy of the event identifiers.
+- **Wide** uses synthetic sizes in bytes of 1,024, 32,768, 131,072, 2,228,224, 4,194,304, 16,777,216, 134,348,800 and 1,073,741,824. Each stream starts at a different phase modulo eight and cycles for 128 steps. A stream releases its old object before or after allocating its successor. Both runs include the initial fill and final drain. Neither copies data.
+- **Local** keeps each stream on the same worker. **Rotate** applies a seeded shift to stream numbers at each step. Shifts differ modulo eight from those one and five steps earlier. Every cross-step pair then changes hands. Both eight-worker assignments replay the same events. Changing assignment also changes cache locality.
+
+### Eight workers with handoff
+
+Median millions of completed allocation and release pairs per second across seven trials, with inclusive quartiles in brackets. The first five rates sum the active step spans. The last two include the gaps between steps on the same wide runs. Rows follow decreasing decoder median within each group. **F** means allocation failure, **X** abnormal exit and **U** unsupported size. A single failed run, including verification or a latency trial, disqualifies the rate.
+
+| Separate processes | Decoder ↓ [Q1, Q3] | Cache | Retained | Release first | Allocate first | Release first with gaps | Allocate first with gaps |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Cxlalloc | 47.83 [43.95, 48.45] | 15.40 | 7.76 | 0.301 | 0.267 | 0.249 | 0.213 |
+| Boxes 1024 | 16.34 [14.66, 17.10] | 10.04 | 6.43 | 3.35 | 3.32 | 1.17 | 1.20 |
+| Boxes 512 | 14.94 [14.36, 16.01] | 9.88 | 8.54 | 3.41 | 3.49 | 1.19 | 1.16 |
+| Boxes 256 | 14.61 [14.33, 14.88] | 10.65 | 4.05 | 3.81 | 0.715 | 1.23 | 0.234 |
+| Boxes 64 | 14.07 [12.85, 14.56] | 11.20 | 6.22 | 3.56 | 0.940 | 1.25 | 0.298 |
+| Boxes 128 | 12.25 [11.29, 12.91] | 1.22 | 1.62 | F | F | F | F |
+| Boxes 32 | 12.08 [11.54, 12.14] | 10.11 | 5.90 | 1.64 | 2.73 | 0.610 | 1.04 |
+| Boxes 16 | 7.72 [7.67, 7.89] | 10.70 | 8.71 | F | F | F | F |
+| Bitmap 16 | 7.35 [6.80, 7.44] | 1.71 | 0.458 | F | F | F | F |
+| Bitmap 8 | 7.28 [7.02, 7.43] | 1.50 | 0.410 | F | F | F | F |
+| Bitmap 32 | 7.21 [6.77, 7.23] | 1.78 | 0.269 | F | F | F | F |
+| Bitmap 4 | 5.87 [5.69, 5.93] | 0.793 | 0.448 | F | F | F | F |
+| Boost trees 8 | 5.17 [5.03, 5.24] | 1.13 | 1.38 | F | F | F | F |
+| Boost trees 32 | 5.04 [4.82, 5.20] | 2.97 | 1.83 | F | F | F | F |
+| Boost trees 16 | 4.93 [4.64, 5.20] | 1.21 | 1.52 | F | F | F | F |
+| Boost trees 4 | 4.90 [4.81, 4.98] | 0.977 | 1.01 | 0.653 | 0.416 | 0.470 | 0.316 |
+| Bitmap 2 | 2.62 [2.57, 2.76] | 0.509 | 0.203 | F | F | F | F |
+| Lightning | 2.25 [2.22, 2.30] | 0.239 | 0.179 | X | X | X | X |
+| Boost trees 2 | 1.94 [1.92, 1.95] | 0.919 | 0.727 | 0.277 | 0.280 | 0.239 | 0.242 |
+| Boost sequential | 1.75 [1.68, 1.78] | 0.959 | 0.431 | 0.207 | 0.296 | 0.172 | 0.255 |
+| Bitmap 1 | 1.11 [1.08, 1.16] | 0.240 | 0.041 | F | F | F | F |
+| Binary buddy | 1.07 [1.06, 1.08] | 0.906 | 0.519 | 0.495 | 0.385 | 0.344 | 0.304 |
+| Boost tree | 0.904 [0.889, 0.909] | 0.440 | 0.238 | 0.157 | 0.173 | 0.140 | 0.155 |
+| nOS-V | X | 9.59 | 7.32 | U | U | U | U |
+
+| Threads in one process | Decoder ↓ [Q1, Q3] | Cache | Retained | Release first | Allocate first | Release first with gaps | Allocate first with gaps |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| TCMalloc | 57.24 [54.26, 64.52] | 16.28 | 5.78 | 0.954 | 0.667 | 0.616 | 0.421 |
+| jemalloc | 44.70 [40.96, 50.51] | 4.86 | 3.86 | 1.13 | 0.374 | 0.668 | 0.216 |
+| glibc malloc | 32.99 [31.77, 33.79] | 1.97 | 2.16 | 0.365 | 0.334 | 0.286 | 0.276 |
+| mimalloc | 15.39 [13.71, 15.68] | 5.02 | 3.34 | 0.046 | 0.034 | 0.040 | 0.029 |
+| Boxes 64 | 14.53 [13.71, 14.65] | 11.36 | 7.69 | 4.06 | 3.95 | 1.35 | 1.30 |
+
+### Fixed assignment and handoff
+
+Each trace compares the default 64 slots with Cxlalloc across four assignments. Rows within a trace follow decreasing eight-process handoff rate. The last three columns use eight processes with handoff. Call latencies are medians of three trial-wide 99th percentiles in nanoseconds, collected separately. Rates are millions of pairs per second.
+
+| Trace | Allocator | 1 local | 8 local | 8 rotate ↓ [Q1, Q3] | 16 rotate | With gaps | Allocate p99 | Release p99 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Decoder | Cxlalloc | 22.94 | 46.09 | 47.83 [43.95, 48.45] | 39.06 | 36.72 | 682 | 333 |
+| Decoder | Boxes 64 | 9.48 | 14.57 | 14.07 [12.85, 14.56] | 17.10 | 12.88 | 991 | 764 |
+| Cache | Cxlalloc | 21.58 | 6.93 | 15.40 [15.02, 15.54] | 5.48 | 5.55 | 362 | 314 |
+| Cache | Boxes 64 | 12.06 | 10.16 | 11.20 [6.55, 11.42] | 3.89 | 4.78 | 488 | 561 |
+| Retained | Cxlalloc | 23.89 | 6.27 | 7.76 [5.23, 10.75] | 1.19 | 2.72 | 517 | 452 |
+| Retained | Boxes 64 | 9.57 | 3.07 | 6.22 [3.29, 10.80] | 3.96 | 2.51 | 818 | 495 |
+| Wide, release first | Boxes 64 | 10.21 | 3.30 | 3.56 [1.89, 4.00] | 0.502 | 1.25 | 2,489 | 1,412 |
+| Wide, release first | Cxlalloc | 0.135 | 0.300 | 0.301 [0.280, 0.315] | 0.133 | 0.249 | 145,963 | 153,623 |
+| Wide, allocate first | Boxes 64 | 9.85 | 3.80 | 0.940 [0.762, 3.51] | 0.459 | 0.298 | 1,790 | 1,126 |
+| Wide, allocate first | Cxlalloc | 0.122 | 0.269 | 0.267 [0.156, 0.281] | 0.140 | 0.213 | 41,418 | 29,601 |
+
+### Reproduce the decoder replay
+
+We used the [fanout build environment](#reproduce-the-fanout-study), 32-bit record indices and the same allocator adapters. The decoder, cache and retained trials use 128 MiB. Wide trials use 8 GiB. This is the usable Body for boxes, with an external 4 MiB record pool plus prefix. Other allocators can charge metadata inside their range or grow. Common initial sizes do not imply equal physical memory limits. Workers use consecutive logical processors from zero.
+
+To inspect the recorded results from the repository root, run
+
+```sh
+python3 benchmark/run.py check
+python3 benchmark/dynamic-tensor/run.py report
+```
+
+To repeat all replays, stage the dependencies and use a fresh `build/benchmark/dynamic-tensor` directory. The archived event sequence works without a model installation. The full build and replay took 9 minutes 18 seconds on the test machine.
+
+```sh
+python3 benchmark/dynamic-tensor/run.py restore
+python3 benchmark/dynamic-tensor/run.py build
+ulimit -c 0
+python3 benchmark/dynamic-tensor/run.py measure
+python3 benchmark/dynamic-tensor/run.py archive
+```
+
+For an independent capture use `python3 benchmark/dynamic-tensor/run.py capture` in place of `restore`. The recording used Python 3.10.12, PyTorch 2.7.1+cu126 on one CPU thread and Transformers 4.48.3. The batch size was one, with 32-bit floats, hidden width 256, feed-forward width 512, four attention heads, two key–value heads, scaled dot-product attention and a three-step warmup. The model and input seed and the independent replay seed were both 5201. The published replay requires the normalized event digest `d731bf11bb2e88d15ce0ee363eab87211ae9e8b0b7ad76f81766048b58516fbc`. Reproduction across framework builds can change the trace.
+
+The archive command writes and checks `build/benchmark/results.csv`. The report reads the tracked `benchmark/results.csv`. Filter its `question` column as follows.
+
+- `tensor-events` uses `round` for event order, `epoch` for the decoder step, `objects` for the allocation number and `status` for the operation. The final step drains the cache.
+- `dynamic-tensor` uses `experiment` for trace, assignment and mode. A `wall` row shares a trial with the preceding successful `time` row. The fields `objects` and `replacements` are planned and completed pairs, respectively. The two call durations on a successful `latency` row are the trial-wide 99th percentiles in nanoseconds. A failed verification leaves the remaining runs marked `screened-out`. Each child group has a 30-second deadline.
+- `owner-capacity` records the separate fixed-window observations below. This is an archived experiment. The decoder driver checks those observations and preserves them on reassembly.
+
+## Shared capacity by owner count
+
+At fixed live bytes, adding allocation owners can leave more free blocks in partially filled slabs that a new thread cannot allocate. Each producer receives its share of 256 objects round-robin. The successor requests enough same-size objects to reach 128 MiB of live payload. We count its **additional** payload within the box Body or within 128 MiB starting at the lowest initial Cxlalloc address. Cxlalloc could grow outside the window. All requests succeeded.
+
+The [complete producer sweep and model](cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs) give the two object sizes side by side. At 4 KiB, Cxlalloc placed 127, 96, 64 and 0 MiB inside for 1, 64, 128 and 256 producers. Boxes placed 127 MiB for each count. At 256 KiB both placed 64 MiB through 128 producers. A full slab has no spare positions to withhold. Joining the producers with their objects still live gave the same counts. When the producers first released everything, both placed 128 MiB inside at every count. These are 360 single-process observations, with three trials per setting. They measure temporary reach within a window and give no estimate of resident memory or permanent leakage.
+
 ## Choosing a fanout
 
 [Runner](fanout-selection/run.py) · [Worker loop](fanout-selection/main.cpp) · [Flat double bitmap](fanout-selection/flat-bitmap/allocator.hpp) · [Model and packing bound](../doc/overleaf/sections/04-design.tex) · [All observations](results.csv)

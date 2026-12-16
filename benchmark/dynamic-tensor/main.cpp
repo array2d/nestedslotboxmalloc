@@ -1,0 +1,161 @@
+#include "../common/workload.hpp"
+#include <csignal>
+#include <fstream>
+
+struct Event {
+    unsigned stream, object, bytes;
+    bool release;
+};
+
+struct alignas(64) Sample {
+    uint64_t start, finish, released;
+    unsigned failure;
+};
+
+static uint64_t now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static uint64_t percentile(uint64_t *values, size_t count) {
+    auto *position = values + count - count / 100 - 1;
+    std::nth_element(values, position, values + count);
+    return *position;
+}
+
+static void payload(Allocator &pool, uint64_t offset, unsigned identity, unsigned bytes, bool release) {
+    auto *pointer = static_cast<unsigned char *>(pool.address(offset));
+    auto operation = release ? verify_object : fill_object;
+    if (bytes <= 524288) {
+        operation(pointer, identity, bytes);
+    } else {
+        for (unsigned start : {0u, bytes / 2, bytes - 8}) operation(pointer + start, identity, 8);
+    }
+}
+
+int main(int count, char **arguments) {
+    if (count != 7) return 2;
+    unsigned workers = std::stoul(arguments[1]), repeats = std::stoul(arguments[2]);
+    arena_bytes = std::stoull(arguments[3]) << 20;
+    std::string mode = arguments[4];
+    bool verify = mode == "verify", latency = mode == "latency";
+    std::ifstream input(arguments[5]);
+    bool rotate = std::string(arguments[6]) == "rotate";
+    unsigned phases, objects;
+    if (!(input >> phases >> objects)) return 2;
+    std::vector<unsigned> shifts(phases);
+    for (auto &value : shifts) input >> value;
+    std::vector<std::vector<Event>> schedule(phases * workers);
+    unsigned phase, stream, bytes;
+    int identity;
+    size_t events = 0;
+    while (input >> phase >> stream >> identity >> bytes) {
+        unsigned rank = (stream + (rotate ? shifts.at(phase) : 0)) % workers;
+        schedule.at(phase * workers + rank).push_back({stream, unsigned(std::abs(identity) - 1), bytes, identity < 0});
+        ++events;
+    }
+    if (!input.eof() || events != 2 * objects) return 2;
+    auto *offsets = reinterpret_cast<uint64_t *>(control_memory(objects * sizeof(uint64_t)));
+    auto *lengths = reinterpret_cast<unsigned *>(control_memory(objects * sizeof(unsigned)));
+    auto *samples = reinterpret_cast<Sample *>(control_memory(workers * sizeof(Sample)));
+    size_t operations = size_t{repeats} * objects;
+    auto *delays = latency ? reinterpret_cast<uint64_t *>(control_memory(operations * 16)) : nullptr;
+    auto *stop = control_memory(1);
+    auto work = [&](Allocator &pool, Participants &participants, unsigned, unsigned rank) {
+        auto &barrier = participants.stages[0];
+        auto &sample = samples[rank];
+        for (unsigned pass = 0; pass < repeats; ++pass) {
+            for (unsigned step = 0; step < phases; ++step) {
+                auto &commands = schedule[step * workers + rank];
+                barrier.wait();
+                sample.start = now();
+                for (auto event : commands) {
+                    auto &offset = offsets[event.object];
+                    unsigned marker = event.object + 1;
+                    if (verify && event.release) payload(pool, offset, marker, event.bytes, true);
+#if defined(TREE_REGIONS) || defined(BITMAP_REGIONS)
+                    if (!step && !event.release) pool.preferred = (uint64_t{event.stream} * 11400714819323198485ull) >> 32;
+#endif
+                    uint64_t before = latency ? now() : 0;
+                    if (event.release) {
+                        pool.release(offset, event.bytes);
+                    } else {
+#ifdef BOX_FANOUT
+                        offset = nestedslotboxmalloc_allocate(pool.head, event.bytes);
+#else
+                        offset = pool.allocate(event.bytes);
+#endif
+                    }
+                    if (latency)
+                        delays[(event.release ? operations : 0) + pass * objects + event.object] = now() - before;
+                    if (!event.release && offset == UINT64_MAX) {
+                        sample.failure = event.bytes;
+                        break;
+                    }
+                    if (verify && !event.release) {
+#ifdef BOX_FANOUT
+                        size_t size = nestedslotboxmalloc_allocated_size(pool.head, offset);
+                        if (size < event.bytes || offset + size > arena_bytes) std::abort();
+#elif defined(BITMAP_REGIONS)
+                        if (pool.inspect(offset, false) != (event.bytes + 7u) / 8 * 8) std::abort();
+#endif
+                        payload(pool, offset, marker, event.bytes, false);
+                    }
+                    lengths[event.object] = event.release ? 0 : event.bytes;
+                    sample.released += event.release;
+                }
+                sample.finish = now();
+                barrier.wait();
+                barrier.wait();
+                if (*stop) {
+                    for (unsigned index = rank; index < objects; index += workers)
+                        if (lengths[index]) pool.release(offsets[index], lengths[index]);
+                    return;
+                }
+            }
+        }
+    };
+    struct sigaction action{};
+    action.sa_flags = SA_SIGINFO | SA_NOCLDSTOP | SA_RESTART;
+    action.sa_sigaction = [](int, siginfo_t *information, void *) {
+        if (information->si_code != CLD_EXITED || information->si_status)
+            _exit(128 + information->si_status);
+    };
+    if (sigaction(SIGCHLD, &action, nullptr)) std::abort();
+    run(1, workers, work, [&](Participants &participants) {
+        auto &barrier = participants.stages[0];
+        uint64_t elapsed = 0, released = 0, begin = 0, finish = 0;
+        unsigned failed = 0;
+        for (unsigned step = 0; step < phases * repeats; ++step) {
+            barrier.wait();
+            barrier.wait();
+            uint64_t earliest = UINT64_MAX, latest = 0;
+            for (unsigned rank = 0; rank < workers; ++rank) {
+                earliest = std::min(earliest, samples[rank].start);
+                latest = std::max(latest, samples[rank].finish);
+                if (samples[rank].failure) failed = samples[rank].failure;
+            }
+            if (step == 0) begin = earliest;
+            finish = latest;
+            elapsed += latest - earliest;
+            if (verify && !failed) {
+                std::vector<std::pair<uint64_t, unsigned>> intervals;
+                for (unsigned index = 0; index < objects; ++index)
+                    if (lengths[index]) intervals.emplace_back(offsets[index], lengths[index]);
+                std::sort(intervals.begin(), intervals.end());
+                for (size_t index = 1; index < intervals.size(); ++index)
+                    if (intervals[index - 1].first + intervals[index - 1].second > intervals[index].first)
+                        std::abort();
+                if ((step + 1) % phases == 0 && !intervals.empty()) std::abort();
+            }
+            *stop = failed != 0;
+            barrier.wait();
+            if (failed) break;
+        }
+        for (unsigned rank = 0; rank < workers; ++rank) released += samples[rank].released;
+        if (!failed && released != operations) std::abort();
+        std::printf("%lu,%lu,%lu,%u,%lu,%lu\n", elapsed, finish - begin, released, failed,
+                    latency && !failed ? percentile(delays, operations) : 0,
+                    latency && !failed ? percentile(delays + operations, operations) : 0);
+    });
+}

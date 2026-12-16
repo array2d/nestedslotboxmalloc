@@ -6,7 +6,7 @@ Nested Slot Boxes is a header-only C11 allocator for shared memory. The supplied
 
 The Head holds shared allocation state. The Body contains only application data. Pass a byte offset across processes even when each maps the Body at a different address. The application owns the data and decides when the last reader has finished. The allocator never moves live objects or reserves free space for a particular worker.
 
-[Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+[Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Dynamic tensors](benchmark/README.md#dynamic-tensor-allocation-and-release) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
 
 ## What happens when a few objects stay live?
 

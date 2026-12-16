@@ -10,6 +10,6 @@ Nested Slot Boxes divides a fixed range into equal slots. An object occupies a r
 \begin{enumerate}
 \item We derive a single-path crossover and a recursive test that can rule out a fanout even when the rounded bytes fit (Section~\ref{section:fanout}).
 \item We bound unusable free space within a box and explain how an offset protects a traversal while other workers retire empty boxes (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
-\item We compare seven fanouts on held-out repetitions, measure search work separately from elapsed time and contrast shared boxes with partitioned bitmaps and trees (Sections~\ref{section:choice} and~\ref{section:fanoutresults}).
+\item We compare seven fanouts with partitioned bitmaps and trees on held-out repetitions and on a decoder trace with local and remote releases (Sections~\ref{section:fanoutresults} and~\ref{section:tensorresults}).
 \item We isolate why a remote free can leave space unavailable by varying position information and allocation rights independently in a database replay (Sections~\ref{section:model} and~\ref{section:handoffresults}).
 \end{enumerate}
