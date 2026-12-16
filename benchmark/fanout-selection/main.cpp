@@ -1,6 +1,7 @@
 #include "../common/workload.hpp"
 #include <array>
 #include <csignal>
+#include <cinttypes>
 
 #ifdef COUNT_SEARCH
 extern "C" uint64_t search_totals[8];
@@ -8,10 +9,65 @@ extern "C" uint64_t search_totals[8];
 
 using Clock = std::chrono::steady_clock;
 
-static uint64_t now() {
+static inline uint64_t now() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
 
+#ifdef SINGLE_PATH
+int main(int count, char **arguments) {
+    if (count != 4) return 2;
+    size_t capacity = std::stoull(arguments[1]);
+    unsigned words = std::stoul(arguments[2]), iterations = std::stoul(arguments[3]);
+    cpu_set_t affinity;
+    CPU_ZERO(&affinity);
+    CPU_SET(0, &affinity);
+    if (sched_setaffinity(0, sizeof(affinity), &affinity)) std::abort();
+    arena_bytes = capacity;
+    Allocator pool;
+    pool.attach(0, 1, 0);
+    size_t span = 8;
+    while (span < capacity) span *= BOX_FANOUT;
+    size_t available = capacity;
+    while (span > BOX_FANOUT * 8) {
+        span /= BOX_FANOUT;
+        if (pool.allocate(available - span) != span) std::abort();
+        available = span;
+    }
+    for (unsigned slot = BOX_FANOUT; slot; --slot)
+        if (pool.allocate(8) != (slot - 1) * 8) std::abort();
+    if (nestedslotboxmalloc_allocate(pool.head, 8) != UINT64_MAX) std::abort();
+    size_t offset = 8 * (64 * ((BOX_FANOUT + 63) / 64 - words) + 1);
+    pool.release(offset, 8);
+    for (unsigned index = 0; index < 4096; ++index) {
+        if (pool.allocate(8) != offset) std::abort();
+        pool.release(offset, 8);
+    }
+#ifdef COUNT_SEARCH
+    std::memset(search_totals, 0, sizeof(search_totals));
+#else
+    uint64_t elapsed = 0;
+#endif
+    for (unsigned index = 0; index < iterations; ++index) {
+#ifndef COUNT_SEARCH
+        uint64_t start = now();
+#endif
+        uint64_t position = nestedslotboxmalloc_allocate(pool.head, 8);
+#ifndef COUNT_SEARCH
+        elapsed += now() - start;
+#endif
+        if (position != offset) std::abort();
+        pool.release(position, 8);
+    }
+#ifdef COUNT_SEARCH
+    for (unsigned index = 0; index < 8; ++index)
+        std::printf("%s%" PRIu64, index ? "," : "", search_totals[index]);
+    std::puts("");
+#else
+    std::printf("%" PRIu64 "\n", elapsed);
+#endif
+    return 0;
+}
+#else
 struct alignas(64) Sample {
     uint64_t start, finish, completed, failed_size;
     uint64_t search[8];
@@ -154,3 +210,4 @@ int main(int count, char **arguments) {
         }
     });
 }
+#endif

@@ -1,13 +1,58 @@
 \section{Evaluation}\label{section:evaluation}
 
+\subsection{When does one less descent pay?}\label{section:pathtest}
+
+\textit{[Measured]} The depth series at 32 slots yielded $\alpha=6.68$~ns per descent (inclusive quartiles 6.47--6.78). The scan series at 512 slots yielded $\beta=0.86$~ns per additional word position across both searches (0.80--1.04). All counted settings followed the intended path (Section~\ref{section:pathprotocol}).
+
+\textit{[Derived]} At 128~MiB the frozen slopes predict a 4.09~ns saving for a full scan at 256 versus 64 slots. \textit{[Measured]} The direction held in 18 of 21 rounds. The median saving was only 1.30~ns (1.10--1.63). Across the five held-out widths, median full-scan times were 82.95, 65.79, 73.20, 64.38 and 79.40~ns at 16, 64, 128, 256 and 1,024 slots respectively. We compute savings within rounds before taking medians.
+
+\paragraph{Where the model fails.}
+At 256 and 1,024 slots a hit on word four takes two descents and four words per search. Equation~\eqref{equation:difference} assigns them the same cost. \textit{[Measured]} Relative to 64 slots their median differences have opposite signs, $-1.30$ and $+1.52$~ns. At 1,024 slots the median first becomes positive at word three. The model predicts word nine. Even for a first-word hit, 128 and 64 slots differ by 6.51~ns at equal depth.
+
+\paragraph{A follow-up with a measured starting cost.}
+After observing this discrepancy we kept $\beta$ fixed and ran two new series. First we measured the median paired difference $D_N$ from 64 slots with $q=1$ for each width. We then repeated every validation setting in fresh processes. Each series used 21 rounds with the same protocol and new ordering seeds 54103 and 54104, respectively. The alternative prediction is
+\[
+ \Delta^{\mathrm{local}}_N(q)=D_N+(q-1)\beta.
+\]
+Here $D_N$ absorbs all first-word differences, including depth. This method requires measuring each candidate build.
+
+\textit{[Measured]} We evaluated both predictions on the second series, excluding first-word hits. Across the 19 remaining width and word combinations, the median absolute error fell from 6.72 to 1.13~ns. The number of correct signs rose from 13 to 19. At 1,024 slots $D_N=-1.09$~ns, giving a predicted change of sign between words two and three, as observed again (Figure~\ref{figure:crossover}). These settings share one machine and a 64-slot reference. The additional measurement captures a width-dependent cost. It cannot distinguish code generation from metadata layout. This diagnostic does not establish that the starting cost transfers to a new layout or predicts concurrent throughput.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.414cm,y=0.5700cm,font=\scriptsize]
+\foreach \tick/\name in {-2/-8,-1/-4,0/0,1/4,2/8,3/12,4/16}{
+  \draw[black!18] (1,\tick)--(16,\tick);
+  \node[left] at (1,\tick) {\name};
+}
+\draw[black!65] (1,0)--(16,0);
+\draw (1,4)--(1,-2)--(16,-2);
+\foreach \word in {1,4,8,12,16}
+  \node[below] at (\word,-2) {\word};
+\node[below=10pt] at (8.5,-2) {Words examined per search, $q$};
+\node[rotate=90] at (-1,1.0) {Difference from 64 slots (ns)};
+\draw[orange!75!black,thick,dashed] plot coordinates {(1,-1.6694) (2,-1.4536) (3,-1.2378) (4,-1.0221) (5,-0.8063) (6,-0.5906) (7,-0.3748) (8,-0.1591) (9,0.0567) (10,0.2725) (11,0.4882) (12,0.7040) (13,0.9197) (14,1.1355) (15,1.3512) (16,1.5670)};
+\draw[teal!75!black,very thick,dotted] plot coordinates {(1,-0.2716) (2,-0.0559) (3,0.1599) (4,0.3756) (5,0.5914) (6,0.8072) (7,1.0229) (8,1.2387) (9,1.4544) (10,1.6702) (11,1.8859) (12,2.1017) (13,2.3175) (14,2.5332) (15,2.7490) (16,2.9647)};
+\foreach \word/\low/\high in {1/-0.4121/-0.2509,2/-0.2885/-0.1736,3/0.1727/0.2794,4/0.2648/0.3719,5/0.7030/0.9656,6/1.0529/1.1951,7/1.2531/1.4070,8/1.4043/1.5687,9/1.6804/1.9478,10/1.8988/2.1181,11/2.1397/2.4122,12/2.2756/2.4592,13/2.5642/3.0834,14/2.7986/2.8941,15/3.0785/3.2106,16/3.2300/3.4276}
+  \draw[blue!70!black] (\word,\low)--(\word,\high);
+\draw[blue!70!black,thick] plot[mark=*,mark size=1.25pt] coordinates {(1,-0.3376) (2,-0.2501) (3,0.2014) (4,0.3365) (5,0.7815) (6,1.1220) (7,1.3599) (8,1.5209) (9,1.8042) (10,1.9484) (11,2.2329) (12,2.3938) (13,2.6500) (14,2.8590) (15,3.1431) (16,3.3422)};
+\draw[orange!75!black,thick,dashed] (1,4.7368)--(2,4.7368) node[right] {Depth};
+\draw[teal!75!black,very thick,dotted] (5.5,4.7368)--(6.5,4.7368) node[right] {First word};
+\draw[blue!70!black,thick] (11,4.7368)--(12,4.7368) node[right] {Measured};
+\end{tikzpicture}
+\caption{The first-word measurement predicts the observed crossover. \textit{[Measured]} For 1,024 slots we move the sole hole from the first to the last word in search order. Points and bars give median paired differences and inclusive quartiles over 21 rounds. Positive values mean slower allocation. \textit{[Derived]} The dashed line uses depth and scan cost. The dotted line substitutes the separately measured first-word difference.}
+\Description{In the follow-up replay the measured and first-word curves cross zero between words two and three. The depth model crosses between eight and nine.}
+\label{figure:crossover}
+\end{figure}
+
 \subsection{Which fanout wins on a fresh replay?}\label{section:fanoutresults}
 
-\textit{[Measured]} Each of the seven fanouts had the largest median validation rate on at least one of the 15 short cases. The 64-slot configuration led five, more than any other width. Equation~\eqref{equation:choice} chose the eventual leader in four cases, including three with one worker. With 16 workers on rotating mixed sizes, it chose 64 slots. That choice delivered 5.59 million replacements/s against 16.50 for 128 slots. A short calibration can select poorly even on a repeat of the same trace.
+\textit{[Measured]} In the original screen each of the seven fanouts led at least one of 15 short cases by median validation rate. The 64-slot configuration led five, more than any other width. Equation~\eqref{equation:choice} chose the eventual leader in four cases, including three with one worker. With 16 workers on rotating mixed sizes, it chose 64 slots. That choice delivered 5.59 million replacements/s against 16.50 for 128 slots. A short calibration can select poorly even on a repeat of the same trace.
 
 \paragraph{One build across cases.}
 \textit{[Derived]} To compare trace-specific and fixed choices, divide each validation rate by the highest validation rate on that case. This ratio uses a retrospective maximum, so it favors the observed leader. Each case receives equal weight.
 
-\textit{[Measured]} The three-run choice achieved a median ratio of 82.68\% across the screen, with a range of 33.88--100\%. Always using 64 slots gave 76.68\% (32.37--100\%). The fixed 256-slot choice reached 76.34\% (33.95--100\%). The medians favor 64 over 256 by only 0.34 percentage points. These are descriptions of the sampled trials. We do not establish a statistically unique best width.
+\textit{[Measured]} In the original screen, the three-run choice achieved a median ratio of 82.68\% across the screen, with a range of 33.88--100\%. Always using 64 slots gave 76.68\% (32.37--100\%). The fixed 256-slot choice reached 76.34\% (33.95--100\%). The medians favor 64 over 256 by only 0.34 percentage points. These are descriptions of the sampled trials. We do not establish a statistically unique best width.
 
 \begin{figure}[t]
 \centering
@@ -33,6 +78,49 @@
 \Description{From 64 to 1,024 slots the logical depth falls by one and the free-mask word count rises from 3.01 to 81.70 per replacement.}
 \label{figure:fanout}
 \end{figure}
+
+\paragraph{Ten independent repetitions of the selection protocol.}
+\textit{[Measured]} Table~\ref{table:repetitions} summarizes the fresh blocks. All 7,350 box timing trials finished. The selected width led validation in 40 of 150 comparisons (one to five matches per block). Always choosing 64 slots also identified 40 leaders. No width led more than six blocks for any one case. On stable mixed replacement with eight processes, 64 slots delivered 22.31 [20.28, 24.13] million replacements/s across block medians. The original four validation trials gave 12.79 [4.07, 23.12]. Even at the same process count, a single short run can give a different ranking.
+
+\begin{table*}[t]
+\caption{No width led more than six of ten blocks in any case. \textit{[Measured]} Millions of replacements/s by slots per box. Each cell is the median of ten block medians on the four validation rounds. Bold marks the largest unrounded value in a row. The last two columns count blocks led by the fixed widths out of ten. Rows group traces alphabetically and increase process count within each group.}
+\label{table:repetitions}
+\centering\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & & \multicolumn{7}{c}{Slots per box, increasing} & \multicolumn{2}{c}{Blocks led}\\
+\cmidrule(lr){3-9}\cmidrule(l){10-11}
+Trace & Processes & 16 & 32 & 64 & 128 & 256 & 512 & 1024 & 64 & 256\\
+\midrule
+Boundary & 1 & 1.72 & \textbf{6.78} & 6.78 & 2.99 & 1.57 & 2.03 & 1.76 & 4 & 0\\
+ & 8 & 5.62 & \textbf{14.79} & 11.04 & 7.85 & 6.55 & 10.81 & 13.89 & 0 & 0\\
+ & 16 & 7.97 & 13.42 & 13.06 & 6.14 & 9.51 & \textbf{15.53} & 15.31 & 1 & 0\\
+\addlinespace[2pt]
+Fixed 600 & 1 & 6.82 & \textbf{8.91} & 7.76 & 1.35 & 8.33 & 7.28 & 7.02 & 3 & 1\\
+ & 8 & 19.53 & 18.98 & \textbf{25.51} & 6.85 & 22.72 & 22.86 & 17.79 & 5 & 0\\
+ & 16 & 19.11 & 20.24 & \textbf{22.85} & 7.15 & 17.62 & 21.16 & 21.05 & 5 & 0\\
+\addlinespace[2pt]
+Rotating & 1 & 6.75 & 3.75 & 6.00 & \textbf{6.91} & 5.44 & 1.88 & 1.13 & 1 & 0\\
+ & 8 & 7.66 & 9.14 & 11.77 & 11.87 & \textbf{12.54} & 6.08 & 7.26 & 4 & 2\\
+ & 16 & 9.03 & 8.02 & 10.60 & \textbf{12.15} & 9.74 & 5.64 & 8.55 & 2 & 1\\
+\addlinespace[2pt]
+Stable & 1 & 8.26 & 7.76 & \textbf{9.79} & 8.23 & 7.37 & 8.42 & 6.50 & 5 & 2\\
+ & 8 & 15.93 & 21.00 & \textbf{22.31} & 19.94 & 20.31 & 20.01 & 20.59 & 3 & 1\\
+ & 16 & 15.53 & \textbf{16.46} & 11.96 & 15.16 & 14.62 & 12.65 & 14.55 & 2 & 2\\
+\addlinespace[2pt]
+Tensor & 1 & \textbf{8.34} & 6.94 & 7.93 & 6.51 & 7.26 & 4.34 & 4.57 & 5 & 1\\
+ & 8 & 2.66 & 2.25 & 1.81 & 2.37 & 1.89 & 1.68 & \textbf{2.87} & 0 & 0\\
+ & 16 & 1.63 & 1.71 & 1.40 & \textbf{2.26} & 1.54 & 1.37 & 1.64 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{What does selection gain?}
+\textit{[Measured]} Against fixed 64, the selected width won 51 comparisons, tied 53 by choosing 64 and lost 46. The median across blocks of the geometric change was $-0.004\%$ (range $-14.63$ to $+15.57\%$, 95\% block bootstrap interval $-5.00$ to $+8.22\%$). Against fixed 256 the counts were 95, 14 and 41. The median change was $+25.65\%$ (range $+11.59$ to $+32.48\%$, interval $+14.66$ to $+31.09\%$). Taking the median case change in each block instead yielded medians across blocks of 0 and $+12.96\%$, respectively. We find no clear gain over the 64-slot default even before charging for calibration.
+
+\paragraph{Completion outside the seven widths.}
+\textit{[Measured]} The screen scheduled 30,450 timing trials across the 29 configurations. Verification excluded 350 trials after three allocation failures of the 32-region bitmap on tensors and two abnormal exits of nOS-V at 16 processes. Another 210 exceeded the nOS-V size limit. One 16-process Lightning tensor trial timed out. The remaining 29,889 completed.
 
 \paragraph{Where the extra work occurs.}
 \textit{[Measured]} In Figure~\ref{figure:fanout}, the 64-slot configuration examined 2.12 candidate runs and 3.01 free-mask words per replacement. At 1,024 slots those counts rose to 5.11 and 81.70, while internal boxes visited fell from 3.81 to 2.00. Median rates fell from 15.23 to 7.89 million/s. Holding lengths stable reversed the rate ordering (12.79 versus 22.07 million/s). The respective stable interquartile ranges were 4.07--23.12 and 21.60--22.71. The counters identify work done, not elapsed cycles attributable to each operation.
@@ -91,6 +179,9 @@ Boxes 64 & 16.30 & 19.51 & 8.99 [2.88, 15.58] & 13.92 & 4.86 & 11.28 & 9.62 & 1.
 
 \paragraph{A rotation can exhaust contiguous runs.}
 \textit{[Measured]} All six flat configurations failed at least one run of each sustained rotation. In a separate deterministic replay, a single worker visited objects in increasing order. At the first failure we reconstructed both masks from all remaining intervals and checked every bit. At the 64~MiB target all six failed in epoch six with 67,003,136 bytes free. At 96~MiB they failed in epoch three or four with over 33 million bytes free. In all twelve cases the longest region-local run measured 4,072--4,088 bytes for a 4,096-byte request. This explains the serial failures. The concurrent traces can visit different states.
+
+\paragraph{What did the packing bound exclude?}
+\textit{[Derived]} For the requested histograms at epoch boundaries, 15 short, four pressure and two wide cases each give seven width checks. All 147 target histograms fit by rounded byte count and none was excluded by Equation~\eqref{equation:packing}, including the reserved high tail. The bound adds information in the constructed 17-pair example of Section~\ref{section:fanout}. It does not diagnose failures on these replay histograms.
 
 \paragraph{Tree height cannot establish feasibility.}
 \textit{[Measured]} At 96~MiB all seven widths completed the stable workload. When sizes rotated, 16-, 32- and 1,024-slot boxes failed even though their respective rounded totals were 116.62, 100.72 and 96.02~MiB and none violated the necessary packing bound. At 64~MiB the calibration chose 256 slots, while 128 led validation. At 96~MiB those choices reversed. Both widths completed both traces. Fitting and ranking are distinct decisions.
@@ -167,7 +258,7 @@ For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.30
 
 \textit{[Theoretical test]} How far can the offset calculation reach without mapping a Body? For $N=2^b$ and a 64-bit byte count, $B_K=2^{3+bK}$ gives $K_{\max}=\lfloor60/b\rfloor$. At $N=64$ the last four depths represent 32~TiB, 2~PiB, 128~PiB and 8~EiB. Two dense bits per eight bytes would require $B_K/32$ bytes, or 256~PiB at the last depth. This storage cost is derived.
 
-We ran the allocator on the Apple M4 with a shared 4~MiB Head pool plus 2,984 prefix bytes. We never mapped or accessed a Body. At each level A holds the first $N-1$ slots as a single object and descends into the last slot. With $K+1$ objects covering the range, the next eight-byte request must fail. B frees the highest eight bytes. C must recover the same offset and repeats the release and allocation 32,768 times. C then releases every object. A checks reclamation by filling the root with two complementary runs.
+We ran the allocator on the Apple M4 with a shared 4~MiB Head pool plus 2,984 prefix bytes. We never mapped or accessed a Body. At each level A first reserves the last slot, then fills the preceding $N-1$ slots with one object. If the last slot exceeds eight bytes, A frees it and descends into it. At the leaf A keeps both objects. With $K+1$ objects covering the range, the next eight-byte request must fail. B frees the highest eight bytes. C must recover the same offset and repeats the release and allocation 32,768 times. C then releases every object. A checks reclamation by filling the root with two complementary runs.
 
 \textit{[Theoretical test result]} All 64 legal fanout--depth combinations passed three times for each of two index widths (384 trials). Four widths ($16,32,64,1024$) reached $2^{63}-8$ as the highest start. The others reached 512~PiB minus eight bytes ($128,256$) or 128~PiB minus eight bytes ($512$). This exercises one sparse path. It establishes neither dense Head capacity nor physical memory or device performance. We exclude these trials from allocator rankings.
 

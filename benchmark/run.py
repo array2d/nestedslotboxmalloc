@@ -59,7 +59,9 @@ fanout_columns = ("epoch failed_request_bytes replacement_p99_nanoseconds alloca
                   "box_visits candidate_checks bitmap_words busy_locks child_links placement_passes "
                   "pool_failures open_children").split()
 tensor_questions = ("owner-capacity", "tensor-events", "dynamic-tensor")
-additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation", *tensor_questions)
+validation_questions = ("fanout-repetition", "fanout-path")
+additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation",
+                        *tensor_questions, *validation_questions)
 additional_columns = fanout_columns + (
     "logical_body_bytes head_bytes highest_offset record_index_bits dense_records dense_record_header_bytes dense_pool_bytes "
     "dense_indexable dense_head_bytes dense_objects short_pool_objects free_bytes longest_run_bytes").split()
@@ -171,12 +173,19 @@ def check(path):
             raise ValueError(question)
         diagnostics = fanout.validate_bitmap(csv.DictReader(records, fieldnames=header))
         events, trials = import_module("dynamic-tensor.run").check(sections)
+        counts = []
+        for expected, validate_section in zip(validation_questions, (fanout.validate_repetitions, fanout.validate_path)):
+            question, records = next(sections)
+            if question != expected:
+                raise ValueError(question)
+            counts.append(validate_section(csv.DictReader(records, fieldnames=header)))
         if next(sections, None) is not None:
             raise ValueError("Unexpected observations")
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
           f"{concurrent} handoff, {archived} archived, {epochs} fanout observations, "
           f"{theoretical} theoretical Head-only trials, {diagnostics} serial bitmap diagnostics, "
-          f"360 ownership observations, {events} decoder events and {trials} tensor trials")
+          f"360 ownership observations, {events} decoder events, {trials} tensor trials, "
+          f"{counts[0]} fanout repeat trials and {counts[1]} direct-path observations")
 
 
 def executable(question, execution, allocator):

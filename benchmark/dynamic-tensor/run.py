@@ -373,12 +373,14 @@ def assemble():
         writer = csv.DictWriter(output, fieldnames=benchmark.header, lineterminator="\n")
         writer.writeheader()
         for row in csv.DictReader(original):
-            if row["question"] not in ("tensor-events", "dynamic-tensor"):
+            if row["question"] not in ("tensor-events", "dynamic-tensor", *benchmark.validation_questions):
                 writer.writerow(row)
         for index, entry in enumerate(read_capture(), 1):
             writer.writerow(event_row(index, *entry))
         with (build / "trials.csv").open() as observations:
             writer.writerows(csv.DictReader(observations))
+        original.seek(0)
+        writer.writerows(row for row in csv.DictReader(original) if row["question"] in benchmark.validation_questions)
     benchmark.check(destination)
 
 

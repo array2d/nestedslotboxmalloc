@@ -14,8 +14,7 @@
 \begin{abstract}
 How wide should a bitmap tree be when processes replace each other's objects in a fixed shared arena?
 Nested Slot Boxes stores objects and child boxes in the same slot hierarchy, letting us vary fanout and test whether live objects can fit before measuring search cost.
-\textit{[Measured]} On a 128~MiB usable range, every one of seven fanouts led at least one of 15 short workloads by median validation throughput, while a three-trial selection rule recovered the leader in only four.
-At eight processes, widening from 64 to 1,024 slots reduced the logical depth from four to three but raised mean free-mask words examined per rotating replacement from 3.01 to 81.70 in the median counted trial.
+\textit{[Measured]} On a single admissible path in 128~MiB, the measured saving from widening 64 slots to 256 was 1.30~ns against a 4.09~ns prediction. Across ten fresh blocks of 15 short workloads, three-trial calibration matched the validation leader 40 times in 150 attempts, as often as fixed 64, with no clear throughput gain over that default.
 \end{abstract}
 \keywords{shared memory, bitmap search, fanout, external fragmentation, remote release}
 \maketitle
