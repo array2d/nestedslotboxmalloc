@@ -9,14 +9,41 @@
 \paragraph{Where the model fails.}
 At 256 and 1,024 slots a hit on word four takes two descents and four words per search. Equation~\eqref{equation:difference} assigns them the same cost. \textit{[Measured]} Relative to 64 slots their median differences have opposite signs, $-1.30$ and $+1.52$~ns. At 1,024 slots the median first becomes positive at word three. The model predicts word nine. Even for a first-word hit, 128 and 64 slots differ by 6.51~ns at equal depth.
 
-\paragraph{A follow-up with a measured starting cost.}
-After observing this discrepancy we kept $\beta$ fixed and ran two new series. First we measured the median paired difference $D_N$ from 64 slots with $q=1$ for each width. We then repeated every validation setting in fresh processes. Each series used 21 rounds with the same protocol and new ordering seeds 54103 and 54104, respectively. The alternative prediction is
-\[
- \Delta^{\mathrm{local}}_N(q)=D_N+(q-1)\beta.
-\]
-Here $D_N$ absorbs all first-word differences, including depth. This method requires measuring each candidate build.
+\paragraph{How much does the scan slope add?}
+After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting cost for each build. Let $t_{N,q,j}$ denote mean allocation time in round $j$. For a first-word hit we measured a paired baseline on 21 new rounds (seed 54103). We then predicted costs in a separate 21-round series (seed 54104) using either the baseline alone or the baseline plus the original scan increment.
+\begin{equation}\label{equation:localpath}
+\begin{aligned}
+ b_N&=\operatorname{median}_j(t_{N,1,j}-t_{64,1,j}),\\
+ \widehat\Delta_N^{\,0}(q)&=b_N,\qquad
+ \widehat\Delta_N^{\,1}(q)=b_N+(q-1)\beta .
+\end{aligned}
+\end{equation}
+Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. Each setting has equal weight. The slope-free control is a post hoc comparison.
 
-\textit{[Measured]} We evaluated both predictions on the second series, excluding first-word hits. Across the 19 remaining width and word combinations, the median absolute error fell from 6.72 to 1.13~ns. The number of correct signs rose from 13 to 19. At 1,024 slots $D_N=-1.09$~ns, giving a predicted change of sign between words two and three, as observed again (Figure~\ref{figure:crossover}). These settings share one machine and a 64-slot reference. The additional measurement captures a width-dependent cost. It cannot distinguish code generation from metadata layout. This diagnostic does not establish that the starting cost transfers to a new layout or predicts concurrent throughput.
+\begin{table}[t]
+\caption{The scan increment reduced error only on Intel. \textit{[Measured]} Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The last row pools positions within each host.}
+\label{table:patherrors}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{Intel i9-9900KF} & \multicolumn{3}{c}{Apple M4}\\
+\cmidrule(lr){3-5}\cmidrule(l){6-8}
+$N$ & Hits & Depth & First & Both & Depth & First & Both\\
+\midrule
+128 & 1 & 6.449 & 0.776 & 0.087 & 2.580 & 0.273 & 0.358\\
+256 & 3 & 2.881 & 1.501 & 0.240 & 1.590 & 0.371 & 0.484\\
+1024 & 15 & 6.850 & 8.303 & 1.259 & 1.680 & 0.244 & 0.425\\
+\midrule
+All & 19 & 6.720 & 6.526 & 1.129 & 1.618 & 0.258 & 0.456\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} On Intel, depth, the baseline alone and the baseline plus scan cost predicted the direction in 13, 5 and 19 of 19 settings. At 128 slots every position was slower than 64 slots. At 256 all were faster. At 1,024 slots, $b_N=-1.09$~ns and the last predictor crossed zero between words two and three, as observed (Figure~\ref{figure:crossover}). Fifteen settings come from that one width. All share the 64-slot reference.
+
+\paragraph{A second processor.}
+\textit{[Measured]} On the M4 we measured 2.025~ns per descent (inclusive quartiles 1.763--2.144) and 0.085~ns per additional word position (0.034--0.168). For a full 256-slot scan the predicted saving was 1.77~ns. The first validation gave 0.05~ns ($-0.46$ to $+0.40$), with 11 of 21 rounds favoring 256. In the independent confirmation all three predictors got 10 of 19 signs right. At 1,024 slots words 5--7 were slower by median difference and words 8--10 faster again. No single crossover describes those observations. Using the Intel slope with M4 baselines raised median error to 5.040~ns. Even the locally fitted slope increased error over the baseline alone (Table~\ref{table:patherrors}). These tests isolate one hot path and do not predict concurrent throughput.
 
 \begin{figure}[t]
 \centering
@@ -37,11 +64,11 @@ Here $D_N$ absorbs all first-word differences, including depth. This method requ
   \draw[blue!70!black] (\word,\low)--(\word,\high);
 \draw[blue!70!black,thick] plot[mark=*,mark size=1.25pt] coordinates {(1,-0.3376) (2,-0.2501) (3,0.2014) (4,0.3365) (5,0.7815) (6,1.1220) (7,1.3599) (8,1.5209) (9,1.8042) (10,1.9484) (11,2.2329) (12,2.3938) (13,2.6500) (14,2.8590) (15,3.1431) (16,3.3422)};
 \draw[orange!75!black,thick,dashed] (1,4.7368)--(2,4.7368) node[right] {Depth};
-\draw[teal!75!black,very thick,dotted] (5.5,4.7368)--(6.5,4.7368) node[right] {First word};
+\draw[teal!75!black,very thick,dotted] (5.5,4.7368)--(6.5,4.7368) node[right] {Both};
 \draw[blue!70!black,thick] (11,4.7368)--(12,4.7368) node[right] {Measured};
 \end{tikzpicture}
-\caption{The first-word measurement predicts the observed crossover. \textit{[Measured]} For 1,024 slots we move the sole hole from the first to the last word in search order. Points and bars give median paired differences and inclusive quartiles over 21 rounds. Positive values mean slower allocation. \textit{[Derived]} The dashed line uses depth and scan cost. The dotted line substitutes the separately measured first-word difference.}
-\Description{In the follow-up replay the measured and first-word curves cross zero between words two and three. The depth model crosses between eight and nine.}
+\caption{On Intel the baseline plus scan cost predicts the crossover. \textit{[Measured]} For 1,024 slots we move the sole hole from the first to the last word in search order. Points and bars give median paired differences and inclusive quartiles over 21 rounds. Positive values mean slower allocation. \textit{[Derived]} The dashed line uses depth and scan cost. The dotted line adds the scan increment to the measured first-word difference.}
+\Description{In the follow-up replay the measured and baseline-plus-scan curves cross zero between words two and three. The depth model crosses between eight and nine.}
 \label{figure:crossover}
 \end{figure}
 
@@ -123,65 +150,67 @@ Tensor & 1 & \textbf{8.34} & 6.94 & 7.93 & 6.51 & 7.26 & 4.34 & 4.57 & 5 & 1\\
 \textit{[Measured]} The screen scheduled 30,450 timing trials across the 29 configurations. Verification excluded 350 trials after three allocation failures of the 32-region bitmap on tensors and two abnormal exits of nOS-V at 16 processes. Another 210 exceeded the nOS-V size limit. One 16-process Lightning tensor trial timed out. The remaining 29,889 completed.
 
 \paragraph{Where the extra work occurs.}
-\textit{[Measured]} In Figure~\ref{figure:fanout}, the 64-slot configuration examined 2.12 candidate runs and 3.01 free-mask words per replacement. At 1,024 slots those counts rose to 5.11 and 81.70, while internal boxes visited fell from 3.81 to 2.00. Median rates fell from 15.23 to 7.89 million/s. Holding lengths stable reversed the rate ordering (12.79 versus 22.07 million/s). The respective stable interquartile ranges were 4.07--23.12 and 21.60--22.71. The counters identify work done, not elapsed cycles attributable to each operation.
+\textit{[Measured]} In the original screen (Figure~\ref{figure:fanout}), the 64-slot configuration examined 2.12 candidate runs and 3.01 free-mask words per replacement. At 1,024 slots those counts rose to 5.11 and 81.70, while internal boxes visited fell from 3.81 to 2.00. Median rates fell from 15.23 to 7.89 million/s. Holding lengths stable reversed the rate ordering (12.79 versus 22.07 million/s). The respective stable interquartile ranges were 4.07--23.12 and 21.60--22.71. The counters identify work done, not elapsed cycles attributable to each operation.
 
 \paragraph{A zero count can hide search.}
 \textit{[Measured]} In the fixed 600-byte screen with eight workers, 128-slot boxes averaged 126.89 open-child probes per replacement in the median trial, yet fewer than 0.01 candidate run checks. Each fresh leaf holds one such object in 75 slots. Its remaining 53 slots cannot serve a second. The prefix test rejects these leaves before the run search, but the traversal still visits their entrances. Median replacement throughput was 7.00 million/s at 128 slots and 24.29 at 64. Counting only words in the run search would miss this difference.
 
 \begin{table*}[t]
-\caption{A short lead can disappear under pressure. \textit{[Measured]} Millions of replacements/s with eight workers, median of trials 4--7. Rows within each group follow decreasing short rotating rate, with inclusive quartiles in brackets. Fixed, stable, rotating, boundary and tensor are short traces. The next two columns rotate 64 or 96~MiB of requests. Wide uses an 8~GiB arena. Numbers after names denote slots for boxes and regions for trees and bitmaps. F indicates allocation failure, X an abnormal exit, T a 30-second timeout and U an unsupported size. We withhold the rate if any scheduled run fails.}
+\caption{Cxlalloc led the complete process comparisons. \textit{[Measured]} Rows within each mode descend by the median paired throughput ratio to 64-slot boxes across all 15 short cases, with 95\% block intervals. Done counts completed trials out of 1,050. Pairs counts complete validation sets out of 150. Incomplete configurations follow alphabetically without a ratio. The five short rates are medians of ten block medians at eight workers, in millions of replacements/s. The last three rates use the separate eight-worker pressure and wide trials (median of runs 4--7). Numbers after names count slots or regions. F marks allocation failure, X an unsuccessful exit, T a timeout and U an unsupported size.}
 \label{table:comparison}
-\centering\small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lrrrrrrrr@{}}
+\centering\footnotesize
+\setlength{\tabcolsep}{2.7pt}
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
 \toprule
-Implementation & Fixed & Stable & Rotating $\downarrow$ [Q1, Q3] & Boundary & Tensor & 64 MiB & 96 MiB & Wide\\
+ & \multicolumn{3}{c}{All short cases} & \multicolumn{5}{c}{Short rates, eight workers} & \multicolumn{3}{c}{Separate trials}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-9}\cmidrule(l){10-12}
+Implementation & Ratio $\downarrow$ [95\% interval] & Done & Pairs & Fixed & Stable & Rotating & Boundary & Tensor & 64 MiB & 96 MiB & Wide\\
 \midrule
-\multicolumn{9}{@{}l}{\emph{Separate processes}}\\
-Cxlalloc & 58.22 & 55.81 & 42.58 [32.94, 47.26] & 46.23 & 0.20 & 123.92 & 126.16 & 0.17\\
-nOS-V & 25.81 & 22.99 & 20.85 [16.81, 23.95] & 21.58 & U & X & X & U\\
-Bitmap 32 & 27.72 & 25.66 & 17.87 [14.54, 18.72] & 22.16 & F & F & F & F\\
-Boxes 64 & 24.29 & 12.79 & 15.23 [10.56, 17.31] & 11.81 & 1.01 & 10.77 & 9.53 & 2.57\\
-Boxes 128 & 7.00 & 10.37 & 14.35 [10.82, 15.42] & 8.50 & 2.36 & 13.96 & 12.69 & 1.93\\
-Boxes 256 & 18.54 & 21.17 & 12.59 [10.52, 13.33] & 5.34 & 1.19 & 13.52 & 14.76 & 1.09\\
-Boxes 1024 & 16.50 & 22.07 & 7.89 [6.05, 8.76] & 15.72 & 2.18 & 1.16 & F & 1.14\\
-Boxes 512 & 12.90 & 19.89 & 7.05 [6.75, 7.63] & 12.21 & 2.73 & 3.57 & 2.87 & 0.85\\
-Boxes 32 & 12.52 & 19.34 & 5.34 [1.98, 9.31] & 9.64 & 1.85 & 3.27 & F & 0.77\\
-Boost trees 16 & 6.89 & 7.65 & 5.11 [3.60, 5.77] & 6.13 & 0.75 & 5.89 & 6.16 & F\\
-Boost trees 32 & 13.71 & 13.09 & 5.06 [3.44, 6.10] & 8.76 & 0.91 & 8.86 & 8.18 & F\\
-Lightning & 4.25 & 3.62 & 4.01 [3.12, 4.61] & 4.75 & 0.19 & X & X & X\\
-Boxes 16 & 19.07 & 14.73 & 3.46 [2.26, 6.69] & 5.91 & 2.38 & 8.88 & F & 0.95\\
-Bitmap 8 & 11.02 & 9.48 & 3.22 [0.88, 5.60] & 7.70 & 0.09 & F & F & F\\
-Boost trees 8 & 6.79 & 4.96 & 2.28 [1.22, 3.41] & 4.09 & 0.19 & 3.68 & 3.71 & F\\
-Bitmap 16 & 18.24 & 18.04 & 1.77 [1.74, 3.96] & 12.42 & 0.24 & F & F & F\\
-Boost trees 4 & 2.48 & 3.66 & 1.73 [1.32, 1.94] & 2.37 & 0.13 & 2.15 & 2.17 & 0.35\\
-Bitmap 4 & 5.14 & 4.33 & 1.27 [0.37, 2.21] & 3.23 & 0.03 & F & F & F\\
-Boost trees 2 & 1.86 & 2.09 & 0.94 [0.56, 1.32] & 1.69 & 0.19 & 1.36 & 1.52 & 0.16\\
-Binary buddy & 0.82 & 0.59 & 0.90 [0.83, 0.95] & 0.94 & 0.22 & 0.83 & 0.81 & 0.07\\
-Boost tree & 0.76 & 0.84 & 0.81 [0.51, 1.00] & 1.02 & 0.16 & 0.76 & 0.98 & 0.09\\
-Bitmap 2 & 3.86 & 2.01 & 0.80 [0.34, 1.23] & 1.45 & 0.01 & F & F & F\\
-Boost sequential & 3.36 & 0.81 & 0.46 [0.37, 0.51] & 0.68 & 0.11 & T & T & 0.13\\
-Bitmap 1 & 2.46 & 1.63 & 0.41 [0.31, 0.49] & 1.34 & 0.02 & F & F & F\\
+\multicolumn{12}{@{}l}{\emph{Separate processes}}\\
+Cxlalloc & 1.684 [1.625, 1.798] & 1050 & 150 & 51.18 & 53.58 & 39.64 & 53.81 & 0.43 & 123.92 & 126.16 & 0.17\\
+Boxes 64 & 1.000 [1.000, 1.000] & 1050 & 150 & 25.51 & 22.31 & 11.77 & 11.04 & 1.81 & 10.77 & 9.53 & 2.57\\
+Boxes 32 & 0.929 [0.859, 0.994] & 1050 & 150 & 18.98 & 21.00 & 9.14 & 14.79 & 2.25 & 3.27 & F & 0.77\\
+Boxes 16 & 0.804 [0.745, 0.834] & 1050 & 150 & 19.53 & 15.93 & 7.66 & 5.62 & 2.66 & 8.88 & F & 0.95\\
+Boxes 256 & 0.796 [0.776, 0.874] & 1050 & 150 & 22.72 & 20.31 & 12.54 & 6.55 & 1.89 & 13.52 & 14.76 & 1.09\\
+Boxes 1024 & 0.719 [0.688, 0.765] & 1050 & 150 & 17.79 & 20.59 & 7.26 & 13.89 & 2.87 & 1.16 & F & 1.14\\
+Boxes 512 & 0.712 [0.686, 0.812] & 1050 & 150 & 22.86 & 20.01 & 6.08 & 10.81 & 1.68 & 3.57 & 2.87 & 0.85\\
+Boxes 128 & 0.707 [0.657, 0.748] & 1050 & 150 & 6.85 & 19.94 & 11.87 & 7.85 & 2.37 & 13.96 & 12.69 & 1.93\\
+Boost trees 32 & 0.531 [0.503, 0.550] & 1050 & 150 & 16.03 & 14.35 & 6.32 & 9.59 & 1.10 & 8.86 & 8.18 & F\\
+Bitmap 16 & 0.426 [0.409, 0.456] & 1050 & 150 & 19.76 & 18.15 & 8.37 & 13.27 & 0.18 & F & F & F\\
+Boost trees 16 & 0.381 [0.366, 0.414] & 1050 & 150 & 10.29 & 9.96 & 3.37 & 6.50 & 0.67 & 5.89 & 6.16 & F\\
+Boost trees 8 & 0.298 [0.274, 0.312] & 1050 & 150 & 5.98 & 6.11 & 3.00 & 3.91 & 0.27 & 3.68 & 3.71 & F\\
+Bitmap 8 & 0.247 [0.238, 0.273] & 1050 & 150 & 10.01 & 9.54 & 4.78 & 8.30 & 0.04 & F & F & F\\
+Boost trees 4 & 0.201 [0.185, 0.213] & 1050 & 150 & 3.94 & 3.55 & 1.95 & 2.56 & 0.23 & 2.15 & 2.17 & 0.35\\
+Boost sequential & 0.163 [0.155, 0.181] & 1050 & 150 & 3.01 & 0.77 & 0.67 & 0.86 & 0.10 & T & T & 0.13\\
+Boost trees 2 & 0.146 [0.139, 0.159] & 1050 & 150 & 2.05 & 2.12 & 1.37 & 1.52 & 0.16 & 1.36 & 1.52 & 0.16\\
+Bitmap 4 & 0.138 [0.131, 0.152] & 1050 & 150 & 6.64 & 4.79 & 1.79 & 4.05 & 0.03 & F & F & F\\
+Boost tree & 0.111 [0.104, 0.123] & 1050 & 150 & 1.00 & 1.00 & 0.85 & 0.85 & 0.09 & 0.76 & 0.98 & 0.09\\
+Bitmap 2 & 0.091 [0.083, 0.104] & 1050 & 150 & 3.94 & 3.38 & 0.92 & 2.17 & 0.02 & F & F & F\\
+Binary buddy & 0.080 [0.076, 0.087] & 1050 & 150 & 0.81 & 0.83 & 0.78 & 0.76 & 0.13 & 0.83 & 0.81 & 0.07\\
+Bitmap 1 & 0.054 [0.052, 0.058] & 1050 & 150 & 2.23 & 2.11 & 0.48 & 1.01 & 0.005 & F & F & F\\
+Bitmap 32 & -- & 840 & 120 & 23.52 & 28.65 & 16.03 & 22.21 & F & F & F & F\\
+Lightning & -- & 1049 & 149 & 4.32 & 4.06 & 3.93 & 4.19 & 0.19 & X & X & X\\
+nOS-V & -- & 700 & 100 & 20.26 & 22.43 & 18.43 & 23.62 & U & X & X & U\\
 \midrule
-\multicolumn{9}{@{}l}{\emph{Threads in one process}}\\
-jemalloc & 127.05 & 131.49 & 77.75 [47.77, 125.19] & 134.57 & 0.70 & 624.34 & 427.30 & 0.64\\
-TCMalloc & 152.15 & 104.85 & 71.88 [41.91, 99.38] & 61.71 & 0.42 & 240.74 & 196.75 & 0.14\\
-mimalloc & 71.15 & 51.92 & 49.42 [25.41, 75.14] & 37.23 & 0.11 & 56.44 & 64.12 & 0.03\\
-glibc malloc & 79.99 & 14.11 & 29.86 [27.98, 30.01] & 104.50 & 0.29 & 42.24 & 45.17 & 0.28\\
-Boxes 64 & 16.30 & 19.51 & 8.99 [2.88, 15.58] & 13.92 & 4.86 & 11.28 & 9.62 & 1.23\\
+\multicolumn{12}{@{}l}{\emph{Threads in one process}}\\
+TCMalloc & 5.392 [4.809, 6.391] & 1050 & 150 & 121.29 & 128.87 & 101.39 & 124.61 & 1.02 & 240.74 & 196.75 & 0.14\\
+jemalloc & 5.242 [4.650, 5.979] & 1050 & 150 & 166.78 & 142.02 & 124.64 & 127.97 & 2.01 & 624.34 & 427.30 & 0.64\\
+glibc malloc & 1.992 [1.881, 2.115] & 1050 & 150 & 138.33 & 27.80 & 22.25 & 124.28 & 0.50 & 42.24 & 45.17 & 0.28\\
+mimalloc & 1.668 [1.568, 1.869] & 1050 & 150 & 64.55 & 72.59 & 53.95 & 43.36 & 0.13 & 56.44 & 64.12 & 0.03\\
+Boxes 64 & 1.000 [1.000, 1.000] & 1050 & 150 & 25.05 & 21.98 & 10.83 & 12.73 & 2.70 & 11.28 & 9.62 & 1.23\\
 \bottomrule
 \end{tabular}
 \end{table*}
 
 \subsection{When does a flat index suffice?}
 
-\textit{[Measured]} Table~\ref{table:comparison} compares 24 process configurations and five thread controls. On the short rotating trace, 32 flat regions delivered 17.87 million replacements/s versus 15.23 for 64-slot boxes. Their interquartile ranges overlap. Cxlalloc recorded 42.58 million/s and retained the largest median process rate at both pressure targets. Its policy allows private reuse and growth beyond the initial size. These rates compare implementations under the same request sequence and worker count. They do not establish equal capacity or ownership.
+\textit{[Measured]} Table~\ref{table:comparison} compares all 29 configurations in the same ten blocks. At eight processes, 32 flat regions delivered 16.03 [11.90, 17.32] million replacements/s on short rotation versus 11.77 [7.86, 15.48] for 64-slot boxes. The flat configuration failed tensor verification and has no overall ratio. Among complete process configurations the highest median ratio belonged to Cxlalloc at 1.684 [1.625, 1.798]. It also led at both pressure targets in the separate rotation experiment. Cxlalloc permits private reuse and growth beyond the initial size. A throughput ratio at matched demand cannot establish equal capacity or ownership.
 
 \paragraph{A rotation can exhaust contiguous runs.}
 \textit{[Measured]} All six flat configurations failed at least one run of each sustained rotation. In a separate deterministic replay, a single worker visited objects in increasing order. At the first failure we reconstructed both masks from all remaining intervals and checked every bit. At the 64~MiB target all six failed in epoch six with 67,003,136 bytes free. At 96~MiB they failed in epoch three or four with over 33 million bytes free. In all twelve cases the longest region-local run measured 4,072--4,088 bytes for a 4,096-byte request. This explains the serial failures. The concurrent traces can visit different states.
 
 \paragraph{What did the packing bound exclude?}
-\textit{[Derived]} For the requested histograms at epoch boundaries, 15 short, four pressure and two wide cases each give seven width checks. All 147 target histograms fit by rounded byte count and none was excluded by Equation~\eqref{equation:packing}, including the reserved high tail. The bound adds information in the constructed 17-pair example of Section~\ref{section:fanout}. It does not diagnose failures on these replay histograms.
+\textit{[Derived]} For the requested histograms at epoch boundaries, 15 short, four pressure and two wide cases each give seven width checks. All 147 target histograms fit by rounded byte count and none was excluded by Equation~\eqref{equation:packing}, including the reserved high tail. The record test in Equation~\eqref{equation:recordbound} also rejects none. The largest ratio of required records under this lower bound to available records was $518/682$ at 1,024 slots in the pressure suite. This tests target counts only. It excludes neither costly placement histories nor temporary records. Section~\ref{section:capacitycheck} gives a workload where the record bound is tight.
 
 \paragraph{Tree height cannot establish feasibility.}
 \textit{[Measured]} At 96~MiB all seven widths completed the stable workload. When sizes rotated, 16-, 32- and 1,024-slot boxes failed even though their respective rounded totals were 116.62, 100.72 and 96.02~MiB and none violated the necessary packing bound. At 64~MiB the calibration chose 256 slots, while 128 led validation. At 96~MiB those choices reversed. Both widths completed both traces. Fitting and ranking are distinct decisions.
@@ -253,38 +282,6 @@ For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.30
 
 \paragraph{Incomplete replays.}
 \textit{[Measured]} Of 580 configurations, 480 completed. Allocation failed in 83, including five that passed verification. Eight exceeded the nOS-V size limit. Three nOS-V decoder checks and six Lightning wide checks exited abnormally. All seven box widths completed the three decoder variants. At eight rotating workers, 16 and 128 slots failed both wide orders, as did all flat bitmaps. A high rate for the short wide trace does not guarantee completion under repeated resizing.
-
-\subsection{Theoretical address-space test (Head only)}\label{section:theoretical}
-
-\textit{[Theoretical test]} How far can the offset calculation reach without mapping a Body? For $N=2^b$ and a 64-bit byte count, $B_K=2^{3+bK}$ gives $K_{\max}=\lfloor60/b\rfloor$. At $N=64$ the last four depths represent 32~TiB, 2~PiB, 128~PiB and 8~EiB. Two dense bits per eight bytes would require $B_K/32$ bytes, or 256~PiB at the last depth. This storage cost is derived.
-
-We ran the allocator on the Apple M4 with a shared 4~MiB Head pool plus 2,984 prefix bytes. We never mapped or accessed a Body. At each level A first reserves the last slot, then fills the preceding $N-1$ slots with one object. If the last slot exceeds eight bytes, A frees it and descends into it. At the leaf A keeps both objects. With $K+1$ objects covering the range, the next eight-byte request must fail. B frees the highest eight bytes. C must recover the same offset and repeats the release and allocation 32,768 times. C then releases every object. A checks reclamation by filling the root with two complementary runs.
-
-\textit{[Theoretical test result]} All 64 legal fanout--depth combinations passed three times for each of two index widths (384 trials). Four widths ($16,32,64,1024$) reached $2^{63}-8$ as the highest start. The others reached 512~PiB minus eight bytes ($128,256$) or 128~PiB minus eight bytes ($512$). This exercises one sparse path. It establishes neither dense Head capacity nor physical memory or device performance. We exclude these trials from allocator rankings.
-
-\paragraph{Full populations of minimum-size objects.}
-\textit{[Theoretical test]} Using both index widths, we tested every legal Body through 128~MiB without accessing payload. For each configuration we checked that every eight-byte offset appeared once, the next request failed, and reducing the predicted pool by eight bytes prevented a full population. All 48 pairs passed. For 64 slots and 32-bit indices at 128~MiB, the smaller pool held 16,775,680 of 16,777,216 objects. The missing page described 24 leaves of 64 objects each.
-
-\begin{table}[t]
-\caption{Head sizes at $N=64$ with eight-byte objects, ordered by logical Body size. \textit{[Derived]} Equation~\eqref{equation:cost} includes the Linux prefix. A dash marks a record count beyond the signed index range. Values above 128~MiB are projections only.}
-\label{table:dense}
-\centering\small
-\begin{tabular}{@{}lrr@{}}
-\toprule
-Body $\uparrow$ & 32-bit indices & 64-bit indices\\
-\midrule
-128 MiB & 4.573 MiB & 5.073 MiB\\
-8 GiB & 292.542 MiB & 324.558 MiB\\
-512 GiB & 18.284 GiB & 20.285 GiB\\
-32 TiB & --- & 1.276 TiB\\
-2 PiB & --- & 81.643 TiB\\
-128 PiB & --- & 5.103 PiB\\
-8 EiB & --- & 326.571 PiB\\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textit{[Derived]} At 32~TiB the default layout would need 3,238,268,993 records, beyond $2^{31}$. Wider indices change how the tree packs leaves and permit 2,164,527,169 records for the same population. At 8~EiB the dense layout in Table~\ref{table:dense} needs 326.571~PiB of Head, compared with 256~PiB for two flat masks. The hierarchy saves metadata when many leaves are absent. At full density, its parents and block headers have a measurable space cost.
 
 \subsection{How much space can a new thread reach?}\label{section:owners}
 
@@ -474,7 +471,17 @@ Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
 The stopped layouts establish external fragmentation. Proposition~\ref{proposition:fragmentation} explains why shared access cannot guarantee a fit. It does not predict the failure threshold or rule out a better placement for this workload.
 
 \paragraph{Dispersed survivors.}
-\textit{[Measured]} In the separate three-process test with dispersed survivors, the first failed mixed request left 116.26~MiB live in boxes and 130.80~MiB in 16 trees. Even limiting the trees to 128~MiB in a separate run allowed 126.84~MiB. Boxes could not place a 4,096-byte run despite 2.54~MiB of unused slots and 4,161 of 10,810 records in use. The failed search made 8,322 visits over two passes. Fixed 504-byte requests exhausted the record pool at 110.25~MiB. Fixed 600-byte requests exhausted the Body at 75~MiB because each occupied 1,024 bytes (Equation~\eqref{equation:rounding}).
+\textit{[Measured]} In the separate three-process test with dispersed survivors, the first failed mixed request left 116.26~MiB live in boxes and 130.80~MiB in 16 trees. Even limiting the trees to 128~MiB in a separate run allowed 126.84~MiB. Boxes could not place a 4,096-byte run despite 2.54~MiB of unused slots and 4,161 of 10,810 records in use. The failed search made 8,322 visits over two passes.
+
+\paragraph{Which resource runs out first?}\label{section:capacitycheck}
+\textit{[Derived]} At $N=64$, $K=4$ and $d=4$, a 504-byte object needs 63 slots. Each requires its own leaf. With $n$ such objects, put $p=\lceil n/64\rceil$. Substituting the minimum level counts into Equation~\eqref{equation:recordbound} gives
+\begin{equation}\label{equation:fixedrecord}
+ P_{\min}(n)=1+\lceil p/64\rceil+p+
+ \left\lceil\frac{[n-16p]_+}{24}\right\rceil .
+\end{equation}
+The pool holds $\lfloor 2^{22}/(384+4)\rfloor=10{,}810$ records. At $n=229{,}376$ the bound is $1+56+3{,}584+7{,}168=10{,}809$. One more object requires another level-two box and another level-three box, raising the minimum to 10,811.
+
+\textit{[Measured]} Both retention layouts reached 229,376 objects before the next 504-byte request failed. Each layout had one counted trial. \textit{[Derived]} This placement and the next-object bound establish an exact maximum of 110.25~MiB of requests for this configuration. Other histories can fail sooner. In contrast, a 600-byte request occupies 1,024 bytes in a level-two box. The 128~MiB Body holds at most 131,072 such objects, requiring only 4,161 records in a dense layout. \textit{[Measured]} Both layouts reached that count, or 75~MiB of requests.
 
 \subsection{Does survivor placement predict completion?}\label{section:budget}
 \textit{[Measured]} At 32~MiB, both Boost policies, boxes and buddy completed all 24 mixed trials per layout. Cxlalloc completed all prefix trials but lost every random trial to a group kill after four refills. Lightning never completed the initial fill. All trials at 64 and 128~MiB completed. These 72 kills among 720 trials measure service survival, not library errors.
@@ -518,50 +525,6 @@ Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
 \subsection{Does the advantage survive a rewrite?}
 \textit{[Measured]} For random 4,096-byte requests the median first write took 380.40~ns per replacement with boxes and 2,116.96 with Cxlalloc. Immediate rewrites took 267.82 and 214.43~ns respectively. Median minor faults across eight refills fell from 2,016 and 15,104 to zero for both. Cxlalloc also had the lower mixed rewrite median. Rewriting changes cache and translation state as well as faults. The control implicates first access without isolating the cost of a fault.
 
-\subsection{Does a shared dictionary benefit?}
-
-\textit{[Measured]} We varied string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, preserving its index and write lock. We mapped the first 65,536 key-length pairs of Twitter cluster 52~\cite{twitter} to reads, checks and refreshes. Two workers each handled 16,384 requests and paused. We timed only the third worker's 32,768 requests, including local client communication.
-
-At a 32~MiB service limit, median times over eight completions each were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit, 116.69 for eight-byte buddy, 117.25 for boxes and 239.07 for Boost sequential fit. Lightning and page-granularity buddy lost all eight trials each to group kills. At 192~MiB all eight designs completed every trial. Native slabs still led (98.70 versus 117.58~ms for boxes). Updates serialize, lengths stay fixed per key and we did not count transferable holes.
-
-\subsection{When do contiguous cache fragments help?}\label{section:cache}
-
-\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After testing 4~KiB sectors, we used eight-token units for Table~\ref{table:cache}. We enabled assertions and \nolinkurl{-O3 -march=native}.
-
-\textit{[Derived]} The 32~GiB device holds 186,413 units of 184,320 bytes, leaving 92~KiB. Boxes, both bitmap designs, OffsetAllocator, buddy and eight-token pages address all 186,413 units. Buddy rounds unit counts up to powers of two. Whole 16-, 32- and 64-token pages cover 186,412, 186,412 and 186,408 units respectively.
-
-\textit{[Measured]} Each eight-byte unit in the three-level logical root ($64^3$ units, Equation~\eqref{equation:span}) represents eight tokens. We reserve unit ranges $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in that order. We concatenate the remaining ranges in ascending order from device offset zero and retain each logical offset for release.
-
-\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two extra records for leaves (Equation~\eqref{equation:records}). Including the root gives $1+46(1+2)=139$ records. With two-byte headers, rounding $139(384+2)$ bytes up to a multiple of eight and adding the 2,192-byte prefix bounds the Head at 55,848 bytes.
-
-\begin{table}[t]
-\caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}
-\label{table:cache}
-\centering\small
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-Index & M1 & M8 & Hit & Disk\\
-\midrule
-16 bitmaps &24.80&29.87&--&--\\
-Boxes &6.85&21.83&83.19&960\\
-32-token pages &33.18&4.57&63.22&940\\
-64-token pages &33.51&4.55&47.41&972\\
-16-token pages &32.63&4.38&75.92&905\\
-8-token pages &31.47&4.28&84.36&873\\
-Bitmap &27.32&3.88&83.77&976\\
-OffsetAllocator &22.06&1.96&84.23&962\\
-Buddy &2.70&0.92&70.58&965\\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textit{[Measured]} Workers released and replaced 20,480 entries per epoch for 16 epochs without payload access (Table~\ref{table:cache}, nine runs). Each page stack, buddy, next-fit bitmap and OffsetAllocator~\cite{offsetallocator} used one shared mutex. Hashing entries to starting regions with cyclic search across 16 locked bitmaps beat boxes at eight processes (28.22--30.13 versus 20.17--23.44 million/s).
-
-\textit{[Measured]} One process visited 49,152 shuffled keys, then drew 98,304 uniform requests with replacement (seeds 1--5), evicting least recently used entries on allocation failure. Coarser units raised the box hit rate from 72.11\% to 83.19\% (83.17--83.26\%). Including retries, boxes took 6,483~ns/request versus 26 for OffsetAllocator.
-
-\textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, verifying, replacing and writing precomputed tensors on a file-backed Linux loop device with direct I/O. After coalescing adjacent pages, eight-token stacks averaged 7.89 calls per replacement versus two for boxes and OffsetAllocator. Boxes beat the stack in all eight runs (952--966 versus 862--879/s), gaining 9.94\% by ratio of medians. OffsetAllocator reached 952--971/s.
-
 \subsection{What carries across machines?}
 
 \textit{[Measured]} Mixed random median $U_8$ stayed at 14.50~MiB for boxes and 44.03~MiB for Cxlalloc on both hosts. On the Apple M4 the paired time saving was $-1.86\%$ (ranks 10 and 23 at $-6.39\%$ and $4.07\%$). Only footprint order persisted.
@@ -570,4 +533,4 @@ Buddy &2.70&0.92&70.58&965\\
 
 \textit{[Measured]} At every supported $N$ (powers of two from 16 to 1,024), A filled all but one root slot and filled a child there. B freed its middle object. C obtained that exact run while A waited. We checked neighboring capacities. The suite passed on Linux and macOS.
 
-\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cannot prove progress.
+\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cover rejection of insertions into an empty box. They do not test immediate reuse of a just-retired leaf record or reopening during a traversal. They cannot prove progress.

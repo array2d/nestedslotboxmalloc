@@ -163,7 +163,22 @@ A_k &= \max\left\{\left\lceil\frac{P_k}{N}\right\rceil,
              g_k+\left\lceil\frac{h_{k,N/2}}{2}\right\rceil\right\}.
 \end{aligned}
 \end{equation}
-Each child occupies a parent slot, giving the first bound by induction. Two objects larger than half a box cannot share it. Neither can such an object and a half-box object. Each remaining box holds at most two halves, proving the second bound. If $A_{K_N}>1$, no placement works, even with arbitrary rearrangement. Passing the bound leaves ordering, fragmentation and Head capacity unresolved.
+Each child occupies a parent slot, giving the first bound by induction. Two objects larger than half a box cannot share it. Neither can such an object and a half-box object. Each remaining box holds at most two halves, proving the second bound. If $A_{K_N}>1$, no placement works, even with arbitrary rearrangement. This test accounts for the Body. The Head imposes a second constraint.
+
+\begin{proposition}[Records needed by a live set]\label{proposition:records}
+For a nonempty live set at depth $K\ge 2$, let $A_k$ be the bounds in Equation~\eqref{equation:packing}. With $[z]_+=\max(0,z)$, the required record count $P$ satisfies
+\begin{equation}\label{equation:recordbound}
+ P\ \ge\ P_{\min} =
+ \sum_{k=2}^{K} A_k+
+ \left\lceil\frac{[A_1-I_N A_2]_+}{J_N}\right\rceil .
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+Every box at level two or higher needs its own record. If there are $p$ level-two boxes, they hold at most $I_Np$ inline leaves. Each extra record holds at most $J_N$ leaves. Replacing the true leaf count by $A_1$ gives a lower bound. By Equation~\eqref{equation:records}, $I_N\le J_N$ for either index width. Increasing $p$ by one therefore saves at most one extra record while costing one parent record. The bound is nondecreasing in $p$, so substituting $A_2$ for $p$ and the other level bounds proves the claim.
+\end{proof}
+
+\textit{[Derived]} For a pool of $S$ bytes with header size $h$, reject a width if $P_{\min}>\lfloor S/(D_N+h)\rfloor$. The bound pools unused entries across parents. Actual groups cannot share those entries. Sparse groups, unreclaimed records and fragmentation can still prevent placement.
 
 \paragraph{One more token.}
 \textit{[Derived]} Consider 48 contiguous tensors of shape $[T,4096]$ with two bytes per element in 8~GiB. Initially $T=16{,}384$. Replace pairs by lengths $T-1$ and $T+1$, preserving 256~MiB of requests per pair. With 32 slots, both sizes use 8~MiB slots in 256~MiB boxes. After 17 pairs the 17 larger objects need 17 slots each and the other 31 need 16 each. Their rounded total is only 6,280~MiB, yet Equation~\eqref{equation:packing} requires $17+\lceil31/2\rceil=33$ boxes and only 32 exist. With 64 slots the same step needs $2(17)+31=65$ root slots. With 1,024 slots all 24 pairs fit in $24(16+17)=792$ root slots. Two widths can therefore agree on rounded sizes and disagree on feasibility.

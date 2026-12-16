@@ -24,6 +24,8 @@ Let $I_i$ be the half-open Body interval of slot $i$ in parent $P$. The bit $J_i
 \qquad If switching branches, $p_a\gets\min I_i$\\
 \qquad If $\operatorname{load}(O_i)=1$, follow the current link\\[2pt]
 \textbf{Insert into a published box $X$}\\
+\quad For a direct claim without a prefix bound, skip $X$\\
+\qquad if an unlocked scan finds no candidate run\\
 \quad Try to lock $X$ or report contention\\
 \quad If $X$ is empty and non-root, unlock and reject\\
 \quad Else try to claim a run or build a child, then unlock\\[2pt]
@@ -46,7 +48,16 @@ On the protected path the scan itself tests $O_i$. A sibling found by the scan r
 \paragraph{Placement.}
 For level $k$ and length $m$ from Equation~\eqref{equation:rounding}, a pass visits open children in cyclic order from the recent offset and applies Equation~\eqref{equation:prefix} before entering a leaf. At level $k$ the lock holder recomputes the run, marks its slots occupied and records its start. If descent fails above $k$, the lock holder can instead construct a missing path in a low free slot. It initializes the first object before clearing $F_i$, setting $J_i$ and opening $O_i$ by fetch-or on the entrance word. The pool mutex protects record checkout and return, including rollback of unpublished records. Both insertion paths count rejection of an empty non-root box as contention.
 
-A successful allocation or release updates the recent offset and increments its record's counter. A failed pass clears its protection and samples the sum of all counters. The caller retries at least once. It can report exhaustion on a later failed pass only if that pass observed no contention or child transition and the sum matched the previous sample. This test detects changes between samples. It provides no atomic snapshot of free space.
+\paragraph{What an unlocked scan can decide.}
+Each word of the free mask $F$ is atomic. A direct claim without a usable prefix bound first scans these words with relaxed loads. Writers change them with relaxed stores under the box lock. A search can combine words from different instants. A false positive only leads to a lock attempt. After acquiring the lock the caller discards the speculative result and recomputes the run before changing any bit. The release of the lock publishes the updates to the next acquirer. A false negative can skip a box for this pass without observing contention.
+
+\paragraph{When a search stops.}
+A successful allocation or release updates its recent offset and publishes a counter increment with a release store. After failed pass $j$ the caller clears its protection and sums the access counters using separate acquire loads. Write $c_{a,j}$ for the sampled value of record $a$ and $b_j$ for the flag set by observed contention or a child transition. The stopping test for an admissible request is
+\begin{equation}\label{equation:stop}
+ C_j=\sum_{a=1}^{32} c_{a,j}\pmod{2^{64}},\quad
+ j>1\ \land\ \neg b_j\ \land\ C_j=C_{j-1}.
+\end{equation}
+A failed search therefore makes at least two passes. The sum can miss a modification whose counter update has yet to occur. Equal sums give no simultaneous view of the masks. The disjointness argument below covers successful claims. It does not prove that every concurrent failure corresponds to an instant with no feasible placement.
 
 \paragraph{Release and record reuse.}
 A query or release saves each parent on its stack, checks alignment and waits for the target box lock. It verifies the start bit and computes the run from Equation~\eqref{equation:boundary}. A query returns its capacity. Release invalidates any leaf bound, restores the free bits, removes the start and tests emptiness under the lock. Only an empty non-root box triggers detachment. The releaser holds neither box lock during the scan. A closed sibling awaiting detachment retains its $J$ bit and prevents reuse of the shared leaf record. An inline leaf has no record to return.
