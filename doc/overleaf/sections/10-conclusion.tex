@@ -1,9 +1,9 @@
 \section{Conclusion}
 
-In the SQLite replay, both a shared tree and Nested Slot Boxes reused over 99\% of the selected bytes. With eight workers rotating mixed sizes at 64~MiB, boxes sustained more replacements even when trees searched the last released region first. With hashed starts, 16 trees had lower tail allocation latency at that load and reached 128~MiB. Boxes failed during growth to 112~MiB.
+Both shared indexes reused over 99\% of the selected SQLite bytes. At 64~MiB, eight workers finished the first mixed rotation step faster with boxes even against hinted trees. With hashed starts, 16 trees had lower tail allocation latency and reached 128~MiB. Boxes failed growing to 112~MiB.
 
 \paragraph{Artifact availability.}
-The repository contains the staged and small-screen drivers and records the fixed-slab outcomes, region endpoints and parallel stages in \nolinkurl{benchmark/results.csv}. The experimental Rust changes, detailed interval traces, pressure drivers and search counters are separate research materials. The macOS data cover only mixed random retention.
+The repository includes staged and small-screen drivers. \nolinkurl{benchmark/results.csv} records fixed-slab trials and regional stages. Rust patches, traces, pressure drivers and counters are separate research materials.
 
 \paragraph{Use of AI tools.}
 OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and drafting. Measurements come from recorded program runs.

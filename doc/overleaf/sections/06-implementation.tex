@@ -15,7 +15,7 @@ In an experimental Cxlalloc build we identify each slab by heap and index. Let $
 The intervention requires cooperative quiescence and omits recovery. Nested Slot Boxes needs no such transfer.
 
 \paragraph{Sampling.}
-For each setting, three instrumented runs at 192~MiB record offsets and slab identities. Separate budget trials use six repetitions at each integer limit from 24 through 29 and 36 through 40~MiB, plus 32 and 192~MiB. We rotate configuration order and reverse the limit order on alternating repetitions. An earlier seven-configuration scan used the same trace, four limits near each pilot boundary, 32 and 192~MiB, with six repetitions. It supplies the unmodified-library controls. Generated code differs, so we compare completion and memory here.
+For each setting, three instrumented runs at 192~MiB record offsets and slab identities. Budget trials omit these logs and use fixed arrays for 10,421 offset slots and slab sets of up to 512 identifiers each. They track no page sets. We run six repetitions at each integer limit from 24 through 29 and 36 through 40~MiB, plus 32 and 192~MiB. We rotate configuration order and reverse the limit order on alternating repetitions. An earlier seven-configuration scan used the same trace, four limits near each pilot boundary, 32 and 192~MiB, with six repetitions. It supplies the unmodified-library controls. Generated code differs, so we compare completion and memory here.
 
 \paragraph{Matching objects across implementations.}
 In three additional replays per unmodified library at 192~MiB we match the same logical objects allocated by A and freed by B. We verify that their requested intervals are vacant at handoff and apply Equation~\eqref{equation:overlap} to C's requests using each allocator's own offsets.

@@ -9,7 +9,7 @@
 \centering\small
 \begin{tabular}{@{}llrrrrrrrrr@{}}
 \toprule
-Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak (MiB) & New pages & Reused\\
+Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak at 192 (MiB) & New pages & Reused\\
 \midrule
 Yes & $T\cup O$ &0&6&6&6&6&27&27.20&100&2,578\\
 Yes & $T$       &0&6&6&6&6&27&27.35&106&2,578\\
@@ -25,26 +25,23 @@ No  & $T$       &0&0&0&0&6&39&38.92&3,150&0\\
 
 \textit{[Measured]} Each of the 2,578 selected requests was 2,312 bytes in a 4,096-byte class. C made 120,797 requests. Only restoration with transfer of $T$ enabled reuse of the selected positions. Every position was used in both such settings. One position received eight requests of 2,248 bytes each, leaving 64 old bytes uncovered. Equation~\eqref{equation:overlap} gives $D=5{,}960{,}272$ distinct bytes and $R=65{,}590{,}992$ bytes with repeats. The eligible cohort represents one class despite the variable input.
 
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[x=0.00132cm,y=0.52cm,font=\footnotesize]
-\foreach \level/\amount/\setting in {3/2818/Unseen slabs,2/99/Other prior,1/99/Target slabs,0/0/Other linked}{
-\node[anchor=east] at (0,\level) {\setting};
-\fill[blue!65!black] (0,\level-0.03) rectangle (\amount,\level+0.28);
-\node[anchor=west] at (\amount,\level+0.13) {\amount};
-}
-\foreach \level/\amount in {3/0,2/99,1/1,0/0}{
-\fill[black!40] (0,\level-0.37) rectangle (\amount,\level-0.08);
-\node[anchor=west] at (\amount,\level-0.23) {\amount};
-}
-\draw (0,-0.45)--(0,3.35);
-\end{tikzpicture}
-\caption{Most avoided first touches were in unseen slabs. \textit{[Measured]} The same 49 slabs belong to C. Each upper bar omits restoration and each lower bar includes it. A slab is unseen if no earlier payload touched it. Other prior slabs exclude $T$ and $O$. The last pair represents $O$.}
-\Description{Restoration removes 2,818 first touches in previously unseen slabs and 98 in target slabs. The other categories do not change.}
-\label{figure:intervention}
-\end{figure}
+\begin{table}[t]
+\caption{Unseen slabs account for most avoided first touches. \textit{[Measured]} New payload pages with all 49 slabs assigned to C, sorted by reduction. Unseen slabs had no prior payload. Other prior slabs exclude $T$ and $O$.}
+\label{table:intervention}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Slabs & Unrestored & Restored & Reduction\\
+\midrule
+Unseen & 2,818 & 0 & 2,818\\
+Target $T$ & 99 & 1 & 98\\
+Other linked $O$ & 0 & 0 & 0\\
+Other prior & 99 & 99 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Figure~\ref{figure:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
+\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Table~\ref{table:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
 
 \textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
 
@@ -112,16 +109,16 @@ We repeated the test with one common driver object linked to separate adapters a
 \draw[treecolor,thick,dashed] (10.6,-0.72)--(11.4,-0.72) node[right]{Boost, 16 regions};
 \fill[treecolor] (10.95,-0.77) rectangle (11.05,-0.67);
 \end{tikzpicture}
-\caption{Boxes sustained more replacements but had slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. Points show median rates over five trials and median trial percentiles over three separate runs. Boxes failed during growth to 112~MiB (dotted line) in all eight runs. We omit uncompleted stages.}
+\caption{After growth, boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Points show median rates over five trials and median trial percentiles over three separate runs. Boxes failed during growth to 112~MiB (dotted line) in all eight runs. We omit uncompleted stages.}
 \Description{The box rate starts at 9.23 million replacements per second and stays near six from 32 to 96 MiB. Its allocation tail rises above nine microseconds. The tree continues through 128 MiB.}
 \label{figure:pressure}
 \end{figure*}
 
 \subsection{Do independently locked trees close the gap?}\label{section:regions}
 
-\textit{[Measured]} At the 64~MiB target we rotated mixed sizes across 63,168 objects. With one worker the median rates were 1.309 million replacements per second for boxes and 1.612 for 16 trees. At eight workers the order reversed. Boxes sustained 5.945 (range 5.814--6.042). For 1, 2, 4, 8 and 16 regions the tree rates were 0.834, 1.343, 2.031, 2.794 and 3.569 (last range 3.257--3.607). The tree was still gaining at the largest region count we tried.
+\textit{[Measured]} At the 64~MiB target we rotated mixed sizes across 63,168 objects. With one worker the median rates were 1.309 million replacements per second for boxes and 1.612 for 16 trees. With eight workers the first epoch took a median 10.63~ms for boxes and 17.70~ms for 16 trees. Boxes reached 5.945 (range 5.814--6.042). For 1, 2, 4, 8 and 16 regions the tree rates were 0.834, 1.343, 2.031, 2.794 and 3.569 (last range 3.257--3.607). Tree rates were still increasing at 16 regions.
 
-\textit{[Measured]} At this stage boxes occupied 72,453,696 Body bytes for 67,139,688 requested bytes. Including the reserved Head gave 76,650,192 bytes, versus a median of 67,820,864 bytes for 16 trees measured as budget minus free bytes. These are allocator footprints. They exclude the driver and do not measure residency.
+\textit{[Measured]} At this stage boxes occupied 72,453,696 Body bytes for 67,139,688 requested bytes. Including the reserved Head gave 76,650,192 bytes, versus a median of 67,820,864 bytes for 16 trees measured as budget minus free bytes. The 8.42~MiB difference excludes the driver and does not measure residency.
 
 \begin{table}[t]
 \caption{The throughput gap persisted with release hints. \textit{[Measured]} Eight workers at 64~MiB, five fresh trials. Rows follow median box rate descending, in millions of replacements per second. Ratio uses unrounded box and 16-region medians.}
@@ -141,7 +138,7 @@ Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
 \end{tabular}
 \end{table}
 
-\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. The choice of starting region accounts for some of the gap. The comparison still changes the index, placement and locking together.
+\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. We did not measure hinted call latencies. The designs differ in placement, indexing and locking.
 
 \paragraph{Latency and search.}
 \textit{[Measured]} Figure~\ref{figure:pressure} shows why the completion rate alone can mislead. At 64~MiB with rotating sizes the median trial 99th percentiles for allocation and release were 11,170 and 280~ns for boxes versus 5,804 and 5,911~ns for 16 trees. Leaving each object's length unchanged reduced the box allocation percentile to 212~ns. In the separate counted runs both size orders had a median of four box visits per allocation. Their 99th percentiles were 4 for stable sizes and 958 for rotation. The slowest 1\% of rotating allocations accounted for a median 40.82\% of visits. This association does not isolate time spent searching.
@@ -195,7 +192,9 @@ Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
 
 \subsection{Does a shared dictionary benefit?}
 
-\textit{[Measured]} We changed only string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, retaining its index and write lock. We turned 65,536 key-length pairs from Twitter cluster 52~\cite{twitter} into reads, checks and refreshes. Two workers each handled 16,384 requests and paused, leaving 32,768 for a third. All eight trials per allocator completed at 32~MiB. Median elapsed times including local client communication were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit and 117.25 for boxes. Updates serialize, lengths stay fixed per key and we did not count transferable holes.
+\textit{[Measured]} We varied string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, preserving its index and write lock. We mapped the first 65,536 key-length pairs of Twitter cluster 52~\cite{twitter} to reads, checks and refreshes. Two workers each handled 16,384 requests and paused. We timed only the third worker's 32,768 requests, including local client communication.
+
+At a 32~MiB service limit, median times over eight completions each were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit, 116.69 for eight-byte buddy, 117.25 for boxes and 239.07 for Boost sequential fit. Lightning and page-granularity buddy lost all eight trials each to group kills. At 192~MiB all eight designs completed every trial. Native slabs still led (98.70 versus 117.58~ms for boxes). Updates serialize, lengths stay fixed per key and we did not count transferable holes.
 
 \subsection{What carries across machines?}
 

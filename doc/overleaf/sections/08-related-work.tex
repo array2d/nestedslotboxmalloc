@@ -1,18 +1,18 @@
 \section{Related work}\label{section:related}
 
 \paragraph{Placement and lifetimes.}
-Wilson et al.\ distinguish a placement policy from its implementation and examine the limitations of random lifetime models~\cite{wilson}. We vary survivor identities at fixed counts and rotate request sizes at a fixed histogram. Neither experiment determines how frequent these patterns are in applications.
+Wilson et al.\ distinguish policy from mechanism and question random lifetime models~\cite{wilson}. We vary survivor identities at fixed counts and size order at a fixed histogram.
 
 \paragraph{Who may reuse a hole?}
 Hoard transfers superblocks between per-processor heaps and a global heap~\cite{hoard}. BatchIt groups deallocations destined for the same slab before handing them back to the owner~\cite{batchit}. These designs address synchronization and transfer costs in multithreaded systems. Our policy allows another process to claim released slots in a nonempty box through its shared mask. The application still has to determine when the last reader is finished.
 
-Cxlalloc's small heap separates a local bitmap from a remote counter~\cite{cxlalloc} (Sections~3.1 and~3.2.1, Figure~4). In the pinned implementation, the remote path in \nolinkurl{heap.rs} decrements the counter. Returning a block to the owner locally can instead update its bitmap. This distinction motivates Equation~\eqref{equation:pinned}. The counter can make individual remote releases cheap. Our per-phase measurements show that advantage even when refill as a whole takes longer. Cxlalloc also addresses recovery and device configurations that we do not evaluate.
+Cxlalloc separates a local bitmap from a remote counter~\cite{cxlalloc} (Sections~3.1 and~3.2.1, Figure~4). In \nolinkurl{heap.rs}, remote release decrements the counter while local release can update the bitmap. This motivates Equation~\eqref{equation:pinned}. We measure cheaper remote calls even when the whole refill costs more. We exclude recovery and device configurations.
 
 \paragraph{Shared indexes.}
-PostgreSQL uses one lock per small-object size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS searches buckets of free blocks under bucket locks~\cite{opensips}. Both accept variable requests. Our lock follows the box containing the run. Even requests of one size can proceed in different boxes. Our region control varies how many independently locked trees share the budget (Section~\ref{section:regions}). We did not benchmark the database or the server allocator directly.
+PostgreSQL locks by size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS locks free-block buckets~\cite{opensips}. We lock by box, so equal-size allocations can proceed in parallel. Section~\ref{section:regions} varies region count with Boost trees. Neither server allocator was timed.
 
 \paragraph{Where metadata lives.}
-Vmem uses external boundary tags to describe resources that cannot hold their own metadata~\cite{vmem} (Section~4.4.1). Our Head similarly lives outside the application bytes. A pair of masks describes all runs in a leaf. Several leaf descriptions share a record. This reduces dense metadata cost but leaves a sparse record allocated as long as any of its leaves survives.
+Vmem uses external boundary tags for resources unable to hold metadata~\cite{vmem} (Section~4.4.1). Our external Head packs several leaves per record. One surviving leaf keeps that record allocated.
 
 \paragraph{Comparison policies.}
-Binary buddy splits and merges aligned power-of-two regions~\cite{wilson,buddy}. Our measured version serializes calls under an external lock. Lightning combines a buddy allocator and logged operations in an object store~\cite{lightning} (Section~4.1). Boost.Interprocess offers a size-ordered tree and a sequential free-list policy~\cite{boost}. Both achieved lower peak charges than Nested Slot Boxes under random retention (Section~\ref{section:budget}). A policy can reuse memory effectively without using our representation.
+Our buddy implementation serializes power-of-two splits and merges~\cite{wilson,buddy}. Lightning combines buddy allocation and logging~\cite{lightning} (Section~4.1). Both Boost policies~\cite{boost} used less peak memory than boxes under random retention (Section~\ref{section:budget}).
