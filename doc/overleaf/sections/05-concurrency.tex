@@ -1,45 +1,4 @@
-\section{Making released space available across processes}\label{section:allocation}
-
-\subsection{What a remote release guarantees}\label{section:reuse}
-
-A \emph{remote release} is a release by a process other than the allocating process. Consider a box with live neighbors on either side of an object. Once the releaser publishes the restored bits and unlocks the box, every search can consider this hole. A writer does not have to notify the original producer. No process has an exclusive reservation on that hole.
-
-\textit{[Derived]} Suppose the arena is quiescent after release, there is exactly one legal run of the requested length in the whole arena, and no space to create another box. If the run belongs to a nonempty box, the next successful request of that size must use it. The free mask admits this run, the first release disables the leaf's prefix shortcut, and the search can reach the open box independently of its starting hint. The test in Section~\ref{section:failures} constructs precisely this case. With multiple suitable runs we give no same-offset guarantee. An empty box follows a separate detachment protocol.
-
-\subsection{Selecting a run}
-
-\textit{[Cited]} In each box, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
-
-\textit{[Derived]} Let $T=F\lor S\lor J$. For a start $s$ with $S_s=1$, the next boundary $e$ and the run length $m$ are
-\begin{equation}\label{equation:boundary}
-\begin{aligned}
-e &= \min(\{i:s<i<N,\ T_i=1\}\cup\{N\}),\\
-m &= e-s.
-\end{aligned}
-\end{equation}
-Interior slots have no boundary bit. The slot after an object must be free, begin another object, begin a child, or fall at the box end. A lookup at slot 62 of A in Figure~\ref{figure:tree} fails because only slot 61 has a start bit. At slot 61, $e=64$, so release restores exactly three bits. The implementation searches the boundary words from the start toward higher indices and uses the box end if none contains a later boundary.
-
-Let $R_m$ mark every legal start of a run of $m$ free slots. Each of the next $m-1$ bits must agree with the start bit. With zero-filling right shifts and bitwise conjunction $\wedge$,
-\begin{equation}\label{equation:bitmap}
-\begin{aligned}
-R_m&=\bigwedge_{i=0}^{m-1}(F\gg i),\\
-R_{2m}&=R_m\wedge(R_m\gg m).
-\end{aligned}
-\end{equation}
-The first identity excludes runs crossing the end of the box. Within one word, the second doubles the length tested in each step. A final intersection of overlapping runs handles intermediate lengths. For $N>64$ the search walks words from high indices to low indices, carrying the length of the adjacent free run across the boundary. It chooses the highest legal start.
-
-\paragraph{Skipping leaves.}
-\textit{[Derived]} Before the first release, a leaf has one free prefix $[0,f)$. Let $g$ be the number of slots per group and $q$ the stored upper bound in groups. On creation,
-\begin{equation}\label{equation:prefix}
-\begin{aligned}
-g &= \max(1,N/128),\quad q=\lceil f/g\rceil,\\
-q < \lceil m/g\rceil &\implies f\le qg<m .
-\end{aligned}
-\end{equation}
-
-The parent stores $q$ in one byte per leaf. Even at the largest supported $N$, a known bound needs at most 128 groups. A small bound rules out a candidate before the search enters that leaf. A large bound proves nothing about availability. The allocator rechecks under the leaf lock. In Figure~\ref{figure:tree} a second request for 62 slots can skip A's leaf because $q=61$.
-
-For a multiword leaf, successful placement refreshes the rounded bound. Since $g$ divides 64, the final nonempty group lies in one word. Counting its free bits and adding the widths of earlier words recovers $f$. For one word the bound may remain loose because that word always contains the entire prefix. The first release sets $q$ to the reserved value 255 under the leaf lock. The bitmap search then handles holes until the leaf is rebuilt. A root leaf uses the bitmap directly.
+\section{Concurrency and reclamation}\label{section:allocation}
 
 \subsection{One lock bit per box}
 

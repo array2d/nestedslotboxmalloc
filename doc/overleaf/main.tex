@@ -2,32 +2,35 @@
 \documentclass[sigplan,10pt,review,anonymous,nonacm]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \usepackage{amsmath}
+\usepackage{balance}
 \usepackage{tikz}
 \citestyle{acmnumeric}
 \setcopyright{none}
 
 \begin{document}
 \setlength{\emergencystretch}{2em}
-\title[Nested Slot Boxes]{Nested Slot Boxes: Cross-Process Page Reuse under a Fixed Memory Budget}
+\title[Nested Slot Boxes]{Nested Slot Boxes: Who Can Reuse Memory After a Cross-Process Free?}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-When one process releases objects and another replaces them, the cost of writing new pages can outweigh the cost of allocation.
-Nested Slot Boxes exposes free runs in shared bitmaps, so another process can reuse holes beside live objects without waiting for the original writer.
-\textit{[Measured]} With a 32~MiB process-group limit and randomly dispersed survivors, Nested Slot Boxes completed 24 of 24 mixed-size trials and Cxlalloc completed none on one Linux host.
-Both completed all 24 trials with survivors concentrated at the front of each size group, and Cxlalloc then refilled faster in a separate uncapped test.
+When a producer pauses and a consumer frees some of its objects, can a third process use the holes beside the survivors?
+We separate knowing the positions of free blocks from having permission to allocate them and implement both in Nested Slot Boxes using shared run masks without private allocation regions.
+In a Linux replay of SQLite allocation events, restoring positions and transferring allocation rights together reduced the smallest tested limit with six completions in six trials from 39 to 27~MiB in an experimental Cxlalloc build, while either intervention alone left it at 39~MiB.
+Boost tree best fit and Nested Slot Boxes completed at 21 and 22~MiB respectively, but the latter sustained more concurrent replacements in a separate eight-process mixed-size test.
 \end{abstract}
-\keywords{shared memory, dynamic storage allocation, object lifetimes, page reuse}
+\keywords{shared memory, dynamic storage allocation, remote release, page reuse}
 \maketitle
 
 \input{sections/01-introduction}
-\input{sections/02-model-and-representation}
-\input{sections/03-allocation-isolation-and-failure}
-\input{sections/04-experimental-design}
-\input{sections/05-evaluation}
-\input{sections/06-related-work}
-\input{sections/07-limitations}
-\input{sections/08-conclusion}
-\input{sections/09-references}
+\input{sections/02-background}
+\input{sections/03-model}
+\input{sections/04-design}
+\input{sections/05-concurrency}
+\input{sections/06-implementation}
+\input{sections/07-evaluation}
+\input{sections/08-related-work}
+\input{sections/09-limitations}
+\input{sections/10-conclusion}
+\input{sections/11-references}
 
 \end{document}

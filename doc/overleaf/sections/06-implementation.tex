@@ -1,0 +1,48 @@
+\section{Implementation and experiments}\label{section:experiments}
+
+\subsection{Controlled handoff in a database trace}
+We recorded SQLite 3.37.2 memory callbacks~\cite{sqlite} for a database with 2,048 rows and variable-length values. For keys $i=1,\ldots,2048$ the value length is $64+((1103515245i+12345)\bmod 6000)$ bytes. We set the database page size to 2,048 bytes and enable full automatic vacuuming. The replay has 135,865 allocations and as many releases. It preserves the overlap of old and new values for all 41 resizes by allocating, copying the common prefix and checking it before release. This forces even an in-place resize to move. The peak live request sum is 15,036,600 bytes. We assign processes to events externally. SQLite itself did not run across three processes.
+
+A fills the table and B performs the first deletion, retaining every fourth key. C performs eight refills interleaved with seven deletions, then drains the trace. We pin A, B, C and the coordinator to logical processors 2, 3, 4 and 5 on the Linux host in Section~\ref{section:systems}. Between B and C, the coordinator runs a fixed series of steps with no competing allocation calls. It stops both predecessors and verifies their stopped state before C starts. They resume only after C drains the trace.
+
+\paragraph{Interventions.}
+In a research copy of Cxlalloc we enable two operations independently. First, A can restore each eligible position to its local bitmap, adjust the associated counter and relink a formerly full slab. Second, A and B can hand their linked size-class lists to C, which takes ownership and links the slabs into its own lists. We leave unsized global stacks alone. The four settings use the same executable and tracking buffers. The transfer affects all linked slabs, so its effect can extend beyond the selected holes. This procedure requires predecessor cooperation before suspension. It is an experimental intervention with no recovery protocol.
+
+\paragraph{Sampling.}
+Three instrumented runs per setting save each returned offset at a 192~MiB group limit. A separate pilot locates completion boundaries. In the final scan we rotate seven configurations over six repetitions, alternating the order of six limits per configuration. Four limits bracket each pilot boundary at 1~MiB steps. The others are 32 and 192~MiB. We include unmodified Cxlalloc, Boost tree best fit and Nested Slot Boxes with the same trace and tracking space. We compare completion and group charge across builds. Different code generation in these adapters precludes attributing timing differences to allocator internals.
+
+\subsection{Concurrent replacement}
+We run 1, 2, 4, 8 or 16 workers pinned to consecutive logical processors starting at zero. The coordinator partitions 2,048 objects into equal stripes. Each worker advances one stripe per epoch, verifies the previous generation byte by byte, releases each old object, allocates its replacement and writes a new generation identifier and content. With one worker this is a local control. Eight epochs follow the initial fill. Each index retains its size, either 600 bytes or a repeating sequence of 23, 64, 128, 256, 600, 1,024, 2,312 and 4,096 bytes. Between epochs the coordinator checks disjoint requested intervals. A final pass verifies and drains all objects.
+
+For each epoch we measure from the earliest worker start to the latest finish. We divide 16,384 replacements by the median summed time across six trials. This includes data access and worker skew. It excludes setup, inter-epoch checks and teardown. Separate runs time each allocation and release and compute nearest-rank percentiles over 16,384 calls of each kind. We alternate the two runs and rotate allocator order. Each service has a 512~MiB group limit. We use the default box layout at revision \texttt{e645ade}. The two new studies use the same Linux host and group accounting as the staged study below.
+
+\subsection{One fixed live set, two survivor layouts}
+
+In a staged control two writers alternate. A third process verifies all live words and frees short-lived objects between fills. Pipes separate phases. The mixed batch comprises 4,096, 3,456, 512 and 64 requests for 512, 600, 4,096 and 32,768 bytes respectively. Single-size batches contain 16,384, 13,952 or 2,048 objects of the first three sizes. Each refill retains an additional $1/64$ of the original count per size. We select the first eligible indices (prefix) or sample uniformly without replacement (random). All allocators receive the same indices and refill in index order. We verify generations, disjoint intervals and survivor fingerprints. Eight refills leave $1/8$ retained.
+
+\paragraph{Accounting.}
+A fresh Linux control group includes workers and coordinator. We disable swap, limit group memory and retain out-of-memory kills as failures. The sampled peak includes newly charged shared pages, private memory, metadata and kernel charges. For page size $p$, let $P(o,r)$ be the pages intersecting $[o,o+r)$ and $L_j$ the live objects at batch $j$. Cumulative payload coverage is
+\begin{equation}\label{equation:union}
+U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
+\end{equation}
+We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
+
+\paragraph{Time per replacement.}
+For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
+\begin{equation}\label{equation:time}
+T=\frac{\sum_{t=1}^{8}(F_t+A_t+W_t)}{\sum_{t=1}^{8}n_t},\qquad
+T_v=T+\frac{\sum_{t=1}^{8}V_t}{\sum_{t=1}^{8}n_t}.
+\end{equation}
+Verification reads survivors too. Neither metric includes the initial batch, analysis, teardown or process creation. A separate control repeats the write immediately on the same addresses and samples per-process minor faults with \nolinkurl{getrusage} around each phase.
+
+\subsection{Systems and comparison boundaries}\label{section:systems}
+
+We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for staged and concurrent comparisons. Only the staged workers can migrate. We use coherent local memory without explicit page population and a 128~MiB Body or initial heap argument. Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. The staged build is revision \texttt{27331229}. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
+
+Binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
+
+\subsection{Provenance and statistics}\label{section:provenance}
+
+The \nolinkurl{shared-lifetime} budget series use mixed sizes, both layouts and six allocators. Seeds 101--112 cover 32, 64 and 128~MiB. Seeds 121--132 repeat 32 and 128~MiB. Uncapped trials cover four workloads, using seeds 301--312 for all six with random survivors and 101--132 for boxes and Cxlalloc with both layouts. The macOS subset uses mixed random retention. Rewrite controls use seeds 113--132 at 128~MiB, both layouts, mixed and 4,096-byte requests.
+
+We report trial medians, inclusive quartiles or observed ranges. For each paired seed we compute $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ and take the median of the resulting percentages. We show order statistics 10 and 23 of 32 to describe between-seed spread. A positive value favors Nested Slot Boxes. A prefix seed repeats the same placement pattern. Reused seeds across series do not constitute independent evidence.

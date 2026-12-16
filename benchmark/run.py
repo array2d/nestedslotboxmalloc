@@ -1,5 +1,7 @@
 import argparse
 import csv
+from importlib import import_module
+from itertools import groupby
 import os
 from pathlib import Path
 import signal
@@ -11,6 +13,7 @@ directory = Path(__file__).resolve().parent
 root = directory.parent
 sys.path.insert(0, str(directory / "shared-lifetime"))
 import study
+handoff = import_module("process-handoff.run")
 timing = "allocation-through-release"
 reuse = "released-offset-reuse"
 shared = {
@@ -109,21 +112,32 @@ def check(path):
             if row[len(columns):] != [""] * len(study.columns):
                 raise ValueError(row)
             validate(row[:len(columns)], expected)
-        count = study.check(source, columns + study.columns)
-    print(f"Verified {sum(1 for _ in schedule())} original and {count} shared-lifetime observations")
+        sections = groupby(source, lambda line: line.partition(",")[0])
+        lifetime, records = next(sections)
+        if lifetime != study.question:
+            raise ValueError(lifetime)
+        count = study.check(records, columns + study.columns)
+        question, records = next(sections)
+        if question != handoff.question:
+            raise ValueError(question)
+        concurrent = handoff.check(csv.reader(records), study.allocators)
+        if next(sections, None) is not None:
+            raise ValueError("Unexpected observations")
+    print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime and {concurrent} handoff observations")
 
 
 def executable(question, execution, allocator):
     return root / "build" / "benchmark" / question / allocator / execution
 
 
-def build(dependencies, lifetime_only):
+def build(dependencies, selected):
     objects = dependencies / "objects"
     subprocess.run(["cc", "-std=c11", "-O3", "-march=native", "-DNDEBUG", "-pthread",
                     "-Iinclude", "-Ibuild/dependencies/include", "-c", "src/nestedslotboxmalloc.c",
                     "-o", objects / "nested.o"], cwd=root, check=True)
-    for question in ((study.question,) if lifetime_only else (timing, reuse, study.question)):
-        group = [("process", name) for name in study.allocators] if question == study.question else participants
+    for question in ([selected] if selected else [timing, reuse, study.question, handoff.question]):
+        adapters = study.question if question == handoff.question else question
+        group = [("process", name) for name in study.allocators] if adapters == study.question else participants
         for execution, allocator in group:
             target = executable(question, execution, allocator)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -132,7 +146,7 @@ def build(dependencies, lifetime_only):
                 inputs.append(dependencies / "cxlalloc/target/release/libcxlalloc_static.a")
             subprocess.run(["g++", "-std=gnu++17", "-O3", "-march=native", "-DNDEBUG", "-pthread",
                             "-Wall", "-Wextra", "-Werror", f"-DUSE_THREADS={int(execution == 'thread')}",
-                            "-I", directory / question / allocator, "-I", root / "include",
+                            "-I", directory / adapters / allocator, "-I", root / "include",
                             "-I", root / "build/dependencies/include", "-Ipackages/usr/include",
                             "-iquote", "lightning/inc", "-iquote", "cxlalloc/cxlalloc-static/include",
                             "-iquote", ".", directory / question / "main.cpp", *inputs, "-lrt", "-ldl",
@@ -165,7 +179,7 @@ def observe(case, dependencies):
     return row
 
 
-def measure(dependencies, destination, lifetime_only):
+def measure(dependencies, destination, selected):
     with NamedTemporaryFile("w", dir=destination.parent, delete=False) as temporary:
         path = Path(temporary.name)
         try:
@@ -176,13 +190,23 @@ def measure(dependencies, destination, lifetime_only):
                 next(reader)
                 for case in schedule():
                     original = next(reader)
-                    writer.writerow(original if lifetime_only else observe(case, dependencies) + [""] * len(study.columns))
+                    writer.writerow(original if selected else observe(case, dependencies) + [""] * len(study.columns))
                 for _ in study.archive():
                     for _ in range(9):
                         writer.writerow(next(reader))
-            for case in study.schedule():
-                writer.writerows(study.rows(case, *study.observe(case, executable)))
-                temporary.flush()
+                if selected == handoff.question:
+                    writer.writerows(row for row in reader if row[0] == study.question)
+                if selected == study.question:
+                    previous = [row for row in reader if row[0] == handoff.question]
+            if selected != handoff.question:
+                for case in study.schedule():
+                    writer.writerows(study.rows(case, *study.observe(case, executable)))
+                    temporary.flush()
+            if selected == study.question:
+                writer.writerows(previous)
+            else:
+                writer.writerows(handoff.measure(study.allocators, lambda name: executable(handoff.question, "process", name)))
+            temporary.flush()
             check(path)
             path.chmod(0o644)
             path.replace(destination)
@@ -194,7 +218,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["build", "measure", "check", "report"])
     parser.add_argument("--dependencies", type=Path, default=root / "build/benchmark-dependencies")
-    parser.add_argument("--lifetime-only", action="store_true")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--lifetime-only", dest="selected", action="store_const", const=study.question)
+    selection.add_argument("--handoff-only", dest="selected", action="store_const", const=handoff.question)
     arguments = parser.parse_args()
     destination = directory / "results.csv"
     dependencies = arguments.dependencies.resolve()
@@ -202,10 +228,11 @@ def main():
         check(destination)
         if arguments.action == "report":
             study.report(destination)
+            handoff.report(destination)
     elif arguments.action == "build":
-        build(dependencies, arguments.lifetime_only)
+        build(dependencies, arguments.selected)
     else:
-        measure(dependencies, root / "build/benchmark/results.csv", arguments.lifetime_only)
+        measure(dependencies, root / "build/benchmark/results.csv", arguments.selected)
 
 
 if __name__ == "__main__":

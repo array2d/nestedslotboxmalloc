@@ -1,0 +1,30 @@
+\section{A model of reuse at handoff}\label{section:model}
+
+\subsection{Which holes can a successor use?}
+At a quiescent boundary, let $H$ contain disjoint free blocks left by the departing producer in groups that still hold live objects. For a request $r$, let $E(r)\subseteq H$ contain blocks of the compatible size class. Let $P$ identify free positions represented in an allocation index, and let $A_c$ contain positions in groups that worker $c$ has authority to allocate from. For a fixed-block class with no other constraints, the candidates visible to $c$ are
+\begin{equation}\label{equation:grant}
+G_c(r)=E(r)\cap P\cap A_c .
+\end{equation}
+An empty intersection rules out this route to reuse. The allocator may still choose a different group or request fresh pages. Counts and sets describe the instant before a request. They change as claims, returns and transfers occur. A variable-length allocator must also check run length, alignment and boundaries. Its overlapping candidates cannot be summed as capacity.
+
+For each released block $h$, let $I_h$ denote its old requested byte interval. For replacements with intervals $J_i$, define distinct and cumulative overlap
+\begin{equation}\label{equation:overlap}
+D=\sum_{h\in H}\left|I_h\cap\bigcup_i J_i\right|,\qquad
+R=\sum_{h\in H}\sum_i |I_h\cap J_i|.
+\end{equation}
+The cardinality here counts bytes. $D$ counts an old byte once, whereas $R$ can exceed the old payload. In the aligned class tested below, reuse starts at the original block boundary. We compute each intersection from the shorter requested length and take its maximum per block for $D$. Class capacity includes padding. A new payload page is an offset page absent from all pre-handoff requests. Neither measure gives resident memory.
+
+\subsection{How a few survivors can pin many slabs}\label{section:prediction}
+
+Consider an idealized first handoff. Let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume the slab size is a multiple of the system page size, each block covers whole pages, and the next producer cannot use a remotely released block in a nonempty slab. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with at least one survivor, and let $U_1$ be the cumulative size in bytes of distinct payload pages through the first refill.
+
+\textit{[Derived]} A slab avoids all survivors exactly when the sample comes from the other $M-b$ blocks. By linearity of expectation and counting the slots available to the new writer,
+\begin{equation}\label{equation:pinned}
+\begin{aligned}
+\mathbb{E}[Z]&=\frac{M}{b}\left(1-\frac{\binom{M-b}{s}}{\binom{M}{s}}\right),\\
+U_1&\ge d\,(M-s+bZ).
+\end{aligned}
+\end{equation}
+All $M$ original blocks have been touched. At most $M-bZ$ of them can absorb $M-s$ replacements, so at least $bZ-s$ additional blocks must be written. If survivors occupy the first $s$ consecutive blocks, $Z=\lceil s/b\rceil$. This bound applies to the stated handoff policy. Shared free runs need no whole-slab release, but padding and placement can still increase their footprint.
+
+\textit{[Cited]} In the tested Cxlalloc revision~\cite{cxlalloc}, \nolinkurl{size/large.rs} gives 128 blocks per 512~KiB slab for 4,096-byte requests. \textit{[Derived]} For $M=2048$, $b=128$ and $s=32$, the expected lower bound is 14.8771~MiB for random survivors. \textit{[Measured]} We also evaluated the bound with the actual survivors, treating each consecutive group of 128 allocation indices as one slab. In all 32 random and 32 prefix Linux trials of the paired series (Section~\ref{section:provenance}), the observed $U_1$ equaled the resulting bound. The random mean was 14.84375~MiB (range 13.875 to 15.875) and all prefix trials covered 8.375~MiB. The theoretical expectation averages over all possible samples. We performed this check after observing the traces. It does not reconstruct internal slab identities or predict later rounds.

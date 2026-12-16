@@ -22,7 +22,7 @@ For random survivors, Nested Slot Boxes saved a median **36.81%** on refill acro
 
 A separate immediate-rewrite experiment tested whether writing the same addresses twice changes the result. In the random mixed workload, first writes took 408.71 ns for Nested Slot Boxes and 1,159.89 ns for Cxlalloc. Repeat writes took 159.57 and 152.50 ns. Median minor faults fell from 4,620 and 14,112 to zero for both. Caching and translations also change on the second pass. The test cannot assign the entire difference to faults.
 
-For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/02-model-and-representation.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
+For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/03-model.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
 
 ## Follow a 600-byte object
 

@@ -1,7 +1,7 @@
 \section{Limitations}\label{section:limitations}
 
 \paragraph{Workload and parallelism.}
-The synthetic workload has a fixed live payload and a growing set of survivors. Sizes arrive in groups and older survivors never leave before teardown. A prefix repeats the same pattern for every seed. We did not replay a production trace or vary the number of concurrent writers. Staged handoffs leave shared-lock contention, fairness and tail latency open. The headline result concerns one Linux machine and a finite number of refills.
+The database replay assigns process identities and the dictionary experiment assigns updates to recorded keys. Neither reproduces a production arrival process. A single class accounts for every selected hole in the intervention. The synthetic staged study fixes counts, groups requests by size and accumulates survivors. Concurrent workers synchronize each epoch and share a regular order. Results vary with scheduling and code generation. We make no fairness or worst-case latency claim. The memory-limit observations come from one Linux host.
 
 \paragraph{Portability and accounting.}
 \textit{[Measured protocol]} The secondary host used an Apple M4, macOS 26.3, 16~KiB pages and Apple Clang 21 with the same optimization flags. Its Cxlalloc port used Rust 1.98.1, adapted memory barriers and mapped the small and large regions in advance. Device access, page population and fault-driven heap growth were disabled. The macOS comparison checks sensitivity. It cannot replicate a Linux control-group limit. Neither experiment used a physical Compute Express Link device or multiple hosts.
@@ -13,3 +13,7 @@ In an earlier single-refill study, consumer aborts interrupted a Cxlalloc prefix
 
 \paragraph{Scope of the model.}
 Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed-class placement, address translations, later reuse or a kernel's charging decisions. A fixed Body and stable offsets preclude relocating survivors to coalesce holes. A request can fail with ample total free space if no suitable run or metadata record remains.
+
+
+\paragraph{Deployment.}
+A fixed file, a block device or physical memory without an operating system can supply a byte range in principle. Deployment also needs suitable synchronization, address translation and, where applicable, a durability protocol. The measured Linux build uses process-shared system locks. These experiments establish no persistence or bare-metal performance guarantee.

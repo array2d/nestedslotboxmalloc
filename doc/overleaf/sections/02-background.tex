@@ -1,0 +1,15 @@
+\section{Background and contract}\label{section:background}
+
+\subsection{What remains after a process stops?}
+We consider processes sharing coherent memory. They may map an arena at different addresses. The application passes offsets, publishes completed writes, and excludes stale readers before release. It must retain the mappings and the metadata. An offset can become valid again for an unrelated object. Offset equality alone supplies no lifetime guarantee.
+
+A process can pause indefinitely after leaving the allocator. The next process must be able to claim compatible free space without a callback to the producer, a private cache flush, a maintenance thread or relocation of live bytes. Pausing inside a critical section is outside this contract. A lock owner can block progress.
+
+\subsection{Allocation policies}
+Ownership can reduce synchronization by keeping a worker's common operations local~\cite{hoard,batchit}. In the Cxlalloc implementation we study, a remote free can update a count without returning a usable position to an allocation bitmap~\cite{cxlalloc}. Shared free lists and trees take a different approach. Each worker searches a common index~\cite{boost}. We ask how much of a footprint difference can be traced to these policies and what it costs to share an index at smaller granularity.
+
+\subsection{What a remote release guarantees}\label{section:reuse}
+
+A \emph{remote release} is a release by a process other than the allocating process. Consider a box with live neighbors on either side of an object. Once the releaser publishes the restored bits and unlocks the box, every search can consider this hole. A writer does not have to notify the original producer. No process has an exclusive reservation on that hole.
+
+\textit{[Derived]} Suppose the arena is quiescent after release, there is exactly one legal run of the requested length in the whole arena, and no space to create another box. If the run belongs to a nonempty box, the next successful request of that size must use it. The free mask admits this run, the first release disables the leaf's prefix shortcut, and the search can reach the open box independently of its starting hint. The test in Section~\ref{section:failures} constructs precisely this case. With multiple suitable runs we give no same-offset guarantee. An empty box follows a separate detachment protocol.

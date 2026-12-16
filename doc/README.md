@@ -1,13 +1,13 @@
 # Nested Slot Boxes documentation
 
-[Cross-Process Page Reuse under a Fixed Memory Budget](overleaf/main.tex) asks when a new writer can use pages already touched by an earlier writer. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
+[Who Can Reuse Memory After a Cross-Process Free?](overleaf/main.tex) asks when a new writer can use pages already touched by an earlier writer. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
 
 ## Reading paths
 
 - **Using the allocator.** Start with [the C example](../tutorial/01_basic.c), the [two layouts](../README.md#choose-a-layout) and the [lifetime contract](../README.md#share-an-object-safely). The [animations](../README.md#allocation-and-release-in-motion) cover four allocations and three releases. [Their generator](gif/generate.py) lives beside them.
-- **Understanding the algorithm.** Read the [motivation](overleaf/sections/01-introduction.tex), [slot geometry and first-refill model](overleaf/sections/02-model-and-representation.tex) and [shared-run protocol](overleaf/sections/03-allocation-isolation-and-failure.tex). Follow the [header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) from `nestedslotboxmalloc_enter_open_child` to `nestedslotboxmalloc_claim_shared_run` and `nestedslotboxmalloc_release_slots`.
-- **Checking the evidence.** Start with [experimental design](overleaf/sections/04-experimental-design.tex) and [evaluation](overleaf/sections/05-evaluation.tex). Use the [benchmark commands](../benchmark/README.md#reproduce-and-verify), [recorded observations](../benchmark/results.csv) and [comparison with Cxlalloc](../benchmark/cxlalloc-vs-nestedslotboxmalloc.md) to check the measurements.
-- **Assessing scope.** Read [related work](overleaf/sections/06-related-work.tex), [limitations](overleaf/sections/07-limitations.tex), [conclusion and artifact disclosure](overleaf/sections/08-conclusion.tex) and [references](overleaf/sections/09-references.tex).
+- **Understanding the algorithm.** Read the [motivation](overleaf/sections/01-introduction.tex), [handoff contract](overleaf/sections/02-background.tex), [first-refill model](overleaf/sections/03-model.tex), [box design](overleaf/sections/04-design.tex) and [shared-run protocol](overleaf/sections/05-concurrency.tex). Follow the [header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) from `nestedslotboxmalloc_enter_open_child` to `nestedslotboxmalloc_claim_shared_run` and `nestedslotboxmalloc_release_slots`.
+- **Checking the evidence.** Start with [experimental design](overleaf/sections/06-implementation.tex) and [evaluation](overleaf/sections/07-evaluation.tex). Use the [benchmark commands](../benchmark/README.md#reproduce-and-verify), [recorded observations](../benchmark/results.csv) and [comparison with Cxlalloc](../benchmark/cxlalloc-vs-nestedslotboxmalloc.md) to check the measurements.
+- **Assessing scope.** Read [related work](overleaf/sections/08-related-work.tex), [limitations](overleaf/sections/09-limitations.tex), [conclusion and artifact disclosure](overleaf/sections/10-conclusion.tex) and [references](overleaf/sections/11-references.tex).
 
 ## What counts as reuse?
 
