@@ -1,7 +1,12 @@
 \section{Evaluation}\label{section:evaluation}
 
+\paragraph{How much space can a new thread reach?}
+\textit{[Measured]} In one Linux process we distributed 256 equal requests round-robin among $1,2,4,\ldots,128,192,256$ threads on a fresh heap. They paused. Another thread requested enough objects to bring live payload to 128~MiB. We counted new bytes placed in the box Body or within 128~MiB starting at Cxlalloc's lowest initial address. Cxlalloc could grow beyond it.
+
+With 4~KiB objects and 1, 64, 128 and 256 owners, Cxlalloc placed 127, 96, 64 and 0~MiB inside. Boxes placed 127~MiB throughout. With 256~KiB objects both placed 64~MiB through 128 owners. At 256 owners Cxlalloc placed zero and boxes still placed 64~MiB. All three runs per setting agreed. Joining producers with objects live preserved the counts. When producers freed everything first, both placed 128~MiB. We measured offsets only.
+
 \subsection{Which positions can the successor use?}
-\textit{[Measured]} In the earlier scan, transferring linked lists alone moved 23 slabs. Restoring positions first increased this to 49. This changed both the information and the slab population. We therefore repeated the experiment with membership fixed in advance. Across 24 instrumented runs, all 15,068 pre-handoff allocation offsets and slab identifiers agreed. The same 28 slabs formed $T$, of which two were already linked. The other 21 linked slabs formed $O$.
+\textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.
 
 \begin{table*}[t]
 \caption{Only restoration with transfer of $T$ recovered the selected positions. \textit{[Measured]} Experimental Cxlalloc. Rows follow the smallest tested six-of-six limit, then median peak at 192~MiB, both ascending. Each of the five middle columns counts completions out of six at the indicated limit in MiB. All settings failed at 24 and 25 and completed at 40 and 192. At 28, 29, 36 and 37 the counts matched 32. All three offset traces per setting agreed on the new 4~KiB pages and reused positions.}

@@ -1,15 +1,15 @@
 \section{Background and contract}\label{section:background}
 
 \subsection{What remains after a process stops?}
-We consider processes sharing coherent memory. They may map an arena at different addresses. The application passes offsets, publishes completed writes, and excludes stale readers before release. It must retain the mappings and the metadata. An offset can become valid again for an unrelated object. Offset equality alone supplies no lifetime guarantee.
+Processes share coherent memory, possibly at different addresses. The application retains mappings, passes offsets, publishes writes and excludes stale readers before release. Reusing an offset does not preserve object identity.
 
-A process can pause indefinitely after leaving the allocator. The next process must be able to claim compatible free space without a callback to the producer, a private cache flush, a maintenance thread or relocation of live bytes. Pausing inside a critical section is outside this contract. A lock owner can block progress.
+A worker may pause indefinitely outside the allocator. No thread or process may reserve free space for its exclusive use. A successor must be able to claim compatible space without waking a producer, flushing a private cache or relocating live data. An access record may delay a caller but never reserves a free block (Section~\ref{section:allocation}). A paused lock holder can block progress.
 
 \subsection{Allocation policies}
-Ownership can reduce synchronization by keeping a worker's common operations local~\cite{hoard,batchit}. In the Cxlalloc implementation we study, a remote free can update a count without returning a usable position to an allocation bitmap~\cite{cxlalloc}. Shared free lists and trees take a different approach. Each worker searches a common index~\cite{boost}. We ask how much of a footprint difference can be traced to these policies and what it costs to share an index at smaller granularity.
+Ownership can reduce synchronization~\cite{hoard,batchit}. In Cxlalloc a remote free can update a count without restoring a bitmap position~\cite{cxlalloc}. Shared trees expose one index to all workers~\cite{boost}. We study the cost of sharing at box granularity.
 
 \subsection{What a remote release guarantees}\label{section:reuse}
 
-A \emph{remote release} is a release by a process other than the allocating process. Consider a box with live neighbors on either side of an object. Once the releaser publishes the restored bits and unlocks the box, every search can consider this hole. A writer does not have to notify the original producer. No process has an exclusive reservation on that hole.
+After a \emph{remote release} by another process, any worker can consider the restored run once the releaser unlocks the box.
 
 \textit{[Derived]} Assume a quiescent arena, an available access record and exactly one legal run in an existing nonempty box. Suppose no new box can serve the request. The cyclic traversal covers every open child regardless of the initial hint. The prefix filter cannot exclude a suitable leaf after a synchronized release, and the locked mask search finds the run. With no competing operations, the request therefore succeeds at that position. Section~\ref{section:failures} tests a single-hole instance. Multiple candidates give no same-offset guarantee. Concurrent changes need separate treatment (Section~\ref{section:allocation}).

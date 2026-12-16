@@ -6,7 +6,7 @@ SQLite provides one eligible class and no process assignments. Dictionary operat
 \paragraph{Portability and accounting.}
 \textit{[Measured protocol]} Our Apple M4 used macOS 26.3, 16~KiB pages and Apple Clang 21 with matching flags. The Cxlalloc port (Rust 1.98.1) adapted barriers and premapped small and large regions without device access, population or fault-driven growth. Linux group limits do not carry over. Neither host used physical Compute Express Link hardware.
 
-Staged budget trials always tracked page sets. Sampling order yielded one inconsistent current/peak pair for Boost sequential fit. The repeat sampled current first. Both series retain all final sampled peaks.
+All staged budget trials tracked page sets. One Boost sequential fit current/peak pair was inconsistent. We sampled current first on repeat and retained all final peaks. We did not test multi-host allocation.
 
 \paragraph{Integrity and recovery.}
 Consumers aborted two early single refills (Cxlalloc prefix and buddy random). An unexplained bit discrepancy recurred on the same backing without an allocator. The eight-refill results need replication. We tested owner-death detection separately from timing.

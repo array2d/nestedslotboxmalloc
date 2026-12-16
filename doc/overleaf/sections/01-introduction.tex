@@ -1,10 +1,10 @@
 \section{Introduction}\label{section:introduction}
 
-One worker fills a cache. A second evicts some entries. Both pause. The next worker must install new values while the surviving entries stay in place. Can it write into the holes immediately? What does that ability cost when several workers update the cache together?
+One worker fills a cache. A second evicts entries. Both pause. Can the next worker fill the holes immediately? What if many workers each leave one live entry?
 
-A remote free can tell an allocator how many objects remain in a slab without telling it which block became free. Even an exact bitmap may help only its owner. These two obstacles call for different tests. We hold the slabs under the successor's control fixed while varying the information available to it. Then we compare designs that already let any process claim space.
+A remote free can report how many objects remain in a slab without identifying the free block. Even an exact bitmap may serve only its owner. We vary position information while fixing which slabs the successor controls, then compare designs that let any process claim space.
 
-A shared tree supports such claims~\cite{boost}. Several independently locked trees can also serve concurrent workers. Nested Slot Boxes takes a different approach to lock granularity. It recursively divides a fixed range, represents free runs with shared masks and locks the box containing the run. The same rule handles every admissible length without a workload-specific size list. Offsets remain stable. No background worker redistributes capacity. A search may visit many boxes, and free slots across a boundary cannot satisfy one request.
+A shared tree allows such claims~\cite{boost}. Nested Slot Boxes recursively divides a fixed range, records free runs in shared masks and locks the box containing the run. One rule covers all admissible lengths. Offsets stay stable. No background worker redistributes space. Searches may visit many boxes and runs cannot span box boundaries.
 
 \paragraph{Contributions.}
 \begin{enumerate}
