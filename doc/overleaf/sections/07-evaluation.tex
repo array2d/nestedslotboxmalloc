@@ -50,8 +50,8 @@ Other prior & 99 & 99 & 0\\
 
 \textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
 
-\paragraph{Who actually overwrote the old bytes?}
-\textit{[Measured]} Across nine unmodified replays the same 2,578 objects supplied 5,960,336 requested bytes. All three runs per library agreed. Boost tree best fit and Nested Slot Boxes touched every old interval. Their distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither touched a new payload page after handoff. They had already touched 3,738 and 3,981 pages respectively. Original Cxlalloc touched 5,217 before handoff and 3,051 new pages after it, with no overlap on the selected intervals. Both shared indexes made effective use of the holes. This leaves open which one to use under contention.
+\paragraph{How much did C's requests overlap the released intervals?}
+\textit{[Measured]} Nine unmodified replays tracked the same 2,578 intervals totaling 5,960,336 requested bytes. All three runs per library agreed. With Boost tree best fit and Nested Slot Boxes, C's requests intersected every selected interval. Distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither count in Equation~\eqref{equation:overlap} measures bytes written. Payload page counts stayed at 3,738 and 3,981 respectively after handoff. With original Cxlalloc, C's requests missed every selected interval and added 3,051 pages to the previous 5,217.
 
 \paragraph{Within-design control.}
 \textit{[Measured]} We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting nonempty boxes to their creator forces the new writer to use a mean of 212 new addresses (192--224) over 24 random masks at $N=64$ and 1,728 (1,504--2,016) at $N=256$. Retaining a prefix requires zero and 96 respectively. Removing the restriction yields zero in every first refill.
@@ -210,7 +210,13 @@ At a 32~MiB service limit, median times over eight completions each were 98.85~m
 
 \subsection{When do contiguous cache fragments help?}\label{section:cache}
 
-\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After a 4~KiB sector test, we set the unit for all contiguous allocators to eight tokens on a 32~GiB Body (92~KiB left). Boxes used a 55,848-byte Head. We enabled assertions and \nolinkurl{-O3 -march=native}.
+\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After testing 4~KiB sectors, we used eight-token units for Table~\ref{table:cache}. We enabled assertions and \nolinkurl{-O3 -march=native}.
+
+\textit{[Derived]} The 32~GiB device holds 186,413 units of 184,320 bytes, leaving 92~KiB. Boxes, both bitmap designs, OffsetAllocator, buddy and eight-token pages address all 186,413 units. Buddy rounds unit counts up to powers of two. Whole 16-, 32- and 64-token pages cover 186,412, 186,412 and 186,408 units respectively.
+
+\textit{[Measured]} Each eight-byte unit in the three-level logical root ($64^3$ units, Equation~\eqref{equation:span}) represents eight tokens. We reserve unit ranges $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in that order. We concatenate the remaining ranges in ascending order from device offset zero and retain each logical offset for release.
+
+\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two extra records for leaves (Equation~\eqref{equation:records}). Including the root gives $1+46(1+2)=139$ records. With two-byte headers, rounding $139(384+2)$ bytes up to a multiple of eight and adding the 2,192-byte prefix bounds the Head at 55,848 bytes.
 
 \begin{table}[t]
 \caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}

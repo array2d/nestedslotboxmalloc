@@ -3,13 +3,18 @@
 \paragraph{Workloads and parallelism.}
 SQLite supplies one eligible class and no process assignments. We do not know how often live services hand off work. Regional trials share history across stages and use barriers, regular groups, one variable sequence and at most 16 regions. One epoch at 64~MiB cannot establish steady-state rates. Synthetic dictionary and cache tests isolate operations and cannot predict service latency.
 
+\paragraph{What does nesting buy?}
+\textit{[Derived]} Two flat bitmaps for availability and object starts over $2^{24}$ eight-byte units would use 4~MiB, leaving 2,192 bytes for locks and other controls under the budget of Section~\ref{section:pressure}. We have no timing for this alternative. The partitioned bitmaps in Table~\ref{table:cache} use much larger units.
+
 \paragraph{Portability and accounting.}
 \textit{[Measured protocol]} Our Apple M4 used macOS 26.3, 16~KiB pages and Apple Clang 21 with matching flags. The Cxlalloc port (Rust 1.98.1) adapted barriers and premapped small and large regions without device access, population or fault-driven growth. Linux group limits do not carry over. Neither host used physical Compute Express Link hardware.
 
 All staged budget trials tracked page sets. One Boost sequential fit current/peak pair was inconsistent. We sampled current first on repeat and retained all final peaks. We did not test multi-host allocation.
 
 \paragraph{Integrity and recovery.}
-Consumers aborted two early single refills (Cxlalloc prefix and buddy random). An unexplained bit discrepancy recurred on the same backing without an allocator. The eight-refill results need replication. We tested owner-death detection separately from timing.
+\textit{[Measured]} On the Linux host, consumers aborted two early single-refill trials (Cxlalloc with 600-byte objects and prefix retention, buddy with 4,096-byte objects and random retention). Neither abort recurred in 100 isolated attempts per case. These trials and retries supply no timings here.
+
+In a separate Cxlalloc integration check, one bit changed in a 4,096-byte replacement. Replaying writes and checks without allocator calls reproduced the difference in 96 of 100 passes on that shared file and zero of 100 on a fresh file in \nolinkurl{/dev/shm}. The cause and any link to the aborts remain unknown. The eight-refill series on the same host used fresh shared mappings and verified live words. Figure~\ref{figure:charge} and Table~\ref{table:six} still need independent replication.
 
 \paragraph{Scope of the model.}
 Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed placement or kernel charges. The dense tree in Equation~\eqref{equation:cost} exceeds our record pool by 598,660 bytes. We inspected layouts after workers stopped. The timing runs captured no bitmap at the first failure. Durability and bare-metal performance remain untested.

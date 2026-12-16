@@ -3,7 +3,7 @@
 Both indexes reused over 99\% of selected SQLite bytes. At 64~MiB boxes beat hinted trees on the first mixed step. Sixteen hashed trees had lower allocation tail latency and reached 128~MiB. In the 112~MiB fill diagnostics, boxes offered seven consecutive slots at most. Shared access could not supply the eighth. For attention caches, boxes cut device calls versus small pages, while partitioned bitmaps led parallel index updates.
 
 \paragraph{Artifact availability.}
-The repository contains staged drivers, screens and \nolinkurl{benchmark/results.csv}. We keep patches, traces, counters and the pressure and cache drivers separately.
+In \nolinkurl{benchmark/results.csv}, filter the \nolinkurl{question} column by \nolinkurl{fixed-slab-handoff} for Table~\ref{table:handoff} and \nolinkurl{shared-region-pressure} for Figure~\ref{figure:pressure} and Table~\ref{table:hint}. The \nolinkurl{experiment} prefixes \nolinkurl{ordinal} and \nolinkurl{previous} distinguish hashed and release-hint trials. Running \texttt{python3 benchmark/run.py check} verifies both archive digests. We keep intervention patches, traces, counters and the pressure and cache drivers separately.
 
 \paragraph{Use of AI tools.}
 OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and drafting. Measurements come from recorded program runs.

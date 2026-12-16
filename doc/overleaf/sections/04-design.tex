@@ -84,7 +84,28 @@ An empty candidate set means that the request exceeds the maximum object size $(
 \label{figure:rounding}
 \end{figure*}
 
-\textit{[Derived]} At $N=64$, the last leaf run holds 504 bytes. A 505-byte request fits a single parent slot and 513 bytes needs two. At $N=128$, 600 bytes fits 75 leaf slots exactly, at the cost of a second word per mask (Figure~\ref{figure:rounding}). Changing $N$ changes legal Body lengths.
+\textit{[Derived]} At $N=64$, the last leaf run holds 504 bytes. A 505-byte request fits a single parent slot and 513 bytes needs two. At $N=128$, 600 bytes fits 75 leaf slots exactly, at the cost of a second word per mask (Figure~\ref{figure:rounding}).
+
+\paragraph{Choosing a fanout.}
+\textit{[Derived]} Let $h(r)$ count live objects requesting $r$ bytes. Among the pairs $(N,K)$ allowed by Equation~\eqref{equation:span}, discard any that cannot represent a live request or for which $\sum_r h(r)C(r)>B_K$ by Equation~\eqref{equation:rounding}. A 128~MiB Body requires $bK=24$, leaving three choices. The table compares rounded capacity for the mixed sequence of Section~\ref{section:replacement} and fixed 600-byte requests at equal object counts. The larger count comes from the 112~MiB mixed target in Section~\ref{section:pressure}.
+
+\begin{center}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+& & \multicolumn{2}{c}{8 objects (bytes)} & \multicolumn{2}{c}{110,528 objects (MiB)}\\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+$N{\uparrow}$ & $K$ & Mixed & Fixed 600 & Mixed & Fixed 600\\
+\midrule
+16  & 6 & 10,328 & 5,120 & 136.08 & 67.46\\
+64  & 4 &  9,176 & 8,192 & 120.90 & 107.94\\
+256 & 3 & 10,288 & 4,800 & 135.55 & 63.24\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Only $N=64$ passes this test for the mixed target. It rounds 2,312 bytes to 2,560 while both alternatives require 4,096. For 600-byte objects, $N=256$ eliminates padding. The test gives a necessary condition for placement. It excludes Head space, external fragmentation and the effects of concurrency.
 
 \paragraph{Comparison with binary buddies.}
 A buddy allocator rounds to the next power-of-two block of at least $u$ bytes~\cite{wilson,buddy}. This is a multiple of $w_k$ since $r>(1-1/N)w_k>w_k/2$ for $k>1$. Equation~\eqref{equation:rounding} picks the smallest covering multiple, so capacity cannot exceed buddy rounding. A run can also span adjacent slots 1 and 2 when their aligned partners 0 and 3 are busy. Metadata and placement can still reduce the live set.

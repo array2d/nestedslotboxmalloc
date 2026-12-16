@@ -11,6 +11,12 @@ Cxlalloc~\cite{cxlalloc} (Sections~3.1, 3.2.1 and Figure~4) decrements a counter
 \paragraph{Shared indexes.}
 PostgreSQL locks by size class and serializes new superblocks and large allocations~\cite{postgresql}. OpenSIPS locks free-block buckets~\cite{opensips}. Box locks permit concurrent equal-size allocations. We timed neither server.
 
+\paragraph{Bitmap search.}
+In jemalloc's bitmap tree, upper bits summarize availability in lower groups~\cite{jemallocbitmap}. Linux searches a flat bitmap for aligned runs of clear bits~\cite{linuxbitmap}. An upper slot in our tree can hold data or contain a child box. Coarser slots shorten the required run at the cost of rounding. Every run must fit inside one box.
+
+\paragraph{Protection during traversal.}
+Hazard pointers protect individual objects from reclamation~\cite{hazardpointers,hazardprotect}. Our traversal publishes a Body offset and checks the entrance before following the link. Nested intervals let one offset protect the current path. A record shared by several leaves also requires the last child in its group to detach (Section~\ref{section:allocation}).
+
 \paragraph{Where metadata lives.}
 Vmem uses external boundary tags for resources unable to hold metadata~\cite{vmem} (Section~4.4.1). Our external Head packs several leaves per record. One surviving leaf keeps that record allocated.
 
