@@ -1,0 +1,125 @@
+\section{Design of Nested Slot Boxes}\label{section:design}
+
+\subsection{From slot indices to byte offsets}
+
+The \emph{Head} stores metadata. The \emph{Body} holds application bytes. Each box has a description (nodehead) in the Head and an interval (nodebody) in the Body. Several descriptions can share a record. Each child subdivides one parent slot. The Body spans exactly one root box at level $K$. An allocation unit occupies $u=8$ bytes. The build fixes $N$ slots per box. A level-$k$ box spans $B_k$ bytes with slot width $w_k$ for $1\le k\le K$, where $B_0=u$.
+\begin{equation}\label{equation:span}
+\begin{aligned}
+N&=2^b,\quad b\in\{4,5,6,7,8,9,10\},\\
+B_k&=uN^k,\quad w_k=B_{k-1}.
+\end{aligned}
+\end{equation}
+
+Zero-based indices $s_j$ select children above level $k$ and the first object slot at $k$. Process $p$ maps the Body at $a_p$ and resolves offset $o$ by
+\begin{equation}\label{equation:address}
+\begin{aligned}
+o&=\sum_{j=k}^{K} s_j w_j,\\
+s_j&=\lfloor o/w_j\rfloor\bmod N,\quad k\le j\le K,\\
+\operatorname{address}_p(o)&=a_p+o.
+\end{aligned}
+\end{equation}
+\begin{figure*}[t]
+\centering
+\resizebox{0.94\textwidth}{!}{\input{slot-tree.tex}}
+\caption{Two nodeheads describe a nested pair of intervals. \textit{[Derived]} Both blue descriptions fit in one Head record. Orange intervals occupy the Body. The lower row magnifies the first root slot. Parentheses give the capacity after rounding. Offsets follow from Equation~\eqref{equation:address}.}
+\Description{The root divides a 32 KiB region into 64 slots. Slot zero contains a child box whose slots 61 through 63 hold A. Root slots 62 and 63 hold B.}
+\label{figure:tree}
+\end{figure*}
+
+\textit{[Derived]} Figure~\ref{figure:tree} illustrates a 32~KiB Body with $N=64$. Its 64 root slots each span 512 bytes. A request for 23 bytes creates a child in root slot 0. Object A occupies three eight-byte slots starting at child slot 61. Object B requests 600 bytes and occupies two root slots starting at slot 62. Their offsets and reserved intervals $Q_A,Q_B$, including padding, are
+\begin{equation}\label{equation:example}
+\begin{aligned}
+o_A &= 0\cdot512+61\cdot8=488,\\
+Q_A &= [488,512),\\
+o_B &= 62\cdot512=31744,\\
+Q_B &= [31744,32768).
+\end{aligned}
+\end{equation}
+
+\subsection{Two mappings, one layout rule}
+The caller initializes a zeroed Head once. It may supply two mappings or place the Head below the Body in one range of $T$ bytes, with a boundary at $T-B_K$. Both use Body-relative offsets and pool indices. All participants must agree on the shared layout. Both modes in \nolinkurl{tutorial/01_basic.c} produced the offsets above.
+
+\textit{[Measured]} The Linux Head prefix occupies 2,192 bytes including 32 access records of 64 bytes. The remaining Head holds a fixed-size \texttt{blockmalloc} 0.2.1 pool. With $N=64$ a record occupies 384 bytes. A 4,096-byte pool with two-byte headers holds ten records. The illustrated root and child share one record.
+
+\subsection{Sharing the pool between parents and leaves}\label{section:leaves}
+
+\textit{[Cited]} For $N=64$, each record above level two has space for 64 child indices. A level-two box has only leaves as children. In place of the child array it stores 16 pairs of masks and two four-byte indices for additional groups. Child slots 0 through 15 use these inline pairs. Slots 16 through 39 share one additional record and slots 40 through 63 share another. Each group draws a record from the same pool when its first leaf appears. Releasing the last object in the last child of a group returns the record to the pool after protected traversals have left (Section~\ref{section:allocation}). The record can then serve as a parent elsewhere.
+
+\textit{[Derived]} Let $L_N$ be the bytes in a leaf's two masks, $D_N$ the bytes in a pool record, $I_N$ the number of inline leaves and $G_N$ the number of additional records needed for all other leaves in a level-two box. Then
+\begin{equation}\label{equation:records}
+\begin{aligned}
+L_N &= 2N/8=N/4,\quad D_N=24L_N=6N,\\
+I_N &= \min(N/4,16),\\
+G_N &= \lceil(N-I_N)/24\rceil .
+\end{aligned}
+\end{equation}
+
+\textit{[Derived]} For $N=64$, a 128~MiB Body has $64^3$ potential leaves. A dense tree uses one root, 64 level-three parents and $64^2$ level-two parents with two additional records each. With four-byte block headers, the record count $P$ and pool cost $D$ are
+\begin{equation}\label{equation:cost}
+\begin{aligned}
+P &= 1+64+(1+G_{64})64^2 = 12{,}353,\\
+D &= P(384+4) = 4{,}792{,}964\ \text{bytes}.
+\end{aligned}
+\end{equation}
+Dividing $D$ by $64^3$ gives 18.28 bytes per leaf before the prefix and pool alignment. The 16-byte mask pair is only part of this cost. A sparse group can consume a whole record for one live leaf.
+
+\subsection{The cost of changing levels}
+
+\textit{[Cited]} The allocator header sets the per-object limit to $N-1$ adjacent slots of one box. Exactly $N$ slots span a whole box, which is one slot of its parent when a parent exists. For candidate levels $j\in\{1,\ldots,K\}$, the allocator selects the smallest representable level and rounds up to a whole number of slots,
+\begin{equation}\label{equation:rounding}
+\begin{aligned}
+k&=\min\lbrace j:0<r\leq(N-1)w_j\rbrace,\\
+m&=\left\lceil r/w_k\right\rceil,\\
+C(r)&=m w_k,\\
+0&\leq C(r)-r<w_k.
+\end{aligned}
+\end{equation}
+An empty candidate set means that the request exceeds the maximum object size $(N-1)B_K/N$. Even a representable request can fail when free slots are scattered or the node pool is exhausted.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.84\textwidth}{!}{\input{request-rounding.tex}}
+\caption{At 513 bytes, 64 slots reserve 1,024 bytes while 128 slots reserve 520. \textit{[Derived]} The $N=64$ curve changes slot width at 505 bytes. The vertical axis has a marked break. Values are derived from Equation~\eqref{equation:rounding}.}
+\Description{Both configurations reserve 512 bytes for requests from 505 to 512. Only the 128-slot box keeps rounding to eight-byte multiples through 544.}
+\label{figure:rounding}
+\end{figure*}
+
+\textit{[Derived]} At $N=64$, the last leaf run holds 504 bytes. A 505-byte request fits a single parent slot and 513 bytes needs two. At $N=128$, 600 bytes fits 75 leaf slots exactly, at the cost of a second word per mask (Figure~\ref{figure:rounding}). Changing $N$ changes legal Body lengths.
+
+\paragraph{Comparison with binary buddies.}
+A buddy allocator rounds to the next power-of-two block of at least $u$ bytes~\cite{wilson,buddy}. This is a multiple of $w_k$ since $r>(1-1/N)w_k>w_k/2$ for $k>1$. Equation~\eqref{equation:rounding} picks the smallest covering multiple, so capacity cannot exceed buddy rounding. A run can also span adjacent slots 1 and 2 when their aligned partners 0 and 3 are busy. Metadata and placement can still reduce the live set.
+
+\subsection{Selecting a run}
+
+\textit{[Cited]} In each box, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
+
+\textit{[Derived]} Let $T=F\lor S\lor J$. For a start $s$ with $S_s=1$, the next boundary $e$ and the run length $m$ are
+\begin{equation}\label{equation:boundary}
+\begin{aligned}
+e &= \min(\{i:s<i<N,\ T_i=1\}\cup\{N\}),\\
+m &= e-s.
+\end{aligned}
+\end{equation}
+Interior slots have no boundary bit. The slot after an object must be free, begin another object, begin a child, or fall at the box end. A lookup at slot 62 of A in Figure~\ref{figure:tree} fails because only slot 61 has a start bit. At slot 61, $e=64$, so release restores exactly three bits. The implementation searches the boundary words from the start toward higher indices and uses the box end if none contains a later boundary.
+
+Let $R_m$ mark every legal start of a run of $m$ free slots. Each of the next $m-1$ bits must agree with the start bit. With zero-filling right shifts and bitwise conjunction $\wedge$,
+\begin{equation}\label{equation:bitmap}
+\begin{aligned}
+R_m&=\bigwedge_{i=0}^{m-1}(F\gg i),\\
+R_{2m}&=R_m\wedge(R_m\gg m).
+\end{aligned}
+\end{equation}
+The first identity excludes runs crossing the end of the box. Within one word, the second doubles the length tested in each step. A final intersection of overlapping runs handles intermediate lengths. For $N>64$ the search walks words from high indices to low indices, carrying the length of the adjacent free run across the boundary. It chooses the highest legal start.
+
+\paragraph{Skipping leaves.}
+\textit{[Derived]} Before the first release, a leaf has one free prefix $[0,f)$. Let $g$ be the number of slots per group and $q$ the stored upper bound in groups. On creation,
+\begin{equation}\label{equation:prefix}
+\begin{aligned}
+g &= \max(1,N/128),\quad q=\lceil f/g\rceil,\\
+q < \lceil m/g\rceil &\implies f\le qg<m .
+\end{aligned}
+\end{equation}
+
+The parent stores $q$ in an atomic byte per leaf. The unlocked filter reads it with relaxed ordering. A stale small value can skip an opportunity during a concurrent release. A large value authorizes no placement. The lock holder reloads the bound before changing the mask. In Figure~\ref{figure:tree} a second request for 62 slots can skip A's leaf because $q=61$.
+
+For a multiword leaf, successful placement refreshes the rounded bound. Since $g$ divides 64, the final nonempty group lies in one word. Counting its free bits and adding the widths of earlier words recovers $f$. For one word the bound may remain loose because that word always contains the entire prefix. The first release stores 255 under the leaf lock before restoring any bits. This disables prefix selection until reconstruction. A search synchronized after the release sees that invalidation or a later write. An overlapping search has no snapshot guarantee. A root leaf uses the bitmap directly.

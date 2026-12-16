@@ -23,6 +23,8 @@
  *
  * 6. We want the same algorithm to allocate space in a large fixed-size
  *    file or on a large fixed-size block device.
+ *    We want the same algorithm to manage physical memory on bare metal
+ *    without an operating system.
  */
 
 #ifndef NESTEDSLOTBOXMALLOC_H

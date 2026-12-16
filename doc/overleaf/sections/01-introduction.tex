@@ -1,16 +1,14 @@
 \section{Introduction}\label{section:introduction}
 
-A producer fills a shared buffer with objects. A consumer keeps a few objects from that batch and frees the rest. Another producer now needs the same number of bytes. If it cannot reuse holes near the survivors, a stable live set can require a growing number of data pages. A job with a hard memory limit can stop even though each new batch has the same size as the first.
+One worker fills a cache. A second evicts entries. Both pause. Can the next worker fill the holes immediately? What if many workers each leave one live entry?
 
-An allocator can make a remote release cheap by recording how many blocks came back to a slab, a region of equal-sized blocks. The counter alone cannot tell a new writer which individual blocks it can use. Cxlalloc makes this tradeoff in its remote release path~\cite{cxlalloc}. A few objects in different slabs can therefore have a different cost from the same objects clustered together. Timing allocation calls or counting identical returned addresses leaves the cost of writing the next batch unknown.
+A remote free can report how many objects remain in a slab without identifying the free block. Even an exact bitmap may serve only its owner. We vary position information while fixing which slabs the successor controls, then compare designs that let any process claim space.
 
-Nested Slot Boxes records the free slots of each box in a shared bitmap. A releaser can restore a run without involving the previous writer. The application keeps stable offsets and chooses when an object is safe to release. The allocator never moves live objects, partitions capacity by process or runs a maintenance thread. Scanning shared masks and coordinating releases take time, and the slot geometry can waste space.
-
-We vary the locations of survivors while holding their count, sizes and ages fixed. Two producers take turns writing, and a third process verifies the data and releases short-lived objects. We separately measure process-group completion, cumulative payload pages and refill time. A process-group peak includes expenses beyond the payload, while a page that has been touched can later be reclaimed.
+A shared tree allows such claims~\cite{boost}. Nested Slot Boxes recursively divides a fixed range, records free runs in shared masks and locks the box containing the run. One rule covers all admissible lengths. Offsets stay stable. No background worker redistributes space. Searches may visit many boxes and runs cannot span box boundaries.
 
 \paragraph{Contributions.}
 \begin{enumerate}
-\item We give a shared-run representation that exposes holes across processes while protecting traversals of recyclable metadata (Sections~\ref{section:model} and~\ref{section:allocation}).
-\item We derive how random retention can pin otherwise full slabs and check the first refill against an observed page count (Equation~\eqref{equation:pinned} and Section~\ref{section:prediction}).
-\item We identify a change in completion under a fixed budget, a reversal in refill time and a first-write effect with an immediate-rewrite control (Tables~\ref{table:budget}, \ref{table:sizes} and~\ref{table:rewrite}).
+\item We separate eligibility from actual byte reuse and bound first-refill page coverage under whole-slab reuse (Section~\ref{section:model}).
+\item We give a shared run representation and show why empty boxes cannot accept new objects during reclamation (Sections~\ref{section:design} and~\ref{section:allocation}).
+\item We isolate the interaction of visibility and ownership in a database replay, then measure throughput, tail latency and failure under equal shared budgets (Section~\ref{section:evaluation}).
 \end{enumerate}

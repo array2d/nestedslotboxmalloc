@@ -8,26 +8,28 @@
 
 \begin{document}
 \setlength{\emergencystretch}{2em}
-\title[Nested Slot Boxes]{Nested Slot Boxes: Cross-Process Page Reuse under a Fixed Memory Budget}
+\title[Nested Slot Boxes]{Nested Slot Boxes: Who Can Reuse Memory After a Cross-Process Free?}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-When one process releases objects and another replaces them, the cost of writing new pages can outweigh the cost of allocation.
-Nested Slot Boxes exposes free runs in shared bitmaps, so another process can reuse holes beside live objects without waiting for the original writer.
-\textit{[Measured]} With a 32~MiB process-group limit and randomly dispersed survivors, Nested Slot Boxes completed 24 of 24 mixed-size trials and Cxlalloc completed none on one Linux host.
-Both completed all 24 trials with survivors concentrated at the front of each size group, and Cxlalloc then refilled faster in a separate uncapped test.
+Can a third process reuse holes beside live objects when the allocating process pauses and another process frees those objects?
+Nested Slot Boxes records free runs in shared metadata and lets any process claim a run under its box lock.
+In a SQLite replay, restoring the positions of 2,578 holes in the same 49 slabs already assigned to the successor reduced the lowest tested limit with six completions in six trials from 39 to 27~MiB in an experimental Cxlalloc build.
+In the first epoch of mixed-size rotation after growth to 64~MiB, eight processes reached 5.945 million verified replacements per second with boxes and 3.569 with 16 independently locked Boost trees, but boxes had higher 99th-percentile allocation latency and failed to grow to 112~MiB.
 \end{abstract}
-\keywords{shared memory, dynamic storage allocation, object lifetimes, page reuse}
+\keywords{shared memory, dynamic storage allocation, remote release, page reuse}
 \maketitle
 
 \input{sections/01-introduction}
-\input{sections/02-model-and-representation}
-\input{sections/03-allocation-isolation-and-failure}
-\input{sections/04-experimental-design}
-\input{sections/05-evaluation}
-\input{sections/06-related-work}
-\input{sections/07-limitations}
-\input{sections/08-conclusion}
-\input{sections/09-references}
+\input{sections/02-background}
+\input{sections/03-model}
+\input{sections/04-design}
+\input{sections/05-concurrency}
+\input{sections/06-implementation}
+\input{sections/07-evaluation}
+\input{sections/08-related-work}
+\input{sections/09-limitations}
+\input{sections/10-conclusion}
+\input{sections/11-references}
 
 \end{document}

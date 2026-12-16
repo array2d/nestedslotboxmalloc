@@ -1,0 +1,39 @@
+\section{A model of reuse at handoff}\label{section:model}
+
+\subsection{Which holes can a successor use?}
+At handoff let $H$ contain the departing producer's released blocks in groups with survivors, $E(r)\subseteq H$ those matching request $r$, $P$ the free positions in the index and $A_c$ the positions worker $c$ may allocate. For fixed blocks with no further constraints the candidates are
+\begin{equation}\label{equation:grant}
+G_c(r)=E(r)\cap P\cap A_c .
+\end{equation}
+An empty intersection rules out these holes. Claims, returns and transfers change the sets. Variable runs also require alignment, length and boundary checks. Overlapping candidates cannot be summed.
+
+For each released block $h$, let $I_h$ denote its old requested byte interval. For replacements with intervals $J_i$, define distinct and cumulative overlap
+\begin{equation}\label{equation:overlap}
+D=\sum_{h\in H}\left|I_h\cap\bigcup_i J_i\right|,\qquad
+R=\sum_{h\in H}\sum_i |I_h\cap J_i|.
+\end{equation}
+We merge half-open intersections per old object for $D$. $R$ counts repeated coverage. Both exclude padding. A new payload page is an offset page absent before handoff. Neither measure tracks residency.
+
+\paragraph{Capacity reserved by ownership.}
+\textit{[Derived]} Consider one pool and size class before any release. Each owner $i$ packs $n_i$ live blocks into exclusive slabs holding $b$ blocks of $d$ bytes each. A new owner cannot use the spare capacity
+\[
+d\sum_i \bigl(b\lceil n_i/b\rceil-n_i\bigr)\ \text{bytes}.
+\]
+Full slabs contribute zero. In a multi-host service, 10,000--100,000 threads might share far fewer allocation identities. If each identity held one 4~KiB block in its own 512~KiB slab, the unused 508~KiB per owner would total 4.84~GiB for 10,000 owners or 48.45~GiB for 100,000. These are hypothetical scales.
+
+\textit{[Cited]} The tested Cxlalloc revision~\cite{cxlalloc} limits thread identifiers to 512 per heap (\nolinkurl{lib.rs}, \nolinkurl{thread.rs}). Its default cache of unassigned slabs is empty. Partly filled slabs still belong to individual threads (\nolinkurl{heap.rs}).
+
+\subsection{How a few survivors can pin many slabs}\label{section:prediction}
+
+Let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume whole-page blocks and a successor unable to use remote frees in nonempty slabs. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with survivors and $U_1$ count distinct payload page bytes through the first refill.
+
+\textit{[Derived]} A slab avoids all survivors exactly when the sample comes from the other $M-b$ blocks. By linearity of expectation and counting the slots available to the new writer,
+\begin{equation}\label{equation:pinned}
+\begin{aligned}
+\mathbb{E}[Z]&=\frac{M}{b}\left(1-\frac{\binom{M-b}{s}}{\binom{M}{s}}\right),\\
+U_1&\ge d\,(M-s+bZ).
+\end{aligned}
+\end{equation}
+All $M$ blocks were touched. At most $M-bZ$ can absorb the $M-s$ replacements, leaving $bZ-s$ fresh blocks to write. Prefix survivors give $Z=\lceil s/b\rceil$. Shared runs avoid this ownership constraint but still incur padding and placement costs.
+
+\textit{[Cited]} In the tested Cxlalloc revision~\cite{cxlalloc}, \nolinkurl{size/large.rs} gives 128 blocks per 512~KiB slab for 4,096-byte requests. \textit{[Derived]} For $M=2048$, $b=128$ and $s=32$, the expected lower bound is 14.8771~MiB for random survivors. \textit{[Measured]} We also evaluated the bound with the actual survivors, treating each consecutive group of 128 allocation indices as one slab. In all 32 random and 32 prefix Linux trials of the paired series (Section~\ref{section:provenance}), the observed $U_1$ equaled the resulting bound. The random mean was 14.84375~MiB (range 13.875 to 15.875) and all prefix trials covered 8.375~MiB. The theoretical expectation averages over all possible samples. We performed this check after observing the traces. It does not reconstruct internal slab identities or predict later rounds.

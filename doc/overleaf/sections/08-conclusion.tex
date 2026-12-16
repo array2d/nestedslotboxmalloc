@@ -1,9 +1,0 @@
-\section{Conclusion}
-
-The next writer's cost depends on where the survivors are. Shared bitmaps let a process claim individual holes while neighbors stay live. \textit{[Measured]} In the mixed random workload under a 32~MiB limit, Nested Slot Boxes completed all 24 trials and Cxlalloc completed none. Both completed all prefix trials at this limit (Table~\ref{table:budget}). The prefix also reversed the uncapped timing comparison (Table~\ref{table:sizes}). The immediate-rewrite control links the observed time advantage to the first write, and the Boost results show that other policies can consume less memory. A production trace with overlapping writers is the next test of the scope of these observations.
-
-\paragraph{Artifact availability.}
-The accompanying repository contains the driver in \nolinkurl{benchmark/shared-lifetime/}, the observations in \nolinkurl{benchmark/results.csv} and the commands in \nolinkurl{benchmark/README.md}. The Linux replay reconstructs the selection sequence from each seed. The macOS port is a separate exploratory build. Only its mixed random observations are included in the archive. The earlier single-refill study and its integrity notes remain at revision \texttt{5c6a0a57}.
-
-\paragraph{Use of AI tools.}
-OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and manuscript drafting. The measurements come from recorded executions of the programs.

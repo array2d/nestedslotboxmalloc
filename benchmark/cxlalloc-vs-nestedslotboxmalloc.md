@@ -7,6 +7,31 @@
 
 This comparison covers [Cxlalloc at `eba659a`][cxl] and the [Nested Slot Boxes header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) with 64 slots per box. The tests used local shared memory on one Linux host. They do not measure a Compute Express Link (CXL) device or a multi-host fabric.
 
+## How many threads hold partially filled slabs?
+
+One thread can still use the spare positions in its own slabs while another thread has to extend the heap. To isolate this effect from remote release, we kept all 256 initial objects live. Across one fresh heap per run, producers divided those objects round-robin and paused outside the allocator. One new thread requested enough additional objects to bring live payload to 128 MiB. We counted the new payload placed in the 128 MiB Body for Nested Slot Boxes and in the 128 MiB starting at the lowest initial Cxlalloc address. Both object sizes match their allocation classes exactly. The Cxlalloc large heap could grow and served every remaining request beyond the window.
+
+**Observed successor payload inside the window, in MiB.** Rows follow increasing producer count. All three repetitions agreed. Each column pair uses a separate fixed object size.
+
+| Producers ↑ | Cxlalloc, 4 KiB | Nested Slot Boxes, 4 KiB | Cxlalloc, 256 KiB | Nested Slot Boxes, 256 KiB |
+|---:|---:|---:|---:|---:|
+| 1 | 127 | 127 | 64 | 64 |
+| 2 | 127 | 127 | 64 | 64 |
+| 4 | 126 | 127 | 64 | 64 |
+| 8 | 124 | 127 | 64 | 64 |
+| 16 | 120 | 127 | 64 | 64 |
+| 32 | 112 | 127 | 64 | 64 |
+| 64 | 96 | 127 | 64 | 64 |
+| 128 | 64 | 127 | 64 | 64 |
+| 192 | 32 | 127 | 32 | 64 |
+| 256 | 0 | 127 | 0 | 64 |
+
+Joining the producers with their objects live gave the same counts. When producers instead released all objects before exiting, the successor placed 128 MiB inside the window for every configuration. We checked non-overlap and the first and last word of each live object. The measurement describes placement. It does not count resident pages or show a permanent leak.
+
+Each [512 KiB slab][large] holds 128 blocks of 4 KiB or two blocks of 256 KiB. With 256 producers and one 4 KiB block each, the other 127 positions per slab remain outside the successor's lists. At 128 producers and two 256 KiB objects each, all slabs are full and the two designs tie. Empty-slab caching was already disabled by [default][defaults].
+
+For a multi-host service, count distinct owners in each shared pool and size class. Many requests may share one allocation identity. The tested revision [limits identifiers to 0 through 511][thread-limit] per heap. The [paper's model](../doc/overleaf/sections/03-model.tex) treats larger owner counts as hypothetical. Nested Slot Boxes forbids exclusive free-space reserves for both threads and processes. Its 32 borrowed access records limit concurrent entry and hold no free blocks.
+
 ## Repeated refill and the first write
 
 The [fixed-budget experiment](README.md#repeated-refill-under-a-fixed-budget) holds live bytes constant while changing which objects stay live. The following uncapped paired Linux series uses seeds 101–132. Rows follow median refill time ascending within each layout. Times are nanoseconds per replacement. Each column has its own median.
@@ -22,7 +47,7 @@ For random survivors, Nested Slot Boxes saved a median **36.81%** on refill acro
 
 A separate immediate-rewrite experiment tested whether writing the same addresses twice changes the result. In the random mixed workload, first writes took 408.71 ns for Nested Slot Boxes and 1,159.89 ns for Cxlalloc. Repeat writes took 159.57 and 152.50 ns. Median minor faults fell from 4,620 and 14,112 to zero for both. Caching and translations also change on the second pass. The test cannot assign the entire difference to faults.
 
-For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/02-model-and-representation.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
+For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/03-model.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
 
 ## Follow a 600-byte object
 
@@ -119,6 +144,7 @@ Prefer Cxlalloc when the workload resembles the fresh batches above and benefits
 [owned]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/raw.rs#L341-L373
 [pop]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L201-L287
 [remote]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L328-L438
+[thread-limit]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/thread.rs#L13-L17
 [defaults]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/lib.rs#L60-L67
 [init]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc-static/src/lib.rs#L128-L155
 [recover]: https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/recover.rs#L12-L30

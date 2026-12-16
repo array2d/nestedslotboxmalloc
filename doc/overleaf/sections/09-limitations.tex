@@ -1,0 +1,17 @@
+\section{Limitations}\label{section:limitations}
+
+\paragraph{Workloads and parallelism.}
+SQLite provides one eligible class and no process assignments. Dictionary operations are synthetic. Live handoff frequencies remain unknown. Regional tests use barriers, regular groups, one variable sequence and at most 16 regions. Stages share history. One epoch at 64~MiB cannot establish steady-state rates. Section~\ref{section:cache} measures hits, index rotation and hot-set transfers separately. Synthetic requests cannot predict inference latency.
+
+\paragraph{Portability and accounting.}
+\textit{[Measured protocol]} Our Apple M4 used macOS 26.3, 16~KiB pages and Apple Clang 21 with matching flags. The Cxlalloc port (Rust 1.98.1) adapted barriers and premapped small and large regions without device access, population or fault-driven growth. Linux group limits do not carry over. Neither host used physical Compute Express Link hardware.
+
+All staged budget trials tracked page sets. One Boost sequential fit current/peak pair was inconsistent. We sampled current first on repeat and retained all final peaks. We did not test multi-host allocation.
+
+\paragraph{Integrity and recovery.}
+Consumers aborted two early single refills (Cxlalloc prefix and buddy random). An unexplained bit discrepancy recurred on the same backing without an allocator. The eight-refill results need replication. We tested owner-death detection separately from timing.
+
+\paragraph{Scope of the model.}
+Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed placement or kernel charges. Stable offsets preclude compaction. The dense tree in Equation~\eqref{equation:cost} exceeds our record pool by 598,660 bytes. Even with spare records a run may not fit.
+
+We did not test durability or bare-metal performance.

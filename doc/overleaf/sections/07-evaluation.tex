@@ -1,0 +1,244 @@
+\section{Evaluation}\label{section:evaluation}
+
+\paragraph{How much space can a new thread reach?}
+\textit{[Measured]} In one Linux process we distributed 256 equal requests round-robin among $1,2,4,\ldots,128,192,256$ threads on a fresh heap. They paused. Another thread requested enough objects to bring live payload to 128~MiB. We counted new bytes placed in the box Body or within 128~MiB starting at Cxlalloc's lowest initial address. Cxlalloc could grow beyond it.
+
+With 4~KiB objects and 1, 64, 128 and 256 owners, Cxlalloc placed 127, 96, 64 and 0~MiB inside. Boxes placed 127~MiB throughout. With 256~KiB objects both placed 64~MiB through 128 owners. At 256 owners Cxlalloc placed zero and boxes still placed 64~MiB. All three runs per setting agreed. Joining producers with objects live preserved the counts. When producers freed everything first, both placed 128~MiB. We measured offsets only.
+
+\subsection{Which positions can the successor use?}
+\textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.
+
+\begin{table*}[t]
+\caption{Only restoration with transfer of $T$ recovered the selected positions. \textit{[Measured]} Experimental Cxlalloc. Rows follow the smallest tested six-of-six limit, then median peak at 192~MiB, both ascending. Each of the five middle columns counts completions out of six at the indicated limit in MiB. All settings failed at 24 and 25 and completed at 40 and 192. At 28, 29, 36 and 37 the counts matched 32. All three offset traces per setting agreed on the new 4~KiB pages and reused positions.}
+\label{table:handoff}
+\centering\small
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak at 192 (MiB) & New pages & Reused\\
+\midrule
+Yes & $T\cup O$ &0&6&6&6&6&27&27.20&100&2,578\\
+Yes & $T$       &0&6&6&6&6&27&27.35&106&2,578\\
+Yes & $O$       &0&0&0&5&6&39&38.14&2,917&0\\
+No  & $O$       &0&0&0&4&6&39&38.20&2,917&0\\
+No  & $T\cup O$ &0&0&0&5&6&39&38.58&3,016&0\\
+Yes & None      &0&0&0&0&6&39&38.70&3,051&0\\
+No  & None      &0&0&0&0&6&39&38.77&3,051&0\\
+No  & $T$       &0&0&0&0&6&39&38.92&3,150&0\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} Each of the 2,578 selected requests was 2,312 bytes in a 4,096-byte class. C made 120,797 requests. Only restoration with transfer of $T$ enabled reuse of the selected positions. Every position was used in both such settings. One position received eight requests of 2,248 bytes each, leaving 64 old bytes uncovered. Equation~\eqref{equation:overlap} gives $D=5{,}960{,}272$ distinct bytes and $R=65{,}590{,}992$ bytes with repeats. The eligible cohort represents one class despite the variable input.
+
+\begin{table}[t]
+\caption{Unseen slabs account for most avoided first touches. \textit{[Measured]} New payload pages with all 49 slabs assigned to C, sorted by reduction. Unseen slabs had no prior payload. Other prior slabs exclude $T$ and $O$.}
+\label{table:intervention}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Slabs & Unrestored & Restored & Reduction\\
+\midrule
+Unseen & 2,818 & 0 & 2,818\\
+Target $T$ & 99 & 1 & 98\\
+Other linked $O$ & 0 & 0 & 0\\
+Other prior & 99 & 99 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Table~\ref{table:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
+
+\textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
+
+\paragraph{Who actually overwrote the old bytes?}
+\textit{[Measured]} Across nine unmodified replays the same 2,578 objects supplied 5,960,336 requested bytes. All three runs per library agreed. Boost tree best fit and Nested Slot Boxes touched every old interval. Their distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither touched a new payload page after handoff. They had already touched 3,738 and 3,981 pages respectively. Original Cxlalloc touched 5,217 before handoff and 3,051 new pages after it, with no overlap on the selected intervals. Both shared indexes made effective use of the holes. This leaves open which one to use under contention.
+
+\paragraph{Within-design control.}
+\textit{[Measured]} We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting nonempty boxes to their creator forces the new writer to use a mean of 212 new addresses (192--224) over 24 random masks at $N=64$ and 1,728 (1,504--2,016) at $N=256$. Retaining a prefix requires zero and 96 respectively. Removing the restriction yields zero in every first refill.
+
+\subsection{How does concurrency change the ranking?}
+
+\begin{table}[t]
+\caption{Boxes led at eight workers in the small mixed screen. \textit{[Measured]} Millions of replacements per second. Columns count workers. Rows follow the eight-worker rate descending. Each rate uses the median elapsed time of six independent services.}
+\label{table:concurrent}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Allocator & 1 & 2 & 4 & 8 & 16\\
+\midrule
+Nested Slot Boxes &2.49&4.67&6.30&9.25&7.04\\
+Cxlalloc &2.83&3.78&4.62&7.53&5.56\\
+Lightning &2.65&2.38&2.02&1.33&1.07\\
+Binary buddy &0.93&0.80&0.83&0.87&0.51\\
+Boost sequential fit &2.96&1.48&0.87&0.66&0.51\\
+Boost tree best fit &2.23&1.96&1.34&0.48&0.64\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} At eight workers the ranges for Nested Slot Boxes and Cxlalloc were 1.60--9.84 and 7.02--7.86 million replacements per second (Table~\ref{table:concurrent}). Their median group peaks were 5.71 and 15.91~MiB. Cxlalloc had faster typical individual calls. Its median trial 99th percentiles were 93~ns for allocation and 166~ns for release, against 292.5 and 281~ns for boxes. At the 99.9th percentile allocation reversed (1,124 versus 761.5~ns). For fixed 600-byte objects Cxlalloc led on completed replacements, 14.88 versus 11.47 million per second. The metric includes verification and writes.
+
+\paragraph{Code generation and size order.}
+We repeated the test with one common driver object linked to separate adapters and 32 epochs. Across six trials at eight workers, the mixed rates were 12.01 (11.73--13.18) for boxes and 8.03 (7.34--8.33) for Cxlalloc. The fixed-size rates were close, 15.52 and 15.56. Advancing each index by one size each epoch preserves the histogram. In ten such trials the eight-worker medians were 9.40 and 7.46. At sixteen workers the ordering reversed to 5.75 and 7.77 with wide ranges of 1.52--11.98 and 1.25--9.12. Sixteen workers share eight physical cores.
+
+\textit{[Measured]} With stable mixed sizes at eight workers, adding a process-shared mutex around each call reduced the median over eight trials from 12.37 to 1.89 million replacements per second. This serializes the same implementation. The next test instead allows both designs to update disjoint regions concurrently.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\definecolor{boxcolor}{HTML}{006B71}
+\definecolor{treecolor}{HTML}{9D3C0B}
+\foreach \shift/\top/\step/\labeltext in {0/10/2/Throughput (million replacements per second),8.1/15/3/Allocation latency at the 99th percentile ($\mu$s)}{
+\begin{scope}[shift={(\shift,0)},x=0.052cm,y={2.9cm/\top}]
+\foreach \v in {0,\step,...,\top}{
+\draw[black!14] (0,\v)--(130,\v);
+\node[left] at (0,\v){\v};
+}
+\foreach \v in {0,32,64,96,128}{\node[below] at (\v,0){\v};}
+\draw[black!55] (0,\top)--(0,0)--(130,0);
+\node[anchor=south west] at (0,\top){\labeltext};
+\draw[black!50,dotted] (112,0)--(112,\top);
+\ifnum\top=10
+\draw[boxcolor,thick] plot[mark=*,mark size=1.6pt] coordinates {(2.076,9.226) (32.047,6.171) (64.029,5.945) (80.053,6.157) (96.012,5.971)};
+\draw[treecolor,thick,dashed] plot[mark=square*,mark size=1.4pt] coordinates {(2.076,3.946) (32.047,3.571) (64.029,3.569) (80.053,3.783) (96.012,3.799) (112.035,3.812) (120.015,3.868) (128.059,3.880)};
+\else
+\draw[boxcolor,thick] plot[mark=*,mark size=1.6pt] coordinates {(2.076,0.487) (32.047,9.243) (64.029,11.170) (80.053,10.770) (96.012,12.319)};
+\draw[treecolor,thick,dashed] plot[mark=square*,mark size=1.4pt] coordinates {(2.076,5.508) (32.047,5.707) (64.029,5.804) (80.053,5.326) (96.012,5.337) (112.035,5.228) (120.015,5.079) (128.059,4.887)};
+\fi
+\end{scope}
+}
+\node at (7.4,-0.72){Live requests (MiB)};
+\draw[boxcolor,thick] (0,-0.72)--(0.8,-0.72) node[right]{Nested Slot Boxes};
+\fill[boxcolor] (0.4,-0.72) circle (1.6pt);
+\draw[treecolor,thick,dashed] (10.6,-0.72)--(11.4,-0.72) node[right]{Boost, 16 regions};
+\fill[treecolor] (10.95,-0.77) rectangle (11.05,-0.67);
+\end{tikzpicture}
+\caption{After growth, boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Points show median rates over five trials and median trial percentiles over three separate runs. Boxes failed during growth to 112~MiB (dotted line) in all eight runs. We omit uncompleted stages.}
+\Description{The box rate starts at 9.23 million replacements per second and stays near six from 32 to 96 MiB. Its allocation tail rises above nine microseconds. The tree continues through 128 MiB.}
+\label{figure:pressure}
+\end{figure*}
+
+\subsection{Do independently locked trees close the gap?}\label{section:regions}
+
+\textit{[Measured]} At the 64~MiB target we rotated mixed sizes across 63,168 objects. With one worker the median rates were 1.309 million replacements per second for boxes and 1.612 for 16 trees. With eight workers the first epoch took a median 10.63~ms for boxes and 17.70~ms for 16 trees. Boxes reached 5.945 (range 5.814--6.042). For 1, 2, 4, 8 and 16 regions the tree rates were 0.834, 1.343, 2.031, 2.794 and 3.569 (last range 3.257--3.607). Tree rates were still increasing at 16 regions.
+
+\textit{[Measured]} At this stage boxes occupied 72,453,696 Body bytes for 67,139,688 requested bytes. Including the reserved Head gave 76,650,192 bytes, versus a median of 67,820,864 bytes for 16 trees measured as budget minus free bytes. The 8.42~MiB difference excludes the driver and does not measure residency.
+
+\begin{table}[t]
+\caption{The throughput gap persisted with release hints. \textit{[Measured]} Eight workers at 64~MiB, five fresh trials. Rows follow median box rate descending, in millions of replacements per second. Ratio uses unrounded box and 16-region medians.}
+\label{table:hint}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Sequence & Boxes & 16 trees & 8 trees & Ratio\\
+\midrule
+Fixed 600 & 12.398 & 8.437 & 6.087 & $1.47\times$\\
+Stable mixed & 9.399 & 6.579 & 4.977 & $1.43\times$\\
+Boundary & 7.682 & 5.138 & 3.865 & $1.50\times$\\
+Rotating mixed & 5.973 & 3.913 & 2.962 & $1.53\times$\\
+Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. We did not measure hinted call latencies. The designs differ in placement, indexing and locking.
+
+\paragraph{Latency and search.}
+\textit{[Measured]} Figure~\ref{figure:pressure} shows why the completion rate alone can mislead. At 64~MiB with rotating sizes the median trial 99th percentiles for allocation and release were 11,170 and 280~ns for boxes versus 5,804 and 5,911~ns for 16 trees. Leaving each object's length unchanged reduced the box allocation percentile to 212~ns. In the separate counted runs both size orders had a median of four box visits per allocation. Their 99th percentiles were 4 for stable sizes and 958 for rotation. The slowest 1\% of rotating allocations accounted for a median 40.82\% of visits. This association does not isolate time spent searching.
+
+\paragraph{When growth stops.}
+\textit{[Measured]} Under rotation, boxes completed 96~MiB but failed at the next target. All five tree configurations reached 128~MiB. With stable mixed sizes boxes reached 112~MiB. The 16-region tree itself completed only one of five timing trials at 128~MiB under variable rotation.
+
+\textit{[Measured]} In the separate three-process test with dispersed survivors, the first failed mixed request left 116.26~MiB live in boxes and 130.80~MiB in 16 trees. Even limiting the trees to 128~MiB in a separate run allowed 126.84~MiB. Boxes could not place a 4,096-byte run despite 2.54~MiB of unused slots and 4,161 of 10,810 records in use. The failed search made 8,322 visits over two passes. Fixed 504-byte requests exhausted the record pool at 110.25~MiB. Fixed 600-byte requests exhausted the Body at 75~MiB because each occupied 1,024 bytes (Equation~\eqref{equation:rounding}).
+
+\subsection{Does survivor placement predict completion?}\label{section:budget}
+\textit{[Measured]} At 32~MiB, both Boost policies, boxes and buddy completed all 24 mixed trials per layout. Cxlalloc completed all prefix trials but lost every random trial to a group kill after four refills. Lightning never completed the initial fill. All trials at 64 and 128~MiB completed. These 72 kills among 720 trials measure service survival, not library errors.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{page-reuse.tex}}
+\caption{Scattering survivors widened the gap in peak charge over successive refills. \textit{[Measured]} Each point is a median over budget seeds 101--112 under the 128~MiB limit. Round zero is the initial fill. Solid lines show random retention and dashed lines show prefix retention. The dotted line marks the separate 32~MiB test.}
+\Description{The random Cxlalloc series rises from 10.48 to 48.08 MiB across eight refills. The corresponding Nested Slot Boxes series rises from 11.79 to 17.29 MiB. Both prefix medians stay below 20 MiB.}
+\label{figure:charge}
+\end{figure}
+
+\textit{[Measured]} At 128~MiB, Cxlalloc started below boxes in random peak charge (Figure~\ref{figure:charge}). By refill eight, random retention exceeded prefix by 28.96~MiB for Cxlalloc and 5.13~MiB for boxes. Median random peaks in the two series (MiB) were 10.64 and 10.63 for Boost sequential fit, 10.92 and 10.93 for Boost tree best fit, 17.29 and 17.35 for boxes, 20.52 and 20.28 for buddy, 47.81 and 48.00 for Lightning and 48.08 and 48.07 for Cxlalloc.
+
+\subsection{What did the next writer pay?}
+
+\begin{table*}[t]
+\caption{Nested Slot Boxes had the lowest median mixed refill time, while Boost sequential fit covered the fewest payload pages. \textit{[Measured]} Six-allocator series, random survivors, seeds 301--312. Rows follow $T$ ascending. Brackets give the inclusive lower and upper quartiles. Page coverage is $U_8$ from Equation~\eqref{equation:union}.}
+\label{table:six}
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Allocator & $T$ (ns/object) & Quartiles (ns/object) & $T_v$ (ns/object) & $U_8$ (MiB)\\
+\midrule
+Nested Slot Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
+Cxlalloc & 376.54 & [297.72, 647.97] & 501.36 & 43.39\\
+Boost tree best fit & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
+Binary buddy & 468.11 & [362.31, 827.21] & 588.00 & 9.47\\
+Lightning & 761.13 & [732.38, 842.67] & 871.63 & 14.81\\
+Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} Boxes beat Cxlalloc in 10 of 12 mixed pairs with overlapping quartiles (Table~\ref{table:six}) and led all three single-size random workloads by median refill time.
+
+\textit{[Measured]} For mixed random retention boxes won 26 of 32 paired trials on $T$. Their median saving was 36.81\% (ranks 10 and 23 were 16.05\% and 43.53\%). For prefix retention they won 8 of 32 with a median saving of $-19.31\%$. Random 600-byte trials also reversed order when verification was included, from 11.39\% on $T$ to $-3.55\%$ on $T_v$.
+
+\textit{[Measured]} In mixed random trials median release and allocation costs were 53.98 and 72.08~ns for boxes against 30.90 and 21.96~ns for Cxlalloc. Writing took 126.30 versus 329.73~ns. Phase medians need not sum to the median total.
+
+\subsection{Does the advantage survive a rewrite?}
+\textit{[Measured]} For random 4,096-byte requests the median first write took 380.40~ns per replacement with boxes and 2,116.96 with Cxlalloc. Immediate rewrites took 267.82 and 214.43~ns respectively. Median minor faults across eight refills fell from 2,016 and 15,104 to zero for both. Cxlalloc also had the lower mixed rewrite median. Rewriting changes cache and translation state as well as faults. The control implicates first access without isolating the cost of a fault.
+
+\subsection{Does a shared dictionary benefit?}
+
+\textit{[Measured]} We varied string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, preserving its index and write lock. We mapped the first 65,536 key-length pairs of Twitter cluster 52~\cite{twitter} to reads, checks and refreshes. Two workers each handled 16,384 requests and paused. We timed only the third worker's 32,768 requests, including local client communication.
+
+At a 32~MiB service limit, median times over eight completions each were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit, 116.69 for eight-byte buddy, 117.25 for boxes and 239.07 for Boost sequential fit. Lightning and page-granularity buddy lost all eight trials each to group kills. At 192~MiB all eight designs completed every trial. Native slabs still led (98.70 versus 117.58~ms for boxes). Updates serialize, lengths stay fixed per key and we did not count transferable holes.
+
+\subsection{When do contiguous cache fragments help?}\label{section:cache}
+
+\textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After a 4~KiB sector test, we set the unit for all contiguous allocators to eight tokens on a 32~GiB Body (92~KiB left). Boxes used a 55,848-byte Head. We enabled assertions and \nolinkurl{-O3 -march=native}.
+
+\begin{table}[t]
+\caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}
+\label{table:cache}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Index & M1 & M8 & Hit & Disk\\
+\midrule
+16 bitmaps &24.80&29.87&--&--\\
+Boxes &6.85&21.83&83.19&960\\
+32-token pages &33.18&4.57&63.22&940\\
+64-token pages &33.51&4.55&47.41&972\\
+16-token pages &32.63&4.38&75.92&905\\
+8-token pages &31.47&4.28&84.36&873\\
+Bitmap &27.32&3.88&83.77&976\\
+OffsetAllocator &22.06&1.96&84.23&962\\
+Buddy &2.70&0.92&70.58&965\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} Workers released and replaced 20,480 entries per epoch for 16 epochs without payload access (Table~\ref{table:cache}, nine runs). Each page stack, buddy, next-fit bitmap and OffsetAllocator~\cite{offsetallocator} used one shared mutex. Hashing entries to starting regions with cyclic search across 16 locked bitmaps beat boxes at eight processes (28.22--30.13 versus 20.17--23.44 million/s).
+
+\textit{[Measured]} One process visited 49,152 shuffled keys, then drew 98,304 uniform requests with replacement (seeds 1--5), evicting least recently used entries on allocation failure. Coarser units raised the box hit rate from 72.11\% to 83.19\% (83.17--83.26\%). Including retries, boxes took 6,483~ns/request versus 26 for OffsetAllocator.
+
+\textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, verifying, replacing and writing precomputed tensors on a file-backed Linux loop device with direct I/O. After coalescing adjacent pages, eight-token stacks averaged 7.89 calls per replacement versus two for boxes and OffsetAllocator. Boxes beat the stack in all eight runs (952--966 versus 862--879/s), gaining 9.94\% by ratio of medians. OffsetAllocator reached 952--971/s.
+
+\subsection{What carries across machines?}
+
+\textit{[Measured]} Mixed random median $U_8$ stayed at 14.50~MiB for boxes and 44.03~MiB for Cxlalloc on both hosts. On the Apple M4 the paired time saving was $-1.86\%$ (ranks 10 and 23 at $-6.39\%$ and $4.07\%$). Only footprint order persisted.
+
+\subsection{Correctness checks}\label{section:failures}
+
+\textit{[Measured]} At every supported $N$ (powers of two from 16 to 1,024), A filled all but one root slot and filled a child there. B freed its middle object. C obtained that exact run while A waited. We checked neighboring capacities. The suite passed on Linux and macOS.
+
+\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cannot prove progress.
