@@ -29,6 +29,23 @@ The tensor screen cycles 64 contiguous buffers through 1,024, 16,384, 32,768, 13
 \paragraph{Checks and measurements.}
 For each suite Python 3.10 randomizes cases and implementation order with seed 50031. Linux workers use consecutive logical processors from zero. A separate run writes and verifies the complete payload and checks interval disjointness at every barrier. A worker exit or a 30-second timeout in that run excludes the configuration from subsequent timing. We record allocation failures in each run. The timed path omits payload access. Three latency trials clock the replacement and its allocation separately. We take the median of within-epoch nearest-rank 99th percentiles, then the median over trials. The 16-buffer trace makes this an epoch maximum. Three separate instrumented box trials count visited internal boxes, child probes, run candidates, free-mask words examined, failed candidate lock attempts, child publications, passes and failed pool checkouts. We divide by completed replacements per trial. These counts exclude the fill and distinguish algorithmic probes from cache misses.
 
+\paragraph{Fresh selection blocks.}
+\textit{[Measured protocol]} We repeated the short screen in ten new blocks after a separate verification of all 29 configurations. The verification uses seed 54000. Block $b=1,\ldots,10$ uses seed $54000+b$ for independent permutations of the 15 cases and implementations in each round. Every timing run starts new workers and a fresh heap. Each block selects a width from its first three rounds and validates on its last four. We retain timeouts, unsupported cases and abnormal exits. Verification failure excludes timing. An incomplete validation receives no rate. The original screen contributes no trials.
+
+Let $V_{b,x}(N)$ be the median validation rate for case $x$. In each block we compare the chosen width $\widehat N_{b,x}$ with fixed $f=64,256$ using
+\[
+ r_{b,x,f}=\frac{V_{b,x}(\widehat N_{b,x})}{V_{b,x}(f)},\qquad
+ G_{b,f}=\exp\left(\frac{1}{15}\sum_x\log r_{b,x,f}\right).
+\]
+We report the median case change and $100(G_{b,f}-1)$ in percent. Each case has equal weight. We require all pairs for a block estimate. To summarize variability we resample ten whole blocks with replacement 10,000 times (seed 54011) and report the 2.5th and 97.5th percentiles of the median geometric change. The cases within a block stay together.
+
+\subsection{One admissible path}\label{section:pathprotocol}
+\textit{[Measured protocol]} A single process on logical processor zero fills every ancestor except its first slot with a contiguous object, accounting for any reserved high tail. It fills the sole leaf with eight-byte objects and verifies that another allocation fails. It then frees bit one of word $q$ in high-to-low scan order. The release disables the prefix shortcut. Each subsequent allocation must return exactly this offset. An untimed build checks one candidate, $K_N-1$ child entries, $2q$ mask reads, one pass, no contention and no new child. The leaf remains live throughout.
+
+We vary depth from two to five with 32 slots at $q=1$ on exact roots. To vary word count at depth three, we use 512 slots and $q=1,\ldots,7$. All hits in this second series avoid the word containing the lock bit. Within each round we fit separate least-squares lines with intercepts to allocation time versus descents and versus $q$. We freeze the two median slopes over 21 rounds before testing 16, 64, 128, 256 and 1,024 slots on 128~MiB. We test every possible $q$ for each width, including the full scan.
+
+The calibration and validation orders use seeds 54101 and 54102. Each of 21 rounds per stage permutes its settings. Each setting starts a fresh process, warms up for 4,096 pairs and records the mean of 65,536 individually timed allocations. Release and offset checks occur outside the timed interval. The timed build omits counters. We compare within-round differences against 64 slots. The clock overhead remains in the absolute times.
+
 \subsection{Dynamic tensor lifetimes}\label{section:tensorprotocol}
 
 \paragraph{Capture.}

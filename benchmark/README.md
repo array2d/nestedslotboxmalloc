@@ -125,7 +125,122 @@ The [complete producer sweep and model](cxlalloc-vs-nestedslotboxmalloc.md#how-m
 
 [Runner](fanout-selection/run.py) · [Worker loop](fanout-selection/main.cpp) · [Flat double bitmap](fanout-selection/flat-bitmap/allocator.hpp) · [Model and packing bound](../doc/overleaf/sections/04-design.tex) · [All observations](results.csv)
 
-**Which width should I build?** Choose a width that finishes the trace, then compare throughput and latency on fresh runs. The first three timing trials select the highest median rate among widths that pass verification and finish selection. Four later trials evaluate that choice. In the 15 short cases the selection matched the validation leader four times. The default of 64 led five times. Every width led at least once. With one vote per case, 64 slots achieved a median of 76.68% of the fastest observed rate per case, versus 76.34% for 256. The data do not resolve such a small gap.
+### Does scanning more words erase the saving from one fewer level?
+
+[Measured protocol] The single-path experiment uses one process pinned to logical processor zero. A full arena has exactly one leaf. At each ancestor one run occupies all available slots except the lowest one. The leaf holds eight-byte objects. An extra allocation must fail. Releasing one object leaves exactly one admissible position and disables the leaf prefix shortcut. Every subsequent allocation must return that offset. Each hit uses bit one of its word. Count words from the high end of the mask.
+
+[Derived] At 128 MiB, a 64-slot tree descends three times and inspects one word per search. With 256 slots it descends twice and may inspect four words. Call the nanoseconds per descent α and the incremental time for a further word across both searches β. Full scanning favors 256 slots when α exceeds 3β. At depth three and a hit on word q the predicted time difference from 64 slots is (q − 1)β − α. The formula excludes retries and changes in the number of candidate boxes.
+
+[Measured protocol] Calibrate on 32 slots at depths two through five and 512 slots at depth three with hits in words one through seven. The scan series excludes the lowest word, which carries the lock bit in the corresponding object-start mask. Fit each slope with an intercept per round. Freeze the two median slopes before measuring five held-out widths on 128 MiB. The 21 randomized rounds in each stage use new processes, 4,096 warmup pairs and 65,536 timed allocations per setting. Release and offset verification are outside each timed interval. The separate counted build checks one pass, one candidate and two reads per word position, once before and once under the lock.
+
+[Measured] The fitted costs were 6.68 ns per descent and 0.86 ns per extra word position across two searches. For a full 256-slot scan the model predicted a 4.09 ns saving over 64 slots. The median paired saving was 1.30 ns, with 18 of 21 rounds favoring 256. At 1,024 slots the model predicted that the ninth word would first be slower than 64 slots. The observed change occurred at the third word. At equal depth and four words searched, 256 and 1,024 slots differed from 64 by −1.30 and +1.52 ns respectively.
+
+**Follow-up after observing the discrepancy.** On new processes we measured the time difference from 64 slots for a hit on the first word, separately for each width. We added the original scan slope times the number of extra words to that measured baseline. We froze these predictions before a further 21 rounds. On the 19 settings that require more than one word, median absolute error dropped from 6.72 to 1.13 ns, with the correct sign in 19 cases versus 13 for the original formula. Both the adjusted prediction and the second measurement crossed at word three for 1,024 slots. The adjustment requires measuring each build. All settings share the same machine and baseline.
+
+The table follows increasing slot count for full scans. Times are medians of per-round means. Differences compare the same round with 64 slots, with inclusive quartiles in brackets. A negative difference means faster allocation.
+
+| Slots ↑ | Levels | Words per search | Allocation (ns) | Predicted difference (ns) | Observed difference [Q1, Q3] (ns) |
+|---|---:|---:|---:|---:|---:|
+| 16 | 6 | 1 | 82.95 | +13.35 | +17.20 [+16.89, +18.08] |
+| 64 | 4 | 1 | 65.79 | +0.00 | +0.00 [+0.00, +0.00] |
+| 128 | 4 | 2 | 73.20 | +0.86 | +7.41 [+7.16, +7.92] |
+| 256 | 3 | 4 | 64.38 | -4.09 | -1.30 [-1.63, -1.10] |
+| 1024 | 3 | 16 | 79.40 | +6.27 | +13.62 [+13.34, +14.68] |
+
+### How stable is choosing a width from three trials?
+
+[Measured protocol] Each of ten new blocks uses seven rounds on all 15 short cases with all 29 configurations, following one separate verification round. Each round randomizes both case and implementation order. Each timing trial starts with a fresh heap and new workers. The first three rounds choose among the seven widths. The last four evaluate that choice without changing it. Ties favor smaller fanout. Fixed choices share the same validation measurements. Timing omits fill and drain and sums eight complete replacement epochs. There is no calibration cost in the reported rates.
+
+[Measured] The selector and fixed 64 both matched the fastest validation median in 40 of 150 comparisons. All 7,350 box timing trials completed. Across blocks, the median geometric change relative to fixed 64 was −0.004% (95% block bootstrap interval −5.00% to +8.22%). Relative to fixed 256 the change was +25.65% (+14.66% to +31.09%). We keep 64 as the default. A short calibration has no demonstrated advantage over it on these cases. Relative to fixed 64 there were 51 wins, 53 ties and 46 losses. Against fixed 256 the counts were 95, 14 and 41.
+
+Across all configurations, 29,889 of 30,450 scheduled timing trials completed. The 32-region bitmap failed allocation for all three tensor verification cases. Two nOS-V verification runs exited abnormally on 16-process stable and rotating mixed traces. These five exclusions account for 350 skipped trials. Another 210 tensor trials exceeded the nOS-V size limit. One 16-process Lightning tensor trial timed out. The full report keeps all cases and separates thread controls from processes.
+
+**New repetitions.** Millions of replacements per second. Each cell is the median across ten block medians from the four validation rounds. Bold marks the highest unrounded median in a row. Both matrices group traces by name and order rows by increasing process count and columns by increasing slot count.
+
+| Trace | Processes ↑ | 16 | 32 | 64 | 128 | 256 | 512 | 1024 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Boundary | 1 | 1.72 | **6.78** | 6.78 | 2.99 | 1.57 | 2.03 | 1.76 |
+| Boundary | 8 | 5.62 | **14.79** | 11.04 | 7.85 | 6.55 | 10.81 | 13.89 |
+| Boundary | 16 | 7.97 | 13.42 | 13.06 | 6.14 | 9.51 | **15.53** | 15.31 |
+| Fixed 600 | 1 | 6.82 | **8.91** | 7.76 | 1.35 | 8.33 | 7.28 | 7.02 |
+| Fixed 600 | 8 | 19.53 | 18.98 | **25.51** | 6.85 | 22.72 | 22.86 | 17.79 |
+| Fixed 600 | 16 | 19.11 | 20.24 | **22.85** | 7.15 | 17.62 | 21.16 | 21.05 |
+| Rotating | 1 | 6.75 | 3.75 | 6.00 | **6.91** | 5.44 | 1.88 | 1.13 |
+| Rotating | 8 | 7.66 | 9.14 | 11.77 | 11.87 | **12.54** | 6.08 | 7.26 |
+| Rotating | 16 | 9.03 | 8.02 | 10.60 | **12.15** | 9.74 | 5.64 | 8.55 |
+| Stable | 1 | 8.26 | 7.76 | **9.79** | 8.23 | 7.37 | 8.42 | 6.50 |
+| Stable | 8 | 15.93 | 21.00 | **22.31** | 19.94 | 20.31 | 20.01 | 20.59 |
+| Stable | 16 | 15.53 | **16.46** | 11.96 | 15.16 | 14.62 | 12.65 | 14.55 |
+| Tensor | 1 | **8.34** | 6.94 | 7.93 | 6.51 | 7.26 | 4.34 | 4.57 |
+| Tensor | 8 | 2.66 | 2.25 | 1.81 | 2.37 | 1.89 | 1.68 | **2.87** |
+| Tensor | 16 | 1.63 | 1.71 | 1.40 | **2.26** | 1.54 | 1.37 | 1.64 |
+
+**Original screen.** Medians of trials four through seven, in the same units. None of these trials contributes to the ten new blocks.
+
+| Trace | Processes ↑ | 16 | 32 | 64 | 128 | 256 | 512 | 1024 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Boundary | 1 | 2.22 | 1.51 | **4.13** | 1.39 | 1.97 | 1.26 | 1.71 |
+| Boundary | 8 | 5.91 | 9.64 | 11.81 | 8.50 | 5.34 | 12.21 | **15.72** |
+| Boundary | 16 | 7.02 | **19.98** | 17.22 | 9.84 | 8.41 | 16.69 | 14.76 |
+| Fixed 600 | 1 | 8.26 | 9.45 | **10.11** | 0.68 | 7.42 | 2.28 | 7.93 |
+| Fixed 600 | 8 | 19.07 | 12.52 | **24.29** | 7.00 | 18.54 | 12.90 | 16.50 |
+| Fixed 600 | 16 | 16.67 | 22.38 | 18.13 | 7.24 | 12.51 | **24.43** | 14.62 |
+| Rotating | 1 | **5.73** | 4.31 | 4.85 | 5.25 | 4.62 | 1.09 | 0.60 |
+| Rotating | 8 | 3.46 | 5.34 | **15.23** | 14.35 | 12.59 | 7.05 | 7.89 |
+| Rotating | 16 | 9.29 | 11.07 | 5.59 | **16.50** | 13.62 | 5.70 | 13.00 |
+| Stable | 1 | 8.13 | 7.14 | **11.35** | 2.65 | 10.28 | 8.33 | 5.24 |
+| Stable | 8 | 14.73 | 19.34 | 12.79 | 10.37 | 21.17 | 19.89 | **22.07** |
+| Stable | 16 | 4.90 | 4.60 | 5.42 | 4.34 | 12.02 | **16.73** | 13.42 |
+| Tensor | 1 | 5.68 | 5.98 | 4.96 | 6.25 | **6.47** | 3.40 | 3.11 |
+| Tensor | 8 | 2.38 | 1.85 | 1.01 | 2.36 | 1.19 | **2.73** | 2.18 |
+| Tensor | 16 | **1.88** | 1.64 | 1.33 | 1.17 | 1.61 | 1.49 | 0.93 |
+
+**Paired changes relative to a fixed build.** Win (W), tie (T) and loss (L) counts compare the chosen width with each fixed width across the 15 cases in a block. Percentages are the median of individual percentage changes and the geometric mean of rate ratios minus one, expressed as a percentage. Positive values favor selection. The same fixed width can win a comparison and still trail a third width.
+
+| Block ↑ | vs 64, W / T / L | Median | Geometric | vs 256, W / T / L | Median | Geometric |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 4 / 5 / 6 | +0.00% | +0.06% | 9 / 4 / 2 | +14.16% | +26.25% |
+| 2 | 4 / 6 / 5 | +0.00% | -5.00% | 11 / 2 / 2 | +28.20% | +31.09% |
+| 3 | 5 / 6 / 4 | +0.00% | +12.81% | 11 / 0 / 4 | +15.25% | +25.04% |
+| 4 | 5 / 8 / 2 | +0.00% | +4.10% | 10 / 1 / 4 | +18.94% | +32.48% |
+| 5 | 7 / 5 / 3 | +0.00% | -0.07% | 10 / 1 / 4 | +5.62% | +11.59% |
+| 6 | 5 / 7 / 3 | +0.00% | +3.63% | 9 / 0 / 6 | +10.28% | +29.74% |
+| 7 | 8 / 3 / 4 | +1.14% | +15.57% | 11 / 1 / 3 | +14.83% | +32.23% |
+| 8 | 4 / 5 / 6 | +0.00% | -9.49% | 9 / 1 / 5 | +11.77% | +14.66% |
+| 9 | 4 / 4 / 7 | +0.00% | -14.63% | 7 / 2 / 6 | +0.00% | +12.05% |
+| 10 | 5 / 4 / 6 | +0.00% | -0.47% | 8 / 2 / 5 | +10.18% | +18.89% |
+
+The 95% percentile intervals resample whole blocks 10,000 times with seed 54011 and use the median of the ten geometric changes in each resample. They describe variation on one host for this specific set of traces. The 150 choices do not constitute 150 independent machines or workloads.
+
+### Reproduce the selection and path experiments
+
+Use the [same dependencies and host settings](#reproduce-the-fanout-study). To inspect all 435 case and implementation combinations, individual block comparisons and all 24 held-out path settings, run from the repository root.
+
+```sh
+python3 benchmark/run.py check
+python3 benchmark/fanout-selection/run.py repeat-report
+python3 benchmark/fanout-selection/run.py selection-report
+python3 benchmark/fanout-selection/run.py path-report
+python3 benchmark/fanout-selection/run.py confirmation-report
+```
+
+For a fresh measurement use a new build directory. Calibration must precede prediction. The repeat and path series run separately. The repeat phase took 11 minutes 46 seconds on the test host. The four path series took about 22 seconds in total, excluding builds. The tracked observations remain in place. Compare the checked staging archive at `build/benchmark/results.csv` against them.
+
+```sh
+ulimit -c 0
+python3 benchmark/fanout-selection/run.py build
+python3 benchmark/fanout-selection/run.py repeat
+python3 benchmark/fanout-selection/run.py path-build
+python3 benchmark/fanout-selection/run.py calibrate
+python3 benchmark/fanout-selection/run.py predict
+python3 benchmark/fanout-selection/run.py baseline
+python3 benchmark/fanout-selection/run.py confirm
+python3 benchmark/fanout-selection/run.py archive-validation
+```
+
+- In `fanout-repetition`, `epoch` is the block number. Block zero is verification. Seeds 54000 through 54010 determine the orders. For each timed trial, `objects` gives the starting population. The fields `replacements` and `total_nanoseconds` sum all replacement epochs and exclude the initial fill. The report requires all four validation trials to form a block rate and all ten block rates for a cell. Incomplete cells retain completion counts and raw outcomes.
+- In `fanout-path`, seeds 54101 and 54102 govern calibration and prediction. The separate baseline and confirmation runs use 54103 and 54104, with 21 new rounds each. The saturated usable range is `payload_bytes`. The enclosing root capacity is `logical_body_bytes`. Field `epoch` records the hit word in search order. Round zero carries counters only. Later rows store cumulative allocation time in nanoseconds and a repetition count.
+- **Scope.** The controlled path revisits the same hole and measures hot metadata. It does not time a complete replacement or model the number of candidate boxes examined. The 29-configuration screen measures concurrent replacement. The two rates answer different questions.
 
 ### Seven fanouts on the same mixed rotation
 

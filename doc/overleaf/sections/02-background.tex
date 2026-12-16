@@ -12,6 +12,6 @@ Ownership can reduce synchronization~\cite{hoard,batchit}. In Cxlalloc a remote 
 
 \subsection{What a remote release guarantees}\label{section:reuse}
 
-After a \emph{remote release} by another process, any worker can consider the restored run once the releaser unlocks the box.
+A \emph{remote release} occurs when another process frees an object. After unlock, workers can consider the restored run in the root or a box that remains nonempty. An empty non-root box rejects insertions. Detachment returns its slot to the parent (Section~\ref{section:allocation}).
 
 \textit{[Derived]} Assume a quiescent arena, an available access record and exactly one legal run in an existing nonempty box. Suppose no new box can serve the request. The cyclic traversal covers every open child regardless of the initial hint. The prefix filter cannot exclude a suitable leaf after a synchronized release, and the locked mask search finds the run. With no competing operations, the request therefore succeeds at that position. Section~\ref{section:failures} tests a single-hole instance. Multiple candidates give no same-offset guarantee. Concurrent changes need separate treatment (Section~\ref{section:allocation}).

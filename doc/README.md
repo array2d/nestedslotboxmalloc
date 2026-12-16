@@ -13,7 +13,7 @@
 
 The [design](overleaf/sections/04-design.tex) gives a direct-path cost model and a recursive packing test. A 32-slot box with 8 MiB slots can hold two objects of 128 MiB, or one of 136 MiB. Pairing one of each would require 33 slots. An 8 GiB range contains 32 such boxes. A workload of 17 larger and 31 smaller objects requires at least 33 boxes, even though their rounded total is 6,280 MiB. With 1,024 slots, the same 8 MiB slot width spans one root, removing the intermediate boundaries.
 
-Run `python3 benchmark/fanout-selection/run.py report` from the repository root to see which widths completed each trace, the choice made on trials 1–3, and the observed rates on trials 4–7. A width that loses a placement cannot recover by moving live objects. The application controls their lifetime.
+The [controlled path experiment](../benchmark/README.md#does-scanning-more-words-erase-the-saving-from-one-fewer-level) estimates descent and scanning costs on two widths and tests five other widths. The [selection experiment](../benchmark/README.md#how-stable-is-choosing-a-width-from-three-trials) compares three-round calibration with fixed 64 and 256 slots over ten fresh blocks. Each link includes the underlying counts, uncertainty and reproduction commands.
 
 ## How far can the offsets reach?
 
