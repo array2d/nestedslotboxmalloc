@@ -8,16 +8,16 @@
 
 \begin{document}
 \setlength{\emergencystretch}{2em}
-\title[Nested Slot Boxes]{Nested Slot Boxes: Who Can Reuse Memory After a Cross-Process Free?}
+\title[Nested Slot Boxes]{Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Cost in Shared Memory Allocation}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-Can a third process reuse holes beside live objects when the allocating process pauses and another process frees those objects?
-Nested Slot Boxes records free runs in shared metadata and lets any process claim a run under its box lock.
-In a SQLite replay, restoring the positions of 2,578 holes in the same 49 slabs already assigned to the successor reduced the lowest tested limit with six completions in six trials from 39 to 27~MiB in an experimental Cxlalloc build.
-At 64~MiB of live requests, eight processes completed 5.945 million replacements per second with boxes versus 3.569 with 16 Boost trees in the first mixed-size rotation, but boxes had higher 99th-percentile allocation latency and ran out of contiguous slots before reaching the 112~MiB target.
+How wide should a bitmap tree be when processes replace each other's objects in a fixed shared arena?
+Nested Slot Boxes stores objects and child boxes in the same slot hierarchy, letting us vary fanout and test whether live objects can fit before measuring search cost.
+\textit{[Measured]} On a 128~MiB usable range, every one of seven fanouts led at least one of 15 short workloads by median validation throughput, while a three-trial selection rule recovered the leader in only four.
+At eight processes, widening from 64 to 1,024 slots reduced the logical depth from four to three but raised mean free-mask words examined per rotating replacement from 3.01 to 81.70 in the median counted trial.
 \end{abstract}
-\keywords{shared memory, dynamic storage allocation, remote release, page reuse}
+\keywords{shared memory, bitmap search, fanout, external fragmentation, remote release}
 \maketitle
 
 \input{sections/01-introduction}

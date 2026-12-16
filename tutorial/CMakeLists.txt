@@ -10,13 +10,16 @@ foreach(example IN LISTS examples)
     add_test(NAME ${example} COMMAND ${example})
 endforeach()
 
-foreach(slots IN ITEMS 16 32 64 128 256 512 1024)
-    set(model 18_model_check_${slots})
-    if(slots STREQUAL NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE)
+function(add_model_check slots record_index_type)
+    set(model 18_model_check_${slots}_${record_index_type})
+    if(slots STREQUAL NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE AND record_index_type STREQUAL NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE)
         set(model 18_model_check)
     endif()
     add_executable(${model} 18_model_check.c)
-    target_compile_definitions(${model} PRIVATE NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=${slots})
+    target_compile_definitions(${model} PRIVATE
+        NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=${slots}
+        NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=${record_index_type}
+    )
     target_include_directories(${model} PRIVATE
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/build/dependencies/include
@@ -24,4 +27,9 @@ foreach(slots IN ITEMS 16 32 64 128 256 512 1024)
     target_link_libraries(${model} PRIVATE Threads::Threads)
     add_test(NAME ${model} COMMAND ${model} 4 10000)
     set_tests_properties(${model} PROPERTIES TIMEOUT 120)
+endfunction()
+
+foreach(slots IN ITEMS 16 32 64 128 256 512 1024)
+    add_model_check(${slots} int32_t)
+    add_model_check(${slots} int64_t)
 endforeach()

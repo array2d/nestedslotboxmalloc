@@ -1,6 +1,6 @@
 # Nested Slot Boxes documentation
 
-[Who Can Reuse Memory After a Cross-Process Free?](overleaf/main.tex) asks when a new writer can use pages already touched by an earlier writer. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
+[Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Cost in Shared Memory Allocation](overleaf/main.tex) asks which fanout a shared allocator should use when objects change size. The [fanout study](../benchmark/README.md#choosing-a-fanout) separates direct descent, search across candidate boxes, space lost at box boundaries and cross-process reuse. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
 
 ## Reading paths
 
@@ -8,6 +8,16 @@
 - **Understanding the algorithm.** Read the [motivation](overleaf/sections/01-introduction.tex), [handoff contract](overleaf/sections/02-background.tex), [first-refill model](overleaf/sections/03-model.tex), [box design](overleaf/sections/04-design.tex) and [shared-run protocol](overleaf/sections/05-concurrency.tex). Follow the [header](../include/nestedslotboxmalloc/nestedslotboxmalloc.h) from `nestedslotboxmalloc_enter_open_child` to `nestedslotboxmalloc_claim_shared_run` and `nestedslotboxmalloc_release_slots`.
 - **Checking the evidence.** Start with [experimental design](overleaf/sections/06-implementation.tex) and [evaluation](overleaf/sections/07-evaluation.tex). Use the [benchmark commands](../benchmark/README.md#reproduce-and-verify), [recorded observations](../benchmark/results.csv) and [comparison with Cxlalloc](../benchmark/cxlalloc-vs-nestedslotboxmalloc.md) to check the measurements.
 - **Assessing scope.** Read [related work](overleaf/sections/08-related-work.tex), [limitations](overleaf/sections/09-limitations.tex), [conclusion and artifact disclosure](overleaf/sections/10-conclusion.tex) and [references](overleaf/sections/11-references.tex).
+
+## What makes a width feasible?
+
+The [design](overleaf/sections/04-design.tex) gives a direct-path cost model and a recursive packing test. A 32-slot box with 8 MiB slots can hold two objects of 128 MiB, or one of 136 MiB. Pairing one of each would require 33 slots. An 8 GiB range contains 32 such boxes. A workload of 17 larger and 31 smaller objects requires at least 33 boxes, even though their rounded total is 6,280 MiB. With 1,024 slots, the same 8 MiB slot width spans one root, removing the intermediate boundaries.
+
+Run `python3 benchmark/fanout-selection/run.py report` from the repository root to see which widths completed each trace, the choice made on trials 1–3, and the observed rates on trials 4–7. A width that loses a placement cannot recover by moving live objects. The application controls their lifetime.
+
+## How far can the offsets reach?
+
+The [theoretical address-space test](../benchmark/README.md#theoretical-address-space-test-head-only) executes only the Head. Three trials per legal depth, fanout and index type verified the last eight-byte offset, rejection at full capacity, handoff and full reclamation. The 8 EiB endpoint is a logical range. No Body is mapped in this test.
 
 ## What counts as reuse?
 
@@ -23,9 +33,9 @@ Each leaf stores two $N$-bit maps in $N/4$ bytes. Only bit zero of the first wor
 
 At $N=64$, a 512-byte leaf uses two 64-bit words. One marks free slots. The other marks object starts in slots 1–63 and uses bit zero as the box lock. An object cannot cross a box boundary. Slot zero therefore starts an object exactly when it is occupied and contains no child. For A, slots 61–63 are occupied and only bit 61 marks a start. A lookup ends at the next start, free slot or box boundary. In a parent box, a child slot also ends a run.
 
-Parent records and groups of leaf masks share one `blockmalloc` pool. In a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. When the last leaf in a group is detached, the group returns to the pool for either role. No pool split is fixed at initialization.
+Parent records and groups of leaf masks share one `blockmalloc` pool. With default 32-bit indices in a 32 KiB box, the space used for 64 four-byte child indices at higher levels holds 16 pairs of masks for slots 0–15. Slots 16–39 and 40–63 each draw one additional record on demand. When the last leaf in a group is detached, the group returns to the pool for either role. No pool split is fixed at initialization.
 
-In general a pool record holds $6N$ bytes. A level-two box stores the first $\min(N/4,16)$ leaves inline and groups the rest into pages of up to 24 leaves. Total Head space includes the root, block headers, access records and unused positions in each page.
+For $d$ bytes per signed record index, each pool record holds $(d+2)N$ bytes. The 64-bit build stores 32 inline leaves at $N=64$. The remaining 32 fit in one record with space for 40. The [dense Head calculation](../benchmark/README.md#head-size-for-eight-byte-objects) includes the root, block headers, pool alignment, fixed prefix and unused positions in partially filled pages. A 32-bit build cannot traverse a 64-bit Head or vice versa.
 
 A new leaf allocates from the high end, leaving a single free interval at the low end. Its parent uses one spare byte per leaf to bound the length of that interval. A search can skip an undersized leaf before entering it. Under the leaf lock, the allocator checks the boundary word to locate the actual end. The first release can create a hole, so subsequent searches use the full bitmap until that leaf is rebuilt.
 
@@ -47,7 +57,7 @@ A lookup walks down the tree once. Release retraces the path only when a box bec
 
 ![Capacity for requests near a level transition](overleaf/extra/request-rounding.svg)
 
-The [rounding figure](overleaf/request-rounding.tex) illustrates why a 600-byte object occupies 1,024 bytes with 64 slots but 600 bytes with 128. The [geometry table](n_analysis.csv) covers all supported slot counts in ascending order. It contains exact consequences of the layout rules, without timing estimates. The `extra_records_for_all_leaves` column counts records beyond the level-two parent when all its children exist.
+The [rounding figure](overleaf/request-rounding.tex) illustrates why a 600-byte object occupies 1,024 bytes with 64 slots but 600 bytes with 128. The [geometry table](n_analysis.csv) covers all supported slot counts in ascending order, then index width in ascending order. It contains exact consequences of the layout rules, without timing estimates. The `extra_records_for_all_leaves` column counts records beyond the level-two parent when all its children exist.
 
 ## Regenerate from the repository root
 

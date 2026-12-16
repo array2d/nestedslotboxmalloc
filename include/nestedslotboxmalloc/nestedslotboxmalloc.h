@@ -33,6 +33,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifndef NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE
+#define NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE int32_t
+#endif
+
 #ifndef NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE
 #define NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE 64
 #endif
@@ -78,7 +82,10 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
  * 关于锁，nsb只使用blockmalloc中提供实现的锁；
 */
 
-#define NESTEDSLOTBOXMALLOC_SIGNATURE "nestedslotbox:range"
+typedef NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE nestedslotboxmalloc_record_index;
+#define NESTEDSLOTBOXMALLOC_SIGNATURE _Generic((nestedslotboxmalloc_record_index)0, \
+    int32_t: "nestedslotbox:range", int64_t: "nestedslotbox:int64")
+
 #if NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 16
 typedef uint16_t nestedslotboxmalloc_word;
 #elif NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 32
@@ -92,9 +99,10 @@ enum {
     NESTEDSLOTBOXMALLOC_SLOTS_PER_GROUP = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE <= 128 ?
         1 : NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE / 128,
     NESTEDSLOTBOXMALLOC_WORDS = (NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE + 63) / 64,
-    NESTEDSLOTBOXMALLOC_INLINE_LEAVES = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE < 64 ?
-        NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE / 4 : 16,
-    NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE = 24,
+    NESTEDSLOTBOXMALLOC_INDEX_BYTES = sizeof(nestedslotboxmalloc_record_index),
+    NESTEDSLOTBOXMALLOC_INLINE_LEAVES = NESTEDSLOTBOXMALLOC_INDEX_BYTES *
+        (NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE < 64 ? NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE : 64) / 16,
+    NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE = 4 * (NESTEDSLOTBOXMALLOC_INDEX_BYTES + 2),
     NESTEDSLOTBOXMALLOC_LEAF_PAGES =
         (NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - NESTEDSLOTBOXMALLOC_INLINE_LEAVES +
          NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE - 1) / NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE,
@@ -151,9 +159,9 @@ typedef union {
         nestedslotboxmalloc_bitmap child_mask;
         uint8_t level;
         union {
-            int32_t children[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+            nestedslotboxmalloc_record_index children[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
             struct {
-                int32_t leaf_pages[NESTEDSLOTBOXMALLOC_LEAF_PAGES];
+                nestedslotboxmalloc_record_index leaf_pages[NESTEDSLOTBOXMALLOC_LEAF_PAGES];
                 nestedslotboxmalloc_slots inline_leaves[NESTEDSLOTBOXMALLOC_INLINE_LEAVES];
             };
         };
@@ -167,7 +175,7 @@ _Static_assert(__atomic_always_lock_free(8, 0) && __atomic_always_lock_free(1, 0
 _Static_assert(NESTEDSLOTBOXMALLOC_ACCESS_COUNT == 32 && __atomic_always_lock_free(4, 0),
                "one lock-free 32-bit mask covers all shared access records");
 _Static_assert(__atomic_always_lock_free(sizeof(nestedslotboxmalloc_word), 0), "bitmap words must be lock-free");
-_Static_assert(sizeof(nestedslotboxmalloc_node) == 6 * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "one record per leaf page");
+_Static_assert(sizeof(nestedslotboxmalloc_node) == (NESTEDSLOTBOXMALLOC_INDEX_BYTES + 2) * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "one record per leaf page");
 _Static_assert(sizeof(nestedslotboxmalloc_slots) * 4 == NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "two bits per slot");
 
 typedef struct {
@@ -315,7 +323,7 @@ static inline nestedslotboxmalloc_slots *nestedslotboxmalloc_select_slots(
         const nestedslotboxmalloc_context *context, nestedslotboxmalloc_node *box, unsigned leaf) {
     if (leaf < NESTEDSLOTBOXMALLOC_INLINE_LEAVES) return &box->inline_leaves[leaf];
     unsigned index = leaf - NESTEDSLOTBOXMALLOC_INLINE_LEAVES;
-    int32_t page = box->leaf_pages[index / NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
+    nestedslotboxmalloc_record_index page = box->leaf_pages[index / NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
     return &context->nodes[page].leaves[index % NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
 }
 
@@ -375,15 +383,16 @@ static inline int nestedslotboxmalloc_claim_shared_run(nestedslotboxmalloc_conte
     return start;
 }
 
-static inline int32_t nestedslotboxmalloc_allocate_record(const nestedslotboxmalloc_context *context) {
+static inline nestedslotboxmalloc_record_index nestedslotboxmalloc_allocate_record(const nestedslotboxmalloc_context *context) {
     nestedslotboxmalloc_head *head = context->head;
     blockmalloc_mutex_lock(&head->pool_lock, &head->failed);
-    int32_t index = (int32_t)blocks_alloc(&head->node_pool, context->pool);
+    nestedslotboxmalloc_record_index index = (nestedslotboxmalloc_record_index)blocks_alloc(&head->node_pool, context->pool);
     blockmalloc_mutex_unlock(&head->pool_lock);
     return index;
 }
 
-static inline void nestedslotboxmalloc_return_record(const nestedslotboxmalloc_context *context, int32_t index) {
+static inline void nestedslotboxmalloc_return_record(const nestedslotboxmalloc_context *context,
+        nestedslotboxmalloc_record_index index) {
     blockmalloc_mutex_lock(&context->head->pool_lock, &context->head->failed);
     blocks_free(&context->head->node_pool, context->pool, index);
     blockmalloc_mutex_unlock(&context->head->pool_lock);
@@ -423,7 +432,7 @@ static inline uint64_t nestedslotboxmalloc_construct_child(const nestedslotboxma
         atomic_store_explicit(&parent->leaf_prefix[slot], nestedslotboxmalloc_prefix_groups(
             NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - usage.multiple), memory_order_relaxed);
     } else {
-        int32_t index = nestedslotboxmalloc_allocate_record(context);
+        nestedslotboxmalloc_record_index index = nestedslotboxmalloc_allocate_record(context);
         if (index < 0) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
         nestedslotboxmalloc_node *child = &context->nodes[index];
         nestedslotboxmalloc_initialize_node(child, parent->level - 1);
@@ -619,7 +628,7 @@ int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body
     size_t pool_size = (head_size - sizeof(*head)) & ~(size_t)7;
     blocks_meta_t node_pool;
     if (blocks_init(&node_pool, pool_size, sizeof(nestedslotboxmalloc_node)) != 0 ||
-        !node_pool.capacity || node_pool.capacity > (uint64_t)INT32_MAX + 1) return -1;
+        !node_pool.capacity || node_pool.capacity > (UINT64_C(1) << (NESTEDSLOTBOXMALLOC_INDEX_BYTES * CHAR_BIT - 1))) return -1;
 
     memset(head, 0, sizeof(*head));
     head->body_size = body_size;

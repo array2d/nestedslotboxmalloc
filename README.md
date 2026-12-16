@@ -6,7 +6,7 @@ Nested Slot Boxes is a header-only C11 allocator for shared memory. The supplied
 
 The Head holds shared allocation state. The Body contains only application data. Pass a byte offset across processes even when each maps the Body at a different address. The application owns the data and decides when the last reader has finished. The allocator never moves live objects or reserves free space for a particular worker.
 
-[Paper and figures](doc/README.md) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+[Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
 
 ## What happens when a few objects stay live?
 
@@ -106,7 +106,9 @@ Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both
 
 When developing the two repositories together, run `./ci/deps.sh ../blockmalloc` to stage both headers from the local checkout. Repeat after changing either header.
 
-Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Build every participant with the same setting. A mismatched build rejects the Head before traversing it. The four-argument initializer is unchanged.
+Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Set `NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE` to `int32_t` (default) or `int64_t` with the same compiler or CMake option syntax. For example, use `-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int64_t` when more than $2^{31}$ pool records are needed. Every process sharing a Head must use matching settings. A mismatched build rejects the Head before traversal. The four-argument initializer and 64-bit Body offsets are unchanged.
+
+At 64 slots a leaf covers 512 bytes in either build. Its two masks take 16 bytes. A pool record holds multiple leaf descriptions or describes an internal box. Its size is 384 bytes with 32-bit indices and 640 bytes with 64-bit indices, plus a separate pool header per record. See [Head sizing for eight-byte objects](benchmark/README.md#head-size-for-eight-byte-objects) before selecting the index type.
 
 ### Header-only
 
@@ -166,6 +168,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
+[Model checks](tutorial/18_model_check.c) exercise both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
 **Migration.** The `nestedslotbox:range` Head cannot reopen earlier arenas, including `nestedslotbox:width` and the layout at `78b704c`. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.

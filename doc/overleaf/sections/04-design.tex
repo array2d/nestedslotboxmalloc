@@ -39,29 +39,33 @@ Q_B &= [31744,32768).
 \subsection{Two mappings, one layout rule}
 The caller initializes a zeroed Head once. It may supply two mappings or place the Head below the Body in one range of $T$ bytes, with a boundary at $T-B_K$. Both use Body-relative offsets and pool indices. All participants must agree on the shared layout. Both modes in \nolinkurl{tutorial/01_basic.c} produced the offsets above.
 
-\textit{[Measured]} The Linux Head prefix occupies 2,192 bytes including 32 access records of 64 bytes. The remaining Head holds a fixed-size \texttt{blockmalloc} 0.2.1 pool. With $N=64$ a record occupies 384 bytes. A 4,096-byte pool with two-byte headers holds ten records. The illustrated root and child share one record.
+\textit{[Measured]} The Linux Head prefix occupies 2,192 bytes including 32 access records of 64 bytes. The remaining Head holds a fixed-size \texttt{blockmalloc} 0.2.1 pool. With $N=64$ and default 32-bit record indices a record occupies 384 bytes. A 4,096-byte pool with two-byte headers holds ten records. The illustrated root and child share one record.
 
 \subsection{Sharing the pool between parents and leaves}\label{section:leaves}
 
-\textit{[Cited]} For $N=64$, each record above level two has space for 64 child indices. A level-two box has only leaves as children. In place of the child array it stores 16 pairs of masks and two four-byte indices for additional groups. Child slots 0 through 15 use these inline pairs. Slots 16 through 39 share one additional record and slots 40 through 63 share another. Each group draws a record from the same pool when its first leaf appears. Releasing the last object in the last child of a group returns the record to the pool after protected traversals have left (Section~\ref{section:allocation}). The record can then serve as a parent elsewhere.
+\textit{[Cited]} For $N=64$ with default indices, each record above level two has space for 64 child indices. A level-two box has only leaves as children. In place of the child array it stores 16 pairs of masks and two four-byte indices for additional groups. Child slots 0 through 15 use these inline pairs. Slots 16 through 39 share one additional record and slots 40 through 63 share another. Each group draws a record from the same pool when its first leaf appears. Releasing the last object in the last child of a group returns the record to the pool after protected traversals have left (Section~\ref{section:allocation}). The record can then serve as a parent elsewhere.
 
-\textit{[Derived]} Let $L_N$ be the bytes in a leaf's two masks, $D_N$ the bytes in a pool record, $I_N$ the number of inline leaves and $G_N$ the number of additional records needed for all other leaves in a level-two box. Then
+\textit{[Derived]} Let $d$ be the number of bytes per signed record index, either four (default) or eight. The build fixes $d$ and identifies the layout in the Head. A leaf covers $8N$ Body bytes. Let $L_N$ be the bytes in its mask pair, $D_N$ the bytes in a pool record, $I_N$ the number of inline leaves, $J_N$ the number of leaves per extra record and $G_N$ the number of extra records for all remaining leaves. The layout gives
 \begin{equation}\label{equation:records}
 \begin{aligned}
-L_N &= 2N/8=N/4,\quad D_N=24L_N=6N,\\
-I_N &= \min(N/4,16),\\
-G_N &= \lceil(N-I_N)/24\rceil .
+ L_N&=N/4, & D_N&=(d+2)N,\\
+ I_N&=d\min(N,64)/16, & J_N&=4(d+2),\\
+ G_N&=\lceil (N-I_N)/J_N\rceil .
 \end{aligned}
 \end{equation}
+For $N=64$ both builds use 16 bytes per leaf pair. The eight-byte index build holds 32 leaves inline and the remaining 32 in one additional record. Its record size is 640 bytes.
 
-\textit{[Derived]} For $N=64$, a 128~MiB Body has $64^3$ potential leaves. A dense tree uses one root, 64 level-three parents and $64^2$ level-two parents with two additional records each. With four-byte block headers, the record count $P$ and pool cost $D$ are
+\paragraph{When every object occupies eight bytes.}
+\textit{[Derived]} A full root holds $N^K$ objects in $N^{K-1}$ leaves. At $K=1$ the root itself is one record. Otherwise $M=N^{K-2}$ level-two parents each require one record and $G_N$ extras. Their ancestors form a geometric sum. With $P$ records, $h$ bytes per block header and $H_0$ fixed prefix bytes,
 \begin{equation}\label{equation:cost}
 \begin{aligned}
-P &= 1+64+(1+G_{64})64^2 = 12{,}353,\\
-D &= P(384+4) = 4{,}792{,}964\ \text{bytes}.
+ P&=\frac{M-1}{N-1}+M(1+G_N),\\
+ S&=8\lceil P(D_N+h)/8\rceil,\qquad H=H_0+S .
 \end{aligned}
 \end{equation}
-Dividing $D$ by $64^3$ gives 18.28 bytes per leaf before the prefix and pool alignment. The 16-byte mask pair is only part of this cost. A sparse group can consume a whole record for one live leaf.
+Take the first $h$ in $(2,4,8)$ for which $\lfloor S/(D_N+2)\rfloor$ is below $2^{13}$, below $2^{29}$, or unrestricted, respectively. This reproduces the pool's provisional capacity rule. Signed indices require $P\le 2^{8d-1}$ since zero is valid. This counts a full, quiescent layout. It does not budget for overlapping construction and reclamation.
+
+For $N=64$, $d=4$ and 128~MiB, the $64^3$ leaves need $P=65+3(64^2)=12{,}353$ records. Four-byte block headers give 4,792,964 bytes before alignment, or 18.28 bytes per leaf on average. The aligned pool takes 4,792,968 bytes. With the Linux prefix, $H=4{,}795{,}160$ bytes. Sparse groups can occupy a record for just one live leaf.
 
 \subsection{The cost of changing levels}
 
@@ -125,6 +129,33 @@ Partition the slots from the left into $\lfloor N/m\rfloor$ disjoint groups of $
 \end{proof}
 
 \textit{[Derived]} With sufficient Head space, fill every level-two box with 64 objects of 512 bytes each. Retain only slots $7,15,\ldots,63$ in each box. No box empties, so no parent slot becomes free. Each box has 56 free slots (87.5\%), yet none can supply the eight consecutive slots needed for 4,096 bytes. Section~\ref{section:fragmentation} examines a different release sequence.
+
+\subsection{How wide should a box be?}\label{section:fanout}
+
+\paragraph{A direct path.}
+\textit{[Derived]} Let $B$ be the usable Body budget and $W$ the machine word width in bits. For a chosen $N$, let $K_N$ be the least positive integer with $uN^{K_N}\ge B$. An exact root requires equality. In a larger logical root the excess must be excluded from allocation. For a request at level $k$ consider the cost of $K_N-k$ descents and one complete scan of a free mask. With positive weights $\alpha$ per descent and $\beta$ per word, the proxy is
+\begin{equation}\label{equation:path}
+  L_N(k)=\alpha(K_N-k)+\beta\lceil N/W\rceil .
+\end{equation}
+This charges a whole mask even if the first word suffices. It omits the number of bit operations inside a word. For fixed $k$ and $N\le W$, the word term is constant and $K_N$ is nonincreasing in $N$. Thus $N=W$ minimizes this proxy among admissible single-word configurations when $W$ is admissible. Ties are possible. For $N>W$, a wider box improves the proxy precisely when
+\[
+ \alpha(K_W-K_N)> \beta(\lceil N/W\rceil-1).
+\]
+For example, the exact roots of an 8~GiB Body have $(N,K_N)$ equal to $(32,6)$, $(64,5)$ or $(1024,3)$. At $W=64$ the last beats the middle on a direct leaf search if $2\alpha>15\beta$. For a fixed byte request, the target $k$ itself can change with $N$.
+
+\paragraph{Which widths can fit?}
+\textit{[Derived]} Let $h_{k,m}$ count simultaneously live objects that use $m$ slots at level $k$ after Equation~\eqref{equation:rounding}. Include any reservations that exclude the tail. Let $A_k$ be a lower bound on the number of level-$k$ boxes, with $A_0=0$. Write $g_k$ for the number of objects using strictly more than half a box at level $k$. For our even fanouts,
+\begin{equation}\label{equation:packing}
+\begin{aligned}
+P_k &= A_{k-1}+\sum_m m h_{k,m},\\
+A_k &= \max\left\{\left\lceil\frac{P_k}{N}\right\rceil,
+             g_k+\left\lceil\frac{h_{k,N/2}}{2}\right\rceil\right\}.
+\end{aligned}
+\end{equation}
+Each child occupies a parent slot, giving the first bound by induction. Two objects larger than half a box cannot share it. Neither can such an object and a half-box object. Each remaining box holds at most two halves, proving the second bound. If $A_{K_N}>1$, no placement works, even with arbitrary rearrangement. Passing the bound leaves ordering, fragmentation and Head capacity unresolved.
+
+\paragraph{One more token.}
+\textit{[Derived]} Consider 48 contiguous tensors of shape $[T,4096]$ with two bytes per element in 8~GiB. Initially $T=16{,}384$. Replace pairs by lengths $T-1$ and $T+1$, preserving 256~MiB of requests per pair. With 32 slots, both sizes use 8~MiB slots in 256~MiB boxes. After 17 pairs the 17 larger objects need 17 slots each and the other 31 need 16 each. Their rounded total is only 6,280~MiB, yet Equation~\eqref{equation:packing} requires $17+\lceil31/2\rceil=33$ boxes and only 32 exist. With 64 slots the same step needs $2(17)+31=65$ root slots. With 1,024 slots all 24 pairs fit in $24(16+17)=792$ root slots. Two widths can therefore agree on rounded sizes and disagree on feasibility.
 
 \subsection{Selecting a run}
 

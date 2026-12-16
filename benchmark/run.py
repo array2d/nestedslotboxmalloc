@@ -55,6 +55,28 @@ columns = ["question", "execution", "allocator", "round", "workers_per_group", "
            "verify_nanoseconds", "release_nanoseconds", "total_nanoseconds", "replacements", "reused_positions"]
 
 
+fanout_columns = ("epoch failed_request_bytes replacement_p99_nanoseconds allocation_p99_nanoseconds "
+                  "box_visits candidate_checks bitmap_words busy_locks child_links placement_passes "
+                  "pool_failures open_children").split()
+additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation")
+additional_columns = fanout_columns + (
+    "logical_body_bytes head_bytes highest_offset record_index_bits dense_records dense_record_header_bytes dense_pool_bytes "
+    "dense_indexable dense_head_bytes dense_objects short_pool_objects free_bytes longest_run_bytes").split()
+header = columns + study.columns + additional_columns
+padding = [""] * len(additional_columns)
+
+
+def original_lines(source):
+    suffix = "," * len(padding) + "\n"
+    for line in source:
+        if line.partition(",")[0] in additional_questions:
+            yield line
+        elif line.endswith(suffix):
+            yield line[:-len(suffix)] + "\n"
+        else:
+            raise ValueError("Unexpected fields in legacy observations")
+
+
 def object_count(request):
     return min(32768, max(1, (128 << 20) // request)) if request else 32768
 
@@ -109,15 +131,16 @@ def check(path):
     if entries != set(study.allocators):
         raise ValueError(entries)
     with path.open() as source:
-        reader = csv.reader(source)
-        if next(reader) != columns + study.columns:
+        if next(csv.reader(source)) != header:
             raise ValueError("Unexpected columns")
+        lines = original_lines(source)
+        reader = csv.reader(lines)
         for expected in schedule():
             row = next(reader)
             if row[len(columns):] != [""] * len(study.columns):
                 raise ValueError(row)
             validate(row[:len(columns)], expected)
-        sections = groupby(source, lambda line: line.partition(",")[0])
+        sections = groupby(lines, lambda line: line.partition(",")[0])
         lifetime, records = next(sections)
         if lifetime != study.question:
             raise ValueError(lifetime)
@@ -133,10 +156,24 @@ def check(path):
             if question != name or sha256(data.encode()).hexdigest() != digest:
                 raise ValueError(f"Changed {name} archive")
             archived += data.count("\n")
+        question, records = next(sections)
+        if question != "fanout-selection":
+            raise ValueError(question)
+        fanout = import_module("fanout-selection.run")
+        epochs = fanout.validate(csv.DictReader(records, fieldnames=header))
+        question, records = next(sections)
+        if question != "theoretical-head-only":
+            raise ValueError(question)
+        theoretical = fanout.validate_theoretical(csv.DictReader(records, fieldnames=header))
+        question, records = next(sections)
+        if question != "bitmap-fragmentation":
+            raise ValueError(question)
+        diagnostics = fanout.validate_bitmap(csv.DictReader(records, fieldnames=header))
         if next(sections, None) is not None:
             raise ValueError("Unexpected observations")
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
-          f"{concurrent} handoff and {archived} research observations")
+          f"{concurrent} handoff, {archived} archived, {epochs} fanout observations, "
+          f"{theoretical} theoretical Head-only trials and {diagnostics} serial bitmap diagnostics")
 
 
 def executable(question, execution, allocator):
@@ -197,30 +234,31 @@ def measure(dependencies, destination, selected):
         path = Path(temporary.name)
         try:
             writer = csv.writer(temporary, lineterminator="\n")
-            writer.writerow(columns + study.columns)
+            writer.writerow(header)
             with (directory / "results.csv").open() as archived:
                 reader = csv.reader(archived)
                 next(reader)
                 for case in schedule():
                     original = next(reader)
-                    writer.writerow(original if selected else observe(case, dependencies) + [""] * len(study.columns))
+                    writer.writerow(original if selected else observe(case, dependencies) + [""] * len(study.columns) + padding)
                 for _ in study.archive():
                     for _ in range(9):
                         writer.writerow(next(reader))
                 sections = groupby(reader, lambda row: row[0])
                 previous = {name: list(records) for name, records in sections
-                            if name in research_archives or selected and name != selected}
+                            if name in additional_questions or name in research_archives or selected and name != selected}
             if selected == handoff.question:
                 writer.writerows(previous[study.question])
             else:
                 for case in study.schedule():
-                    writer.writerows(study.rows(case, *study.observe(case, executable)))
+                    writer.writerows(row + padding for row in study.rows(case, *study.observe(case, executable)))
                     temporary.flush()
             if selected == study.question:
                 writer.writerows(previous[handoff.question])
             else:
-                writer.writerows(handoff.measure(study.allocators, lambda name: executable(handoff.question, "process", name)))
-            for name in research_archives:
+                writer.writerows(row + padding for row in handoff.measure(
+                    study.allocators, lambda name: executable(handoff.question, "process", name)))
+            for name in (*research_archives, *additional_questions):
                 writer.writerows(previous[name])
             temporary.flush()
             check(path)

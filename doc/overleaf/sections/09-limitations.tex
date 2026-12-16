@@ -1,10 +1,10 @@
 \section{Limitations}\label{section:limitations}
 
 \paragraph{Workloads and parallelism.}
-SQLite supplies one eligible class and no process assignments. We do not know how often live services hand off work. Regional trials share history across stages and use barriers, regular groups, one variable sequence and at most 16 regions. One epoch at 64~MiB cannot establish steady-state rates. Synthetic dictionary and cache tests isolate operations and cannot predict service latency.
+Our fanout choice is a compile-time decision. Selection and validation repeat the same traces on one machine. A different size order, concurrency level or latency objective may reverse the ranking. The short screen includes scheduling and first-use effects and cannot establish steady-state rates. The longer tests cover two cycles. The separate regional study inherits history across stages and measures one epoch per stage. SQLite supplies one eligible class and no process assignments. The synthetic dictionary and tensor traces cannot predict service latency.
 
-\paragraph{What does nesting buy?}
-\textit{[Derived]} Two flat bitmaps for availability and object starts over $2^{24}$ eight-byte units would use 4~MiB, leaving 2,192 bytes for locks and other controls under the budget of Section~\ref{section:pressure}. We have no timing for this alternative. The partitioned bitmaps in Table~\ref{table:cache} use much larger units.
+\paragraph{Comparison scope.}
+The flat control searches from a shared cursor and does not maintain a directory of runs. A different index or placement policy can change its results. More regions reduce lock sharing but constrain the largest contiguous request. Thread heaps do not implement the process contract. None of the allocator comparisons equates physical memory charges by setting the same initial size. The cache bitmaps in Table~\ref{table:cache} use much larger units.
 
 \paragraph{Portability and accounting.}
 \textit{[Measured protocol]} Our Apple M4 used macOS 26.3, 16~KiB pages and Apple Clang 21 with matching flags. The Cxlalloc port (Rust 1.98.1) adapted barriers and premapped small and large regions without device access, population or fault-driven growth. Linux group limits do not carry over. Neither host used physical Compute Express Link hardware.
@@ -17,7 +17,7 @@ All staged budget trials tracked page sets. One Boost sequential fit current/pea
 In a separate Cxlalloc integration check, one bit changed in a 4,096-byte replacement. Replaying writes and checks without allocator calls reproduced the difference in 96 of 100 passes on that shared file and zero of 100 on a fresh file in \nolinkurl{/dev/shm}. The cause and any link to the aborts remain unknown. The eight-refill series on the same host used fresh shared mappings and verified live words. Figure~\ref{figure:charge} and Table~\ref{table:six} still need independent replication.
 
 \paragraph{Scope of the model.}
-Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed placement or kernel charges. The dense tree in Equation~\eqref{equation:cost} exceeds our record pool by 598,660 bytes. We inspected layouts after workers stopped. The timing runs captured no bitmap at the first failure. Durability and bare-metal performance remain untested.
+Equation~\eqref{equation:pinned} assumes a dense first fill and whole-page blocks. It cannot predict mixed placement or kernel charges. The dense tree in Equation~\eqref{equation:cost} at 128~MiB exceeds our 4~MiB record pool by 598,664 bytes after alignment. We inspected layouts after workers stopped. The concurrent timing runs captured no bitmap at the first failure. Durability and bare-metal performance remain untested.
 
 \paragraph{Application-managed compaction.}
 Box locks protect slot metadata. An active allocator above Nested Slot Boxes could map stable handles to offsets. It could block access through a handle, drain readers and writers, copy to a new allocation, publish its offset, free the old allocation and resume access. This requires space for both copies and cooperation from every client. A paused reader could stall a move. Such compaction lies outside the passive allocator's contract and our evaluation.

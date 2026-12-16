@@ -1,14 +1,15 @@
 \section{Introduction}\label{section:introduction}
 
-One worker fills a cache. A second evicts entries. Both pause. Can the next worker fill the holes immediately? What if many workers each leave one live entry?
+How many slots should a shared allocator examine together? A wide node can bring a request closer to the root. It can also turn a single word of free bits into a scan across many words. More subtly, changing the width moves requests between levels. A replacement just beyond a slot boundary can consume twice the space of the object it replaces.
 
-A remote free can report how many objects remain in a slab without identifying the free block. Even an exact bitmap may serve only its owner. We vary position information while fixing which slabs the successor controls, then compare designs that let any process claim space.
+We study this choice when one process can allocate, another can free and a third must be able to reuse compatible space while the first two pause. This contract rules out assigning free space exclusively to a worker. The allocator cannot move a live object to repair a bad placement. A general shared tree~\cite{boost} and a flat bitmap both support shared access. We ask when recursion buys anything beyond that access.
 
-A shared tree allows such claims~\cite{boost}. Nested Slot Boxes recursively divides a fixed range, records free runs in shared masks and locks the box containing the run. One rule covers all admissible lengths. Offsets stay stable. No background worker redistributes space. Searches may visit many boxes and runs cannot span box boundaries.
+Nested Slot Boxes divides a fixed range into equal slots. An object occupies a run within one box. A child can instead subdivide one slot. The fanout fixes both the shape of the search and the granularity of placement. We vary it while holding the usable range and record pool fixed. We distinguish the cost of descending one path from the cost of finding a path whose last box can actually accept the request.
 
 \paragraph{Contributions.}
 \begin{enumerate}
-\item We separate eligibility from actual byte reuse and bound first-refill page coverage under whole-slab reuse (Section~\ref{section:model}).
-\item We bound how many free slots can coexist with a failed request in a box and show why empty boxes must reject insertions during reclamation (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
-\item We isolate the interaction of visibility and ownership in a database replay, then measure throughput, tail latency and failure under equal shared budgets (Section~\ref{section:evaluation}).
+\item We derive a single-path crossover and a recursive test that can rule out a fanout even when the rounded bytes fit (Section~\ref{section:fanout}).
+\item We bound unusable free space within a box and explain how an offset protects a traversal while other workers retire empty boxes (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
+\item We compare seven fanouts on held-out repetitions, measure search work separately from elapsed time and contrast shared boxes with partitioned bitmaps and trees (Sections~\ref{section:choice} and~\ref{section:fanoutresults}).
+\item We isolate why a remote free can leave space unavailable by varying position information and allocation rights independently in a database replay (Sections~\ref{section:model} and~\ref{section:handoffresults}).
 \end{enumerate}

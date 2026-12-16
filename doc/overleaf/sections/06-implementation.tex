@@ -1,5 +1,34 @@
 \section{Implementation and experiments}\label{section:experiments}
 
+\subsection{Choosing a fanout before replay}\label{section:choice}
+
+\paragraph{Decision rule.}
+For a trace $x$ and a fresh arena, let $n_e$ be the replacement count and $t_e$ the interval in seconds from the earliest start to the latest finish in epoch $e$. For trial $j$ set
+\begin{equation}\label{equation:choice}
+\begin{aligned}
+ R_{Nj}(x)&=\frac{\sum_{e=1}^{E}n_e}{\sum_{e=1}^{E}t_e},\\
+ \widehat N(x)&\in\arg\max_{N\in\mathcal F_{1:3}(x)}
+   \operatorname{median}_{j=1:3} R_{Nj}(x).
+\end{aligned}
+\end{equation}
+The feasible set $\mathcal F_{1:3}$ contains widths passing a separate payload check and all three selection runs. We freeze the choice before evaluating trials 4--7. We compare its median rate with that of the fastest observed width completing validation. A failed selection remains a failure. Ties favor smaller $N$. This objective maximizes completed replacements per second for a specified trace and budget. It assigns no value to a high rate on an unfinished prefix. We report tail latency separately.
+
+\paragraph{Equal usable range.}
+\textit{[Measured protocol]} Throughput trials use 32-bit record indices. We compile seven widths $N=16,32,64,128,256,512,1024$. At 128~MiB the logical root depths in this order are $6,5,4,4,3,3,3$. We map only the usable range, reserve the high tail with a single allocation before filling, and check its offset. The 16-, 64- and 256-slot roots are exact. All use a separate 4~MiB record pool plus prefix. Changing $N$ changes the number of records that fit. We exclude reservations, initialization and the first fill from rates.
+
+\paragraph{One index or several.}
+Two flat bitmaps indicate free eight-byte units and object starts. A release recovers length from the next start, free unit or region end. A next-fit scan starts at a shared cursor and wraps, carrying runs across words but never across regions. Release moves the cursor to the hole. We test 1, 2, 4, 8, 16 and 32 equal regions, each with a process-shared mutex and cursor in 64 bytes. At 128~MiB both bitmaps together occupy 4~MiB. Even 32 controls fit in the 2,192-byte prefix allowance. At 8~GiB the maps take 256~MiB, so that comparison fixes Body size only.
+
+We include both Boost policies and 2 to 32 independently locked eight-byte-aligned Boost best-fit trees. For partitioned indexes, the first fill multiplies object number by 11400714819323198485 modulo $2^{64}$ and takes the upper 32 bits modulo the region count. Replacements first try the region just released. Any worker can search the remaining regions cyclically. Buddy, Cxlalloc, Lightning and nOS-V use their native policies with the same initial arena argument. Some charge metadata inside the range, others allocate outside it or can grow. We list four process heaps and a 64-slot control with threads separately.
+
+\paragraph{Traces and workers.}
+Each of 1, 8 or 16 workers fills an equal contiguous stripe of object numbers. On each of eight epochs worker $i$ takes the next stripe cyclically. It releases each object before allocating its replacement. At one worker this is local reuse. With multiple workers it is a handoff at every epoch. Each independent trial starts afresh. The 2,048-object screen uses 600 bytes, stable mixed requests, rotating mixed requests, or the rotating boundary sequence of Section~\ref{section:pressure}. Rotation shifts the repeating sequence by one place per epoch, preserving total demand.
+
+The tensor screen cycles 64 contiguous buffers through 1,024, 16,384, 32,768, 131,072, 163,840, 524,288, 1,179,648 and 2,228,224 bytes. The wide trace uses 16 buffers, 1 and 8 workers, 8~GiB and the lengths 1,024, 32,768, 131,072, 2,228,224, 4,194,304, 16,777,216, 134,348,800 and 1,073,741,824 bytes. These synthetic lengths model storage requests only. In the pressure test eight processes independently start at 63,232 or 94,720 mixed objects (64 or 96~MiB targets rounded up to 128 objects) and run two full rotations or keep sizes stable for 16 epochs.
+
+\paragraph{Checks and measurements.}
+For each suite Python 3.10 randomizes cases and implementation order with seed 50031. Linux workers use consecutive logical processors from zero. A separate run writes and verifies the complete payload and checks interval disjointness at every barrier. A worker exit or a 30-second timeout in that run excludes the configuration from subsequent timing. We record allocation failures in each run. The timed path omits payload access. Three latency trials clock the replacement and its allocation separately. We take the median of within-epoch nearest-rank 99th percentiles, then the median over trials. The 16-buffer trace makes this an epoch maximum. Three separate instrumented box trials count visited internal boxes, child probes, run candidates, free-mask words examined, failed candidate lock attempts, child publications, passes and failed pool checkouts. We divide by completed replacements per trial. These counts exclude the fill and distinguish algorithmic probes from cache misses.
+
 \subsection{Controlled handoff in a database trace}
 We traced SQLite 3.37.2~\cite{sqlite} with 2,048-byte pages, full auto-vacuum and values of $64+((1103515245i+12345)\bmod 6000)$ bytes for keys $i=1,\ldots,2048$. The 135,865 allocations and matching releases peaked at 15,036,600 requested bytes. For all 41 resizes we allocated anew and copied and checked the common prefix before releasing the original. We assigned processes during replay only.
 
@@ -59,7 +88,7 @@ Verification reads survivors too. Neither metric includes the initial batch, ana
 
 \subsection{Systems and comparison boundaries}\label{section:systems}
 
-We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the regional and cache comparisons, a 128~MiB Body or initial heap argument. Unless specified, Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
+We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the fanout, regional and cache comparisons, a 128~MiB Body or initial heap argument. Unless specified, Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
 
 In the memory tests binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
 
