@@ -15,8 +15,10 @@ root = directory.parent
 sys.path.insert(0, str(directory / "shared-lifetime"))
 import study
 handoff = import_module("process-handoff.run")
-fixed_slab_handoff = "fixed-slab-handoff"
-fixed_slab_digest = "02195f80c52854d02e39a62803a3e6f61edc8728f3f95f254c957fd70433f717"
+research_archives = {
+    "fixed-slab-handoff": "02195f80c52854d02e39a62803a3e6f61edc8728f3f95f254c957fd70433f717",
+    "shared-region-pressure": "a2da98d808bf88be8e6e2747d4b109f1577e698b5873ae79e196320df399941c",
+}
 timing = "allocation-through-release"
 reuse = "released-offset-reuse"
 shared = {
@@ -124,14 +126,17 @@ def check(path):
         if question != handoff.question:
             raise ValueError(question)
         concurrent = handoff.check(csv.reader(records), study.allocators)
-        question, records = next(sections)
-        replay = list(records)
-        if question != fixed_slab_handoff or sha256("".join(replay).encode()).hexdigest() != fixed_slab_digest:
-            raise ValueError("Changed fixed-slab replay archive")
+        archived = 0
+        for name, digest in research_archives.items():
+            question, records = next(sections)
+            data = "".join(records)
+            if question != name or sha256(data.encode()).hexdigest() != digest:
+                raise ValueError(f"Changed {name} archive")
+            archived += data.count("\n")
         if next(sections, None) is not None:
             raise ValueError("Unexpected observations")
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
-          f"{concurrent} handoff and {len(replay)} fixed-slab observations")
+          f"{concurrent} handoff and {archived} research observations")
 
 
 def executable(question, execution, allocator):
@@ -204,7 +209,7 @@ def measure(dependencies, destination, selected):
                         writer.writerow(next(reader))
                 sections = groupby(reader, lambda row: row[0])
                 previous = {name: list(records) for name, records in sections
-                            if name == fixed_slab_handoff or selected and name != selected}
+                            if name in research_archives or selected and name != selected}
             if selected == handoff.question:
                 writer.writerows(previous[study.question])
             else:
@@ -215,7 +220,8 @@ def measure(dependencies, destination, selected):
                 writer.writerows(previous[handoff.question])
             else:
                 writer.writerows(handoff.measure(study.allocators, lambda name: executable(handoff.question, "process", name)))
-            writer.writerows(previous[fixed_slab_handoff])
+            for name in research_archives:
+                writer.writerows(previous[name])
             temporary.flush()
             check(path)
             path.chmod(0o644)
