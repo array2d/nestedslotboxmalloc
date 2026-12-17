@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
     stage=settings['stage']
-    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search') and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers') and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
@@ -56,6 +56,11 @@ def inspect(folder):
     speeds=defaultdict(list)
     tails=defaultdict(list)
     releases=defaultdict(list)
+    replacements=defaultdict(list)
+    spaces=defaultdict(list)
+    overhead={}
+    probes=defaultdict(list)
+    capacities=Counter()
     addresses=[]
     throttled=limit_hits=killed=0
     for number,entry in enumerate(ledger,1):
@@ -80,8 +85,8 @@ def inspect(folder):
             require(int(rows[0]['retired_record'])>0 and rows[0]['survivors']=='16' and rows[0]['final_records']=='1')
             continue
         if kind=='regions':
-            measured,target,rounds=arguments[-3:]
-            expected=[(0,0),(32,0)]+([(64,0)] if target==96 else [])
+            measured,target,rounds=arguments[4:7]
+            expected=[(size,0) for size in (0,32,64,96) if size<target]
             expected+=[(target,epoch) for epoch in range(1,rounds+1)] if rounds else [(target,0)]
             require(rows and all(row['outcome']=='complete' for row in rows[:-1]))
             final=rows[-1]
@@ -91,29 +96,56 @@ def inspect(folder):
             require([(int(r['target']),int(r['epoch'])) for r in rows]==expected[:len(rows)])
             require(all(r['kind']==('epoch' if int(r['epoch']) else 'replacement') for r in rows))
             key=workload.split('-')[0],configuration
-            if workload.endswith('-counts'):
-                require(all(int(r['prefix_exclusions'])<=int(r['candidate_probes']) for r in rows))
-                if configuration=='slots128.original' and workload=='fixed600-counts' and final['outcome']=='complete':
-                    require(int(final['candidate_probes'])>0)
-                continue
-            require(all(not any(int(r[c]) for c in ('candidate_probes','prefix_exclusions','bitmap_searches','child_creations')) for r in rows))
-            collection=tails if measured else speeds
-            collection[key]
-            if final['outcome']=='complete':
-                require(len(rows)==len(expected))
-                window=rows[-(rounds or 1):]
-                require(all(int(r['completed'])>0 and int(r['elapsed_nanoseconds'])>0 for r in window))
-                if rounds:
-                    require(all(r['objects']==r['completed'] for r in window))
-                    require(all(int(r['consumed_bytes'])>0 for r in (window if measured else [final])))
-                if measured:
-                    require(all(int(r['allocation_percentile_99'])>0 and int(r['release_percentile_99'])>0 for r in window))
-                    collection[key].append(median(int(r['allocation_percentile_99']) for r in window))
-                    releases[key].append(median(int(r['release_percentile_99']) for r in window))
+            counted=workload.endswith('-counts')
+            partitions=arguments[0]
+            for row in rows:
+                require(int(row['metadata_bytes'])>0)
+                require(int(row['prefix_exclusions'])<=int(row['candidate_probes']))
+                require(not int(row['partition_misses']) or (counted and partitions))
+                if stage=='readers':
+                    require(int(row['registered_readers'])==arguments[7])
+                    require(int(row['scanned_readers'])==int(row['closures'])*(arguments[7]-1))
+                    require(bool(int(row['closures']))==bool(int(row['closure_nanoseconds'])))
+                if not counted or stage!='readers':
+                    require(not any(int(row[c]) for c in ('closures','scanned_readers','reader_waits','closure_nanoseconds')))
+                if not counted or partitions:
+                    require(not any(int(row[c]) for c in ('candidate_probes','prefix_exclusions','bitmap_searches','child_creations')))
+                if measured==2 and int(row['epoch']) and row['outcome']=='complete':
+                    require(int(row['replacement_percentile_999'])>=int(row['replacement_percentile_99'])>0)
                 else:
-                    collection[key].append(sum(int(r['completed']) for r in window)*1000/sum(int(r['elapsed_nanoseconds']) for r in window))
-            else:
+                    require(row['replacement_percentile_99']==row['replacement_percentile_999']=='0')
+            capacity=workload.endswith('-capacity')
+            overhead[key]=int(final['metadata_bytes'])
+            if not counted and not capacity:
+                (tails if measured else speeds)[key]
+            if final['outcome']!='complete':
                 require(int(final['failed_request'])>0 and 0<=int(final['failed_index'])<int(final['objects']))
+                continue
+            require(len(rows)==len(expected))
+            window=rows[-(rounds or 1):]
+            require(all(int(r['completed'])>0 and int(r['elapsed_nanoseconds'])>0 for r in window))
+            if rounds:
+                require(all(r['objects']==r['completed'] and r['requested_bytes']==r['live_bytes'] for r in window))
+                require(all(int(r['consumed_bytes'])>=int(r['live_bytes'])>0 for r in (window if measured else [final])))
+            operations=sum(int(r['completed']) for r in window)
+            if capacity:
+                capacities[configuration,target]+=1
+            elif counted:
+                if configuration=='slots128.original' and workload=='fixed600-counts':
+                    require(int(final['candidate_probes'])>0)
+                if stage=='readers' and workload.startswith('fixed600.') and configuration.startswith('slots128.'):
+                    require(sum(int(r['closures']) for r in window)>0)
+                fields=['partition_misses'] if partitions else ['closures','scanned_readers','reader_waits','closure_nanoseconds']
+                probes[key].append([sum(int(r[field]) for r in window)/operations for field in fields])
+            elif measured:
+                if measured==1:
+                    require(all(int(r['allocation_percentile_99'])>0 and int(r['release_percentile_99'])>0 for r in window))
+                fields=('allocation_percentile_99','release_percentile_99') if measured==1 else ('replacement_percentile_99','replacement_percentile_999')
+                tails[key].append(median(int(r[fields[0]]) for r in window))
+                (releases if measured==1 else replacements)[key].append(median(int(r[fields[1]]) for r in window))
+                spaces[key].append(max(int(r['consumed_bytes']) for r in window))
+            else:
+                speeds[key].append(operations*1000/sum(int(r['elapsed_nanoseconds']) for r in window))
             continue
         for row in rows:
             require(0<int(row['used_records'])<=int(row['peak_records'])<=int(row['records']))
@@ -165,6 +197,32 @@ def inspect(folder):
     if addresses:
         lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
         for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
+    if stage in ('frontier','readers'):
+        lines+=['','## 独立计时与诊断批次','','按负载分组，组内完整十批的吞吐中位数降序。速率单位为百万次替换每秒。计数按每批总数除以替换数，再取三批中位数。未完成批次不计入中位数，缺批的指标留空。','']
+        if stage=='frontier':
+            lines+=['每批连续 32 轮。整次替换从检查旧对象前至写完新对象后独立计时，按每轮分位数取批内中位数，再跨五批取中位数。占用为每批轮末峰值的中位数，初始开销包含分区对齐尾部。跨区次数按首次分区未命中后额外访问的分区数统计。','',
+                    '|负载|配置|计时完成|吞吐|延迟完成|整次第 99 百分位纳秒|整次第 99.9 百分位纳秒|占用字节|初始开销字节|诊断完成|跨区次数|',
+                    '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+        else:
+            lines+=['负载名称末尾为已注册记录数。固定 8 个活动记录，额外记录均处于空闲状态。每批连续 4 轮。关闭耗时包含扫描、可能的等待与插桩成本。','',
+                    '|负载|配置|计时完成|吞吐|诊断完成|关闭次数|扫描记录数|等待次数|关闭纳秒|',
+                    '|---|---|---:|---:|---:|---:|---:|---:|---:|']
+        for key,values in sorted(speeds.items(),key=lambda item:(item[0][0].split('.')[0],int(item[0][0].partition('.')[2] or 0),-median(item[1]) if len(item[1])==10 else 0,item[0][1])):
+            row=[*key,f'{len(values)}/10',f'{median(values):.3f}' if len(values)==10 else '—']
+            if stage=='frontier':
+                row+=[f'{len(tails[key])}/5']+[median(group[key]) if len(group[key])==5 else '—' for group in (tails,replacements,spaces)]+[overhead[key]]
+            diagnostic=probes[key]
+            if stage=='frontier' and key[1].startswith('slots'):
+                row+=['—','—']
+            else:
+                row+=[f'{len(diagnostic)}/3']
+                row+=[f'{median(column):.6f}' for column in zip(*diagnostic)] if len(diagnostic)==3 else ['—']*(1 if stage=='frontier' else 4)
+            lines.append('|'+'|'.join(map(str,row))+'|')
+        if stage=='frontier':
+            lines+=['','## 额外负载的完成批数','','目标按 MiB 递增，每点三批，最高全通过点仅限本次网格。每批独立建池，依次经过 32、64、96 MiB 预热后填充至目标并轮换 32 轮。','',
+                    '|配置|104|108|112|116|120|124|128|','|---|---:|---:|---:|---:|---:|---:|---:|']
+            for name in sorted({case[3] for case in schedule},key=lambda name:(name[:5],int(name[5:]))):
+                lines.append('|'+name+'|'+'|'.join(str(capacities[name,size]) for size in range(104,129,4))+'|')
     if stage in ('regions','supplement','sustained','search'):
         timing_count,latency_count=(10,5) if stage=='sustained' else (5,3)
         if stage=='search':

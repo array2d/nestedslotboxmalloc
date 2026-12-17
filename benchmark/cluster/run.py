@@ -23,7 +23,7 @@ columns = {
     'serialized':'width chunk completed_epochs step request charge free_bytes largest_aligned_box_gap used_records peak_records records descending_fit ascending_fit one_extra_record_accepts',
     'address':'logical_gibibytes span objects target_bytes failed_epoch completed request used_records peak_records records',
     'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
-    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index candidate_probes prefix_exclusions bitmap_searches child_creations'
+    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index candidate_probes prefix_exclusions bitmap_searches child_creations replacement_percentile_99 replacement_percentile_999 metadata_bytes partition_misses closures scanned_readers reader_waits closure_nanoseconds registered_readers'
 }
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
 def plan(stage):
@@ -39,6 +39,29 @@ def plan(stage):
                    for width in widths for workers in (1,8) for rotate in (0,1)]
             random.Random(56000+block).shuffle(cases)
             result.extend(cases)
+        return result
+    if stage=='frontier':
+        result=[]
+        configurations=[('slots64',0),('slots128',0)]+[(f'trees{count}',count) for count in (512,1024,2048,4096)]
+        for mode,repeats in [('elapsed',10),('replacement',5),('counts',3),('capacity',3)]:
+            for block in range(1,repeats+1):
+                cases=[('regions',block,f'rotation{target}-{mode}',configuration,partitions,0,1,8,
+                        2 if mode=='replacement' else 0,target,32)
+                       for target in (range(104,129,4) if mode=='capacity' else (64,96))
+                       for configuration,partitions in configurations if mode!='counts' or partitions]
+                random.Random(63000+block+100*repeats+int(mode=='capacity')).shuffle(cases)
+                result.extend(cases)
+        return result
+    if stage=='readers':
+        result=[]
+        for mode,repeats in [('elapsed',10),('counts',3)]:
+            for block in range(1,repeats+1):
+                cases=[('regions',block,f'{name}.{readers}-{mode}',configuration,0,distribution,rotate,8,0,64,4,readers)
+                       for name,distribution,rotate in [('fixed600',3,0),('fixed512',5,0),('rotation',0,1)]
+                       for configuration in ('slots64.registered','slots128.registered','slots128.registeredcreate')
+                       for readers in (8,16,32)]
+                random.Random(64000+block+100*repeats).shuffle(cases)
+                result.extend(cases)
         return result
     if stage=='search':
         result=[]
@@ -186,12 +209,27 @@ def experimental_header(temporary,policy,counted):
         change(anchor,anchor+'\n    if (actor == 1 && (schedule == 5 || schedule == 6)) rendezvous();')
         anchor='            if (position - base >= width) break;'
         change(anchor,anchor+'\n            if (actor == 1 && schedule == 7 && reader == &context->head->access[2]) rendezvous();')
+    if policy.startswith('registered'):
+        enter=source.index('#ifdef __linux__',source.index('nestedslotboxmalloc_enter('))
+        end=source.index('    uint32_t bit =',enter)
+        source=source[:enter]+"""    unsigned group = active_reader;
+    blockmalloc_mutex_lock(&head->access[group].lock, &head->failed);
+"""+source[end:]
+        if counted:
+            anchor='    uint64_t width = nestedslotboxmalloc_slot_offset(parent->level, 1);'
+            change(anchor,'    unsigned long started = observation_nanoseconds();\n    ++closures;\n'+anchor)
+            anchor='        readers &= readers - 1;'
+            change(anchor,'        ++scanned_readers;\n'+anchor)
+            anchor='            if (position - base >= width) break;'
+            change(anchor,anchor+'\n            ++reader_waits;')
+            anchor='}\n\nstatic inline bool nestedslotboxmalloc_detach_child'
+            change(anchor,'    closure_nanoseconds += observation_nanoseconds() - started;\n'+anchor)
     if policy=='scan':
         change('uint8_t minimum = nestedslotboxmalloc_prefix_groups(usage.multiple);','uint8_t minimum = 0;')
     if policy=='order':
         change('uint64_t hint = context.access->recent_offset;',
                'uint64_t hint = context.access->recent_offset & ~(8ull * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - 1);')
-    if policy=='create':
+    if policy in ('create','registeredcreate'):
         anchor='    unsigned preferred = nestedslotboxmalloc_slot_index(box->level, hint);'
         change(anchor,"""    if (box->level == 2 && nestedslotboxmalloc_next_slot(box->slots.free_mask, 0,
             NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, memory_order_relaxed) < NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE) {
@@ -223,9 +261,10 @@ def build(case, temporary):
     if kind=='regions':
         flags+=['-march=native','-DNDEBUG']
         record=temporary/f'records{width}.o'
-        driver=temporary/'regions.o'
+        count_misses=counted and name.startswith('trees')
+        driver=temporary/('partitions.o' if count_misses else 'regions.o')
         if not driver.exists():
-            subprocess.run(['g++','-std=gnu++17',*flags,'-c','regions.cpp','-o',driver],check=True,timeout=120)
+            subprocess.run(['g++','-std=gnu++17',*flags,f'-DCOUNT_PARTITION_MISSES={int(count_misses)}','-c','regions.cpp','-o',driver],check=True,timeout=120)
         if policy:
             experimental_header(temporary,policy,counted)
             flags.insert(0,'-I'+str(temporary))
@@ -263,7 +302,7 @@ def manifest():
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search'))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers'))
     parser.add_argument('node',choices=('A','B','C'))
     args=parser.parse_args()
     os.chdir(directory)
@@ -284,7 +323,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained','search'):
+    if args.stage in ('regions','supplement','sustained','search','frontier','readers'):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')

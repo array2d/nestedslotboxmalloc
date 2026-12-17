@@ -2,7 +2,18 @@
 #define BLOCKMALLOC_IMPLEMENTATION
 #define NESTEDSLOTBOXMALLOC_IMPLEMENTATION
 unsigned long candidate_probes, prefix_exclusions, bitmap_searches, child_creations;
+unsigned active_reader;
+unsigned long closures, scanned_readers, reader_waits, closure_nanoseconds;
+unsigned long observation_nanoseconds(void);
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+void register_readers(void *memory,unsigned count) {
+    nestedslotboxmalloc_head *head=memory;
+    atomic_store(&head->registered_accesses,UINT32_MAX>>(32-count));
+}
+unsigned registered_readers(void *memory) {
+    nestedslotboxmalloc_head *head=memory;
+    return __builtin_popcount(atomic_load(&head->registered_accesses));
+}
 unsigned long record_usage(void *memory) {return ((nestedslotboxmalloc_head *)memory)->node_pool.used_blocks;}
 unsigned long record_peak(void *memory) {return ((nestedslotboxmalloc_head *)memory)->node_pool.malloc_blocks;}
 size_t logical_span(size_t bytes) {

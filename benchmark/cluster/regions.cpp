@@ -36,6 +36,10 @@ static unsigned char *control_memory(size_t bytes) {
 extern "C" {
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 size_t logical_span(size_t);
+extern unsigned active_reader;
+extern unsigned long closures, scanned_readers, reader_waits, closure_nanoseconds;
+void register_readers(void *,unsigned);
+unsigned registered_readers(void *);
 extern unsigned long candidate_probes, prefix_exclusions, bitmap_searches, child_creations;
 unsigned long record_usage(void *);
 unsigned long record_peak(void *);
@@ -49,6 +53,8 @@ static void require(bool condition) { if(!condition) std::abort(); }
 static unsigned long now() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+extern "C" unsigned long observation_nanoseconds() { return now(); }
+static unsigned long partition_misses;
 static unsigned long mix(unsigned long value) {
     value+=0x9e3779b97f4a7c15ul;
     value=(value^(value>>30))*0xbf58476d1ce4e5b9ul;
@@ -72,9 +78,10 @@ struct SharedSpace {
     size_t width, total;
     unsigned char *body;
     void *head=nullptr;
-    Region trees[1024];
+    Region trees[4096];
+    size_t metadata_bytes;
     SharedSpace(unsigned regions,bool equal_total):count(regions) {
-        require(count<=1024 && !(count&(count-1)));
+        require(count<=4096 && !(count&(count-1)));
         size_t metadata=nestedslotboxmalloc_metadata_size(pool_size);
         total=body_size+((!count||equal_total)?metadata:0);
         width=count?(total/count)&~size_t(7):body_size;
@@ -82,7 +89,9 @@ struct SharedSpace {
         if(count) {
             for(unsigned index=0;index<count;++index)
                 trees[index]=Region(interprocess::create_only,body+index*width,width);
+            metadata_bytes=consumed(0);
         } else {
+            metadata_bytes=metadata;
             head=body+body_size;
             size_t span=logical_span(body_size);
             require(!nestedslotboxmalloc_initialize(head,metadata,span,NESTEDSLOTBOXMALLOC_SEPARATE));
@@ -96,6 +105,7 @@ struct SharedSpace {
             auto &tree=trees[(start+distance)&(count-1)];
             void *result=tree.allocate(size,std::nothrow);
             if(result) return static_cast<unsigned char *>(result)-body;
+            if constexpr (COUNT_PARTITION_MISSES) ++partition_misses;
         }
         return failure;
     }
@@ -168,9 +178,9 @@ static size_t verify(SharedSpace &space,Object *objects,unsigned size,bool conte
         require(intervals[index-1].second<=intervals[index].first);
     return reserved;
 }
-static size_t percentile(std::vector<size_t> &samples) {
+static size_t percentile(std::vector<size_t> &samples,size_t permille=990) {
     if(samples.empty()) return 0;
-    size_t index=(samples.size()*99+99)/100-1;
+    size_t index=(samples.size()*permille+999)/1000-1;
     std::nth_element(samples.begin(),samples.begin()+index,samples.end());
     return samples[index];
 }
@@ -178,7 +188,8 @@ constexpr unsigned maximum_objects=500000;
 struct alignas(64) Worker {
     size_t start,finish,done;
     unsigned failure_size,failure_index;
-    unsigned long probes,exclusions,searches,creations;
+    unsigned long probes,exclusions,searches,creations,misses;
+    unsigned long closed,scanned,waits,duration;
 };
 struct Replacement {
     pthread_barrier_t barrier;
@@ -200,7 +211,9 @@ struct Pattern {
         return length(distribution,slot);
     }
 };
-static void replace(SharedSpace &space, Replacement &state, unsigned workers,unsigned role,Pattern pattern,bool measured) {
+static void replace(SharedSpace &space, Replacement &state, unsigned workers,unsigned role,Pattern pattern,unsigned mode) {
+    bool measured=mode==1;
+    active_reader=role;
     bind_processor(role);
     auto &worker=state.workers[role];
     for(;;) {
@@ -211,11 +224,13 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
         unsigned begin=replacing?0:state.previous;
         worker={};
         candidate_probes=prefix_exclusions=bitmap_searches=child_creations=0;
+        partition_misses=closures=scanned_readers=reader_waits=closure_nanoseconds=0;
         worker.start=now();
         unsigned stripe=(role+generation)%workers;
         for(unsigned group=begin+stripe*8;group<state.count && !worker.failure_size;group+=workers*8) {
             for(unsigned index=group;index<group+8;++index) {
                 Object &object=state.objects[index];
+                auto start=mode==2 && replacing?now():0;
                 if(replacing) {
                     require(object.identity==(generation-1)*maximum_objects+index);
                     check_object(space,object);
@@ -236,6 +251,7 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
                 }
                 object={offset,size,static_cast<unsigned>(identity)};
                 write_object(space,object);
+                if(mode==2 && replacing) state.allocations[index]=now()-start;
                 ++worker.done;
             }
         }
@@ -244,10 +260,17 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
         worker.exclusions=prefix_exclusions;
         worker.searches=bitmap_searches;
         worker.creations=child_creations;
+        worker.misses=partition_misses;
+        worker.closed=closures;
+        worker.scanned=scanned_readers;
+        worker.waits=reader_waits;
+        worker.duration=closure_nanoseconds;
         state.wait();
     }
 }
-static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool measured,unsigned goal,unsigned rounds) {
+static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigned mode,unsigned goal,unsigned rounds) {
+    require(mode<=2);
+    bool measured=mode==1;
     require(workers==8 || workers==1);
     auto &state=*new (control_memory(sizeof(Replacement))) Replacement{};
     pthread_barrierattr_t attributes;
@@ -259,12 +282,14 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
     for(unsigned role=0;role<workers;++role) {
         processes[role]=fork();
         require(processes[role]>=0);
-        if(!processes[role]) replace(space,state,workers,role,pattern,measured);
+        if(!processes[role]) replace(space,state,workers,role,pattern,mode);
     }
     size_t payload=0;
     unsigned total=0;
-    for(unsigned target:{0,32,64,96}) {
-        if(target>goal) break;
+    std::vector<unsigned> targets={0,32,64};
+    if(goal>96) targets.push_back(96);
+    if(goal>64) targets.push_back(goal);
+    for(unsigned target:targets) {
         state.previous=state.count;
         do {
             for(unsigned item=0;item<64;++item) payload+=length(pattern.distribution,total++);
@@ -283,7 +308,8 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
             state.wait();
             state.wait();
             unsigned long start=UINT64_MAX,end=0,done=0,first_failure=UINT64_MAX;
-            unsigned long probes=0,exclusions=0,searches=0,creations=0;
+            unsigned long probes=0,exclusions=0,searches=0,creations=0,misses=0;
+            unsigned long closed=0,scanned=0,waits=0,duration=0;
             for(unsigned role=0;role<workers;++role) {
                 auto &worker=state.workers[role];
                 start=std::min(start,worker.start);
@@ -293,6 +319,11 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
                 exclusions+=worker.exclusions;
                 searches+=worker.searches;
                 creations+=worker.creations;
+                misses+=worker.misses;
+                closed+=worker.closed;
+                scanned+=worker.scanned;
+                waits+=worker.waits;
+                duration+=worker.duration;
                 if(worker.failure_size && worker.finish<first_failure) {
                     first_failure=worker.finish;
                     failed=worker.failure_size;
@@ -305,18 +336,26 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
                     allocations.assign(state.allocations,state.allocations+total);
                     releases.assign(state.releases,state.releases+total);
                 }
-                bool inspect=measured || failed || epoch==rounds;
+                size_t replacement_99=0,replacement_999=0;
+                if(mode==2 && !failed) {
+                    std::vector<size_t> replacements(state.allocations,state.allocations+total);
+                    replacement_99=percentile(replacements);
+                    replacement_999=percentile(replacements,999);
+                }
+                bool inspect=mode || failed || epoch==rounds;
                 size_t reserved=inspect?verify(space,state.objects,total,true):0;
                 size_t live=0;
                 if(inspect) {
                     for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
                     if(!failed) require(live==payload);
                 }
-                std::printf("epoch,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%zu,%zu,%s,%u,%lu,%u,%u,%lu,%lu,%lu,%lu\n",
+                std::printf("epoch,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%zu,%zu,%s,%u,%lu,%u,%u,%lu,%lu,%lu,%lu,%zu,%zu,%zu,%lu,%lu,%lu,%lu,%lu,%u\n",
                     target,total,payload,live,reserved,inspect?space.consumed(reserved):0,
                     space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
                     failed?0ul:done,end-start,failed?0:percentile(allocations),failed?0:percentile(releases),
-                    failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index,probes,exclusions,searches,creations);
+                    failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index,probes,exclusions,searches,creations,
+                    replacement_99,replacement_999,space.metadata_bytes,misses,closed,scanned,waits,duration,
+                    space.count?0:registered_readers(space.head));
                 std::fflush(stdout);
                 if(failed) break;
                 continue;
@@ -339,11 +378,12 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
         size_t live=0;
         for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
         if(!failed) require(live==payload && completed==total*repeats);
-        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu,0,%u,0,0,0,0\n",
+        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu,0,%u,0,0,0,0,0,0,%zu,0,0,0,0,0,%u\n",
             target,total,payload,live,reserved,space.consumed(reserved),
             space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
             completed,elapsed,percentile(allocations),percentile(releases),
-            failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful,failed_index);
+            failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful,failed_index,
+            space.metadata_bytes,space.count?0:registered_readers(space.head));
         std::fflush(stdout);
         if(failed) break;
     }
@@ -358,8 +398,13 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
         if(state.objects[index].size) space.release(state.objects[index].offset);
 }
 int main(int count,char **arguments) {
-    require(count==8);
+    require(count==8 || count==9);
     SharedSpace space(std::stoul(arguments[1]),true);
+    if(count==9) {
+        unsigned readers=std::stoul(arguments[8]);
+        require(!space.count && (readers==8 || readers==16 || readers==32));
+        register_readers(space.head,readers);
+    }
     Pattern pattern{static_cast<unsigned>(std::stoul(arguments[2])),bool(std::stoul(arguments[3]))};
     parallel(space,std::stoul(arguments[4]),pattern,std::stoul(arguments[5]),
              std::stoul(arguments[6]),std::stoul(arguments[7]));
