@@ -2,7 +2,7 @@
 
 We begin with a decision a developer can make before deploying the allocator. Given a representative trace and a memory budget, can a few trial runs identify a fanout that will perform well on a fresh replay? We then remove sources of variation one at a time. A single available hole fixes the search path, a fixed size histogram separates the effect of replacement order from total demand, and a fixed number of active processes lets us vary the cost of scanning inactive records.
 
-We use the original prefix-based search for the fanout, placement and tree comparisons. Section~\ref{section:exclusiontest} pairs that build with a later build using Equation~\eqref{equation:exclude}. The large mapping pilot uses the later build. Each run initializes fresh metadata. A Head initialized by the original build lacks the new marks and cannot be shared across builds. Appendix~\ref{section:replays} supplies the tensor and database protocols.
+We use the original prefix-based search for the fanout, placement and tree comparisons. Section~\ref{section:exclusiontest} pairs that build with a later build using Equation~\eqref{equation:exclude}. The large mapping pilot and the comparison with run directories in Section~\ref{section:tensorbudget} use the later build. Each run initializes fresh metadata. A Head initialized by the original build lacks the new marks and cannot be shared across builds. Appendix~\ref{section:replays} supplies the tensor and database protocols.
 
 \subsection{Choosing a fanout before replay}\label{section:choice}
 

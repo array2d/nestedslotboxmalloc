@@ -488,6 +488,55 @@ At 600 bytes each replacement closed one box at 128 slots and none at 64. Raisin
 
 \textit{[Measured]} We repeated the protocol on hosts A and B, where all 702 additional trials completed. At 600 bytes the 32-to-8 ratios were 0.827 [0.819, 0.840] and 0.831 [0.812, 0.852] for ordinary 128-slot search, and 0.737 and 0.744 with early creation. At 64 slots they were 1.006 and 1.009. At 512 bytes all six Linux intervals included one. Under mixed rotation the two early-creation ratios fell to 0.875 and 0.882. Registration history matters most here when a replacement closes a box.
 
+\subsection{Can identical rounding give different outcomes?}\label{section:tensorbudget}
+
+A bitmap can avoid scanning long runs of occupied words by maintaining a directory. We gave each of 64 independently locked partitions a binary tree over its bitmap words. An entry stores the lengths of the free prefix, free suffix and longest free run. Joining the left suffix to the right prefix detects a run across a word boundary. A search can skip an entire subtree, but every change must update the affected words and their ancestors.
+
+\paragraph{Two ways to match space.}
+For each 64 allocation units the bitmap uses 16 bytes for availability and object starts, and 24 for the directory. Locks and cursors add 4,096 bytes. For a usable range of $B$ bytes we gave each box configuration exactly the external index budget of the 8~KiB bitmap, including the box header,
+\[
+ M(B)=40B/524{,}288+4{,}096\quad\text{bytes}.
+\]
+We reserved any excess logical span at the high end. We also tested 64 and 512~KiB units, which shrink the bitmap index. At 512~GiB the finest bitmap and the boxes each use 41,947,136 index bytes, while the coarsest bitmap uses 659,456. These are mapping sizes, independent of how many pages the run touches.
+
+\paragraph{One shared pool for changing shapes.}
+On each host from Section~\ref{section:transfer}, eight processes shared one pool. Each stream requested 32~MiB after every refill. Half the streams replaced a pair of tensors at each refill. Each tensor had 4,096 columns of two-byte elements. We split 4,096 rows between the two tensors in multiples of the batch size (1, 2, 4 or 8), leaving at least 128 rows per batch member in each. The other streams held cache blocks of 1.5, 3.5, 7 and 24~MiB and took turns replacing their blocks every other refill. In phase $p$, process $(i+p)\bmod 8$ handled stream $i$. Even phases allocated and odd phases released, so another process freed every object. A barrier separated releases from refills. This synthetic replay omits inference and payload transfers.
+
+\textit{[Derived]} Every request lies between 1 and 31~MiB. At $N=256$ they all use slots of $8\cdot256^2=524{,}288$ bytes. The coarsest bitmap therefore charges the same number of bytes for \emph{every} request. In the 8~GiB pool its 64 partitions even coincide with the 64 possible 128~MiB boxes at that level. At larger capacities the bitmap partitions grow while those boxes remain 128~MiB.
+
+\begin{table*}[t]
+\centering
+\caption{Mixed tensor replay. \textit{[Measured]} Rows increase by usable capacity, requested occupancy after refill and host. Each rate is the median of five complete histories in millions of allocation--release pairs per second, including fill, barriers and drain. A fraction replaces the rate if any history fails. All box widths have the index budget of the 8~KiB bitmap. Bold marks the highest complete rate in each row.}
+\label{table:tensorbudget}
+\small
+\begin{tabular}{rrcrrrrrr}
+\toprule
+ & & &\multicolumn{3}{c}{Slots per box}&\multicolumn{3}{c}{Bitmap unit (KiB)}\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+GiB & Requested & Host & 64 & 128 & 256 & 8 & 64 & 512\\
+\midrule
+8 & 50\% & A & 1.759 & 2.238 & 3.252 & 2.955 & 3.546 & \textbf{3.777}\\
+8 & 50\% & B & 1.732 & 2.224 & 3.213 & 3.034 & 3.524 & \textbf{3.840}\\
+8 & 75\% & A & 1.952 & $2/5$ & \textbf{3.988} & 2.054 & 2.580 & 3.049\\
+8 & 75\% & B & 1.959 & $2/5$ & \textbf{3.970} & 2.097 & 2.659 & 3.168\\
+64 & 75\% & A & 2.468 & 3.168 & \textbf{6.047} & 2.671 & 3.477 & 4.155\\
+64 & 75\% & B & 2.424 & 3.159 & \textbf{6.192} & 2.658 & 3.700 & 4.330\\
+512 & 75\% & A & 2.405 & 2.988 & \textbf{6.818} & 3.548 & 4.946 & 5.900\\
+512 & 75\% & B & 2.394 & 2.972 & \textbf{6.789} & 3.538 & 4.983 & 5.940\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Where the ranking changes.}
+\textit{[Measured]} We chose 256 slots for closer study after an exploratory sweep and used five fresh input seeds per setting, randomizing configuration order within each block. The hosts shared seeds. We timed from the first worker starting the fill to the last worker finishing the drain. Separate runs sampled contents and checked live intervals. At 75\% requested occupancy the 256-slot build beat all three directories on each seed at each capacity on both hosts (Table~\ref{table:tensorbudget}). Dividing median rates gives factors of 1.89--2.33 against the equal-budget directory and 1.14--1.46 against the directory with equal rounding. At 50\% in 8~GiB the latter beat the boxes on all five seeds per host.
+
+We increased the 8~GiB target to 230, 232, 234, 236, 238 and 240 streams. Out of five timing runs per target, the 256-slot build completed 5, 5, 4, 1, 0 and 0 on A and 5, 4, 4, 4, 0 and 0 on B. Both coarser directories completed all of them. The finest missed one at 240 streams on A. The separate latency trials also encountered rejections. For example, at 230 streams on A, one of three such trials failed at 256 slots despite five complete timing runs. At 238 streams (92.97\%) the boxes and the coarsest directory faced identical rounded sizes and boundaries, yet only the directory completed. The order in which workers acquire space can change the holes left for later requests. We did not capture a common stopped layout, so this comparison cannot identify the cause of any individual rejection.
+
+\paragraph{How much failure can we predict?}
+\textit{[Derived and measured]} We reconstructed the intended live histogram after each fill, including fills a run never reached. Each host had ten capacity and occupancy settings, five timed inputs and three widths, giving 150 combinations. Rounded bytes alone exclude 45. Equation~\eqref{equation:packing} excludes another 15, all at 64 slots with 230--234 streams in steps of two. All 60 failed on both hosts. The matched record budget excludes no further combination. Among the 90 left, 18 failed on A and 16 on B. This is an offline screen with knowledge of future sizes. It neither predicts arrival order nor certifies success.
+
+For a separate 512~GiB audit we changed only the record pool to 4, 8 or 16~MiB. Across the target histograms, Equation~\eqref{equation:recordbound} requires at least 34,337, 16,282 and 3,109 records at 64, 128 and 256 slots respectively. At 64 slots even the first fill needs 21,848 records, more than the 21,620 available in 8~MiB. The bound rules out five of the nine settings on each host. All five exhausted the pool and the other four completed on both hosts.
+
 \subsection{Can one bit skip an expensive search?}\label{section:exclusiontest}
 Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. We therefore paired the original search with the exclusion test of Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
 
