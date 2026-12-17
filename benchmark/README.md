@@ -2,6 +2,42 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
+## Choosing an allocator for a size distribution
+
+Two distributions matter. The allocation trace counts a temporary tensor every time it appears. A snapshot counts each live tensor once, so a persistent cache can dominate occupancy even if most calls request small buffers. The next owner and the order of releases can change the outcome for the same histogram.
+
+Rows follow allocator name. Each row suggests a workload to test and gives a limit on what the [measured comparisons](../doc/overleaf/sections/07-evaluation.tex) establish.
+
+| Allocator or index | Workload to try | Evidence and tradeoff |
+|---|---|---|
+| Binary buddy | Aligned requests near powers of two | Splitting and merging preserve alignment. A request just above a power of two nearly doubles its charge. |
+| Boost sequential fit | Small live sets with short free lists | It covered the fewest payload pages in the staged refill, but timed out under rotation. |
+| Boost tree best fit | Mixed lengths near a fixed capacity limit | Shared trees sustained a larger live set than boxes. A request must fit within one partition. |
+| Cxlalloc | Repeated sizes with short lifetimes and local reuse | It led the full decoder replay. Partly occupied slabs can restrict a new owner's reach. |
+| Flat bitmap | Repeated small requests or fixed cache units | Partitioning helped short rotations. Longer histories left gaps too short for the next run. |
+| Lightning | Applications that require logged allocation | Logging is part of the tested buddy design. We did not evaluate recovery, and wide replays had abnormal exits. |
+| Nested Slot Boxes | Changing sizes with cross-process handoff | Any worker can use holes beside live objects. Some changes of shape exhaust boxes at constant live demand. |
+| nOS-V | Bounded requests within its supported range | It completed the short fixed-size cases, but the wide tensor requests exceeded its limit. |
+| Process heaps (glibc, jemalloc, mimalloc, TCMalloc) | Threads sharing one process | The thread controls allow local reuse and do not implement cross-process handoff. |
+
+### A constant number of bytes with changing tensor shapes
+
+Run `python3 benchmark/fanout-selection/run.py shape-distribution` with the [fanout build dependencies](#reproduce-the-fanout-study). This deterministic Head-only test uses a single caller against an 8 GiB logical range and a 4 MiB record pool. It measures placement feasibility without mapping a Body or timing inference.
+
+Initially 48 tensors of shape `[16384, 4096]` at two bytes per element occupy 6 GiB of requested space. Free a pair and change its first dimensions to 16383 and 16385. Each completed pair still requests 256 MiB. We pair adjacent identifiers or the two halves of the array and test both orders, with unchanged lengths as the control. All 42 cases agreed between a Core i9 and an Apple M4. The controls completed all 24 pairs.
+
+| Slots per box ↑ | Completed pairs in all four changing histories | Rounded MiB at last complete pair |
+|---:|---:|---:|
+| 16 | 16 | 8192 |
+| 32 | 16 | 6272 |
+| 64 | 16 | 8192 |
+| 128 | 24 | 6528 |
+| 256 | 16 | 8192 |
+| 512 | 24 | 6192 |
+| 1024 | 24 | 6336 |
+
+At 32 and 1024 slots the rounded sizes agree at every step. For 32 slots, pair 17 would require 33 boxes where only 32 exist. For 1024 slots the same runs share one root. This difference survives both replacement orders. The [paper](../doc/overleaf/sections/04-design.tex) derives the packing bound.
+
 ## Large shared mappings on Linux
 
 [Experiment runner](cluster/run.py) · [Mapping and access protocol](cluster/regions.cpp) · [Result checks](cluster/accept.py)

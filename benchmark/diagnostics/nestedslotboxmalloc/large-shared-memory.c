@@ -219,7 +219,70 @@ static int dense_head_only(unsigned depth, size_t pool) {
     return 0;
 }
 
+static void tensor_shape_head_only(unsigned stride, int change) {
+    enum { pairs = 24, tensors = pairs * 2, token_bytes = 4096 * 2, original = 16384 * token_bytes };
+    uint64_t span = 8, positions[tensors], sizes[tensors], charges[tensors];
+    while (span < BODY_BYTES) span *= NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+    head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
+    head = shared_memory(head_bytes);
+    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE))
+        errx(1, "tensor shape initialization failed");
+    if (span > BODY_BYTES && nestedslotboxmalloc_allocate(head, span - BODY_BYTES) != BODY_BYTES)
+        errx(1, "invalid tensor tail");
+    for (unsigned index = 0; index < tensors; ++index) {
+        sizes[index] = original;
+        positions[index] = nestedslotboxmalloc_allocate(head, original);
+        if (positions[index] == UINT64_MAX) errx(1, "initial tensor fill failed");
+    }
+    unsigned completed = 0;
+    uint64_t rejected = 0, previous_charge = 0;
+    for (;;) {
+        uint64_t requested = 0, charged = 0;
+        for (unsigned index = 0; index < tensors; ++index) {
+            uint64_t start = positions[index];
+            charges[index] = nestedslotboxmalloc_allocated_size(head, start);
+            if (charges[index] < sizes[index] || charges[index] > BODY_BYTES || start > BODY_BYTES - charges[index])
+                errx(1, "invalid tensor extent");
+            for (unsigned other = 0; other < index; ++other)
+                if (positions[other] < start + charges[index] && start < positions[other] + charges[other])
+                    errx(1, "overlapping tensors");
+            requested += sizes[index];
+            charged += charges[index];
+        }
+        if (requested != (uint64_t)tensors * original) errx(1, "tensor demand changed");
+        previous_charge = charged;
+        if (completed == pairs) break;
+        unsigned first = stride == 1 ? 2 * completed : completed;
+        for (unsigned index = first; index <= first + stride; index += stride) {
+            nestedslotboxmalloc_free(head, positions[index]);
+            positions[index] = UINT64_MAX;
+        }
+        for (unsigned index = first; index <= first + stride; index += stride) {
+            sizes[index] = original + (index == first ? change : -change) * token_bytes;
+            positions[index] = nestedslotboxmalloc_allocate(head, sizes[index]);
+            if (positions[index] == UINT64_MAX) {
+                rejected = sizes[index];
+                break;
+            }
+        }
+        if (rejected) break;
+        ++completed;
+    }
+    for (unsigned index = 0; index < tensors; ++index)
+        if (positions[index] != UINT64_MAX) nestedslotboxmalloc_free(head, positions[index]);
+    if (span > BODY_BYTES) nestedslotboxmalloc_free(head, BODY_BYTES);
+    nestedslotboxmalloc_destroy(head);
+    if (munmap(head, head_bytes)) err(1, "munmap");
+    printf("%u,%u,%d,%u,%" PRIu64 ",%" PRIu64 "\n", NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE,
+           stride, change, completed, previous_charge, rejected);
+}
+
 int main(int argument_count, char **arguments) {
+    if (argument_count == 2 && !strcmp(arguments[1], "tensor-shape-head-only")) {
+        for (unsigned stride = 1; stride <= 24; stride *= 24)
+            for (int change = -1; change <= 1; ++change) tensor_shape_head_only(stride, change);
+        return 0;
+    }
     if (argument_count == 4 && !strcmp(arguments[1], "dense-head-only"))
         return dense_head_only((unsigned)strtoul(arguments[2], NULL, 10), strtoull(arguments[3], NULL, 10));
     if (argument_count != 3) return 2;

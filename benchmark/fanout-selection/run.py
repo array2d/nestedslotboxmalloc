@@ -354,6 +354,25 @@ def validate_theoretical(rows):
     return count
 
 
+def compile_head_only(binary, width, index_bits):
+    subprocess.run(["cc", "-std=c11", "-O3", "-march=native", "-DNDEBUG", "-pthread",
+                    f"-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int{index_bits}_t",
+                    "-D_DARWIN_C_SOURCE", f"-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}",
+                    "-I", root / "include", "-I", root / "build/dependencies/include",
+                    root / "src/nestedslotboxmalloc.c",
+                    directory.parent / "diagnostics/nestedslotboxmalloc/large-shared-memory.c",
+                    "-o", binary], check=True)
+
+
+def shape_distribution():
+    build.mkdir(parents=True, exist_ok=True)
+    print("fanout,stride,first_token_change,completed_pairs,last_complete_charge_bytes,rejected_bytes", flush=True)
+    for width in widths:
+        binary = build / f"shape-{width}"
+        compile_head_only(binary, width, 32)
+        subprocess.run([binary, "tensor-shape-head-only"], check=True)
+
+
 def theoretical():
     build.mkdir(parents=True, exist_ok=True)
     with (build / "theoretical.csv").open("x") as output:
@@ -362,13 +381,7 @@ def theoretical():
         for width, index_bits, depth, trial in theoretical_cases():
             binary = build / f"theoretical-{width}-{index_bits}"
             if depth == trial == 1:
-                subprocess.run(["cc", "-std=c11", "-O3", "-march=native", "-DNDEBUG", "-pthread",
-                                f"-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int{index_bits}_t",
-                                "-D_DARWIN_C_SOURCE", f"-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}",
-                                "-I", root / "include", "-I", root / "build/dependencies/include",
-                                root / "src/nestedslotboxmalloc.c",
-                                directory.parent / "diagnostics/nestedslotboxmalloc/large-shared-memory.c",
-                                "-o", binary], check=True)
+                compile_head_only(binary, width, index_bits)
             result = subprocess.check_output([binary, "theoretical-head-only", str(depth)], text=True)
             capacity, head, last, elapsed = result.strip().split(",")
             record = theoretical_identity(width, index_bits, depth, trial)
@@ -778,6 +791,7 @@ if __name__ == "__main__":
         **{stage: (lambda current=stage: measure_path(current)) for stage in path_seeds},
         "bitmap-replay": bitmap_replay,
         "theoretical": theoretical,
+        "shape-distribution": shape_distribution,
         "report": report,
         "repeat-report": lambda: report_repetitions(repetition_results(observations("fanout-repetition"))),
         "selection-report": lambda: report_selection(repetition_results(observations("fanout-repetition"))),
