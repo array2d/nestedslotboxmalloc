@@ -15,6 +15,7 @@ unsigned registered_readers(void *memory) {
     return __builtin_popcount(atomic_load(&head->registered_accesses));
 }
 unsigned long record_usage(void *memory) {return ((nestedslotboxmalloc_head *)memory)->node_pool.used_blocks;}
+unsigned long record_capacity(void *memory) {return ((nestedslotboxmalloc_head *)memory)->node_pool.capacity;}
 unsigned long record_peak(void *memory) {return ((nestedslotboxmalloc_head *)memory)->node_pool.malloc_blocks;}
 size_t logical_span(size_t bytes) {
     size_t span = 8;

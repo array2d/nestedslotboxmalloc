@@ -133,6 +133,14 @@ python3 run.py tensor A
 python3 run.py tensorlarge A
 ```
 
+### Matching the external index budget
+
+The tensorbudget stage holds the usable data range fixed and matches external allocation metadata to a 64-partition bitmap with 8 KiB units. Its two maps use 16 bytes per 64 units, its directory uses two 12-byte entries per word and each partition has a 64-byte lock and cursor record. For a range of $B$ bytes the index budget is $40 B / 524288 + 4096$ bytes. The box header comes out of this budget. This comparison counts mapped allocator metadata, excluding the common trace, worker bookkeeping and operating system page tables. It does not measure resident bytes.
+
+Each matched run compares 64, 128 and 256 slots with the bitmap. Two additional bitmaps trade coarser units of 64 and 512 KiB for smaller indexes. All use the same mixed input. The audit uses the previous seed. Timing uses five fresh seeds and latency uses the first three of those seeds at 8 and 64 GiB. At 512 GiB a further nine audit runs vary the box record pool alone across 4, 8 and 16 MiB at each fanout. The last sample records the high-water mark and records still in use before any quiet retry or failure cleanup.
+
+Run `python3 run.py tensorbudget A` from the cluster directory on node A, substituting B on the second node. Each node executes 531 cases. Report success counts separately from rates and keep the larger-bitmap-unit results separate from the equal-index comparison.
+
 ### Eight workers with handoff
 
 Median millions of completed allocation and release pairs per second across seven trials, with inclusive quartiles in brackets. The first five rates sum the active step spans. The last two include the gaps between steps on the same wide runs. Rows follow decreasing decoder median within each group. **F** means allocation failure, **X** abnormal exit and **U** unsupported size. A single failed run, including verification or a latency trial, disqualifies the rate.

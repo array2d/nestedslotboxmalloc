@@ -30,10 +30,11 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
-tensor_stages = ('tensor', 'tensorlarge')
+tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget')
 columns['tensor'] = ('workers body_mebibytes live_bytes objects phases trace_digest completed_phases '
                      'replaced_bytes reused_bytes quiet_retry elapsed_nanoseconds wall_nanoseconds '
                      'released failed_request allocation_percentile_99 release_percentile_99')
+columns['tensorbudget'] = columns['tensor'].replace('completed_phases', 'metadata_bytes record_bytes record_capacity peak_records final_records completed_phases')
 tensor_sources = ('../dynamic-tensor/main.cpp', '../common/workload.hpp', '../common/shared-memory.hpp',
                   '../common/boost-interprocess.hpp', '../fanout-selection/flat-bitmap/allocator.hpp',
                   '../allocation-through-release/nestedslotboxmalloc/allocator.hpp',
@@ -43,7 +44,29 @@ tensor_sizes = tuple(2 * layers * heads * dimension * 2 * 128 for layers, heads,
                      ((24, 2, 64), (28, 2, 128), (28, 4, 128), (48, 8, 128)))
 
 
+def tensor_budget_plan():
+    result = []
+    generator = random.Random(58023)
+    matched = ['slots64.matched', 'slots128.matched', 'slots256.matched',
+               'summary64.matched', 'summary64.wide', 'summary64.coarse']
+    controls = [f'slots{width}.pool{amount}' for width in (64, 128, 256) for amount in (4, 8, 16)]
+    for size, populations in ((8, (128, 192, 230, 232, 234, 236, 238, 240)), (64, (1536,)), (512, (12288,))):
+        for groups in populations:
+            for mode, blocks in [('audit', (1,)), ('time', range(101, 106)), ('latency', range(101, 104))]:
+                if size == 512 and mode == 'latency':
+                    continue
+                for block in blocks:
+                    names = matched + (controls if size == 512 and mode == 'audit' else [])
+                    cases = [('tensorbudget', block, f'mixed-{size}-{groups}-8-rotate-{mode}', name,
+                              'mixed', size, groups, 8, 'rotate', mode) for name in names]
+                    generator.shuffle(cases)
+                    result.extend(cases)
+    return result
+
+
 def tensor_plan(stage):
+    if stage == 'tensorbudget':
+        return tensor_budget_plan()
     comparisons = ['trees1', 'trees64', 'sequential', 'flat', 'flat64', 'summary', 'summary64']
     configurations = [f'slots{width}' for width in widths] + comparisons
     studies = []
@@ -141,7 +164,14 @@ def build_tensor(name, temporary):
              '-I../../include', '-I../../../blockmalloc/include']
     inputs = []
     adapter = Path('../allocation-through-release')
+    name, _, budget = name.partition('.')
+    if budget:
+        flags.append('-DTENSOR_BUDGET')
     if name.startswith('slots'):
+        if budget == 'matched':
+            flags.append('-DTENSOR_MATCHED_BUDGET')
+        elif budget:
+            flags.append('-DTENSOR_RECORD_MEBIBYTES=' + str(int(budget.removeprefix('pool'))))
         adapter /= 'nestedslotboxmalloc'
         width = int(name[5:])
         flags += [f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}', f'-DBOX_FANOUT={width}']
@@ -155,8 +185,9 @@ def build_tensor(name, temporary):
         flags.append('-DTENSOR_BOOST')
     elif name in ('flat', 'flat64', 'summary', 'summary64', 'cacheflat', 'cacheflat64', 'cachesummary', 'cachesummary64'):
         adapter = Path('../fanout-selection/flat-bitmap')
+        unit = 524288 if name.startswith('cache') or budget == 'coarse' else 65536 if budget == 'wide' else 8192
         flags += ['-DBITMAP_REGIONS=' + ('64' if name.endswith('64') else '1'),
-                  '-DBITMAP_UNIT_BYTES=' + ('524288' if name.startswith('cache') else '8192')]
+                  '-DBITMAP_UNIT_BYTES=' + str(unit)]
         if 'summary' in name:
             flags.append('-DBITMAP_SUMMARY')
     else:
@@ -439,7 +470,7 @@ def experimental_header(temporary,policy,counted):
 
 def build(case, temporary):
     kind,_,workload,width=case[:4]
-    if kind=='tensor':return build_tensor(width, temporary)
+    if kind in ('tensor','tensorbudget'):return build_tensor(width, temporary)
     if kind=='pages':kind='regions'
     policy=''
     counted=workload.endswith('-counts')
@@ -570,7 +601,7 @@ def main():
             kind,block,workload,configuration=case[:4]
             executable=build(case,Path(temporary))
             parameters=case[4:]
-            if kind=='tensor':
+            if kind in ('tensor','tensorbudget'):
                 parameters,metadata=tensor_input(case,Path(temporary))
                 if min(available_memory(groups['memory']))<memory_required(metadata[1]):
                     print('insufficient memory for next tensor history',flush=True)
@@ -585,7 +616,7 @@ def main():
             started=time.monotonic()
             before=counters(groups)
             status,rows=execute([executable,*map(str,parameters)],max(1,min(2400 if kind=='pages' else 150,deadline-started)))
-            if kind=='tensor':rows=[[*metadata,*row] for row in rows]
+            if kind in ('tensor','tensorbudget'):rows=[[*metadata,*row] for row in rows]
             if kind=='pages':
                 if status=='success' and len(rows)%2:raise ValueError('partial page observation')
                 rows=page_rows(rows,available)
@@ -603,7 +634,7 @@ def main():
             recorded=index
             log.flush()
             print(index,status,elapsed,'ms',flush=True)
-            if changes[-1] or status!='success' or (kind in ('pages','tensor') and changes[-2]):break
+            if changes[-1] or status!='success' or (kind in ('pages','tensor','tensorbudget') and changes[-2]):break
     print('results',target,flush=True)
     if not recorded:raise RuntimeError('no trial started')
     subprocess.run([sys.executable,'accept.py',target],check=True)

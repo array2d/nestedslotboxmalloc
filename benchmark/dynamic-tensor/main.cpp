@@ -2,6 +2,12 @@
 #include <csignal>
 #include <fstream>
 
+#if defined(TENSOR_BUDGET) && defined(BOX_FANOUT)
+extern "C" unsigned long record_usage(void *);
+extern "C" unsigned long record_peak(void *);
+extern "C" unsigned long record_capacity(void *);
+#endif
+
 struct Event {
     unsigned stream, object, bytes;
     bool release;
@@ -85,6 +91,12 @@ int main(int count, char **arguments) {
     auto *delays = latency ? reinterpret_cast<uint64_t *>(control_memory(operations * 16)) : nullptr;
     auto *stop = control_memory(1);
     auto *retry = reinterpret_cast<unsigned *>(control_memory(2 * sizeof(unsigned)));
+#ifdef TENSOR_BUDGET
+    struct Budget {
+        size_t bytes, records, capacity, peak, current;
+    };
+    auto *budget = reinterpret_cast<Budget *>(control_memory(sizeof(Budget)));
+#endif
     auto work = [&](Allocator &pool, Participants &participants, unsigned, unsigned rank) {
         auto &barrier = participants.stages[0];
         auto &sample = samples[rank];
@@ -126,6 +138,16 @@ int main(int count, char **arguments) {
                 }
                 sample.finish = now();
                 barrier.wait();
+#ifdef TENSOR_BUDGET
+                if (rank == 0) {
+#ifdef BOX_FANOUT
+                    *budget = {pool.bytes, pool.bytes - nestedslotboxmalloc_metadata_size(0),
+                               record_capacity(pool.head), record_peak(pool.head), record_usage(pool.head)};
+#else
+                    budget->bytes = pool.words * (16 + 2 * sizeof(Allocator::Run)) + BITMAP_REGIONS * sizeof(Allocator::Region);
+#endif
+                }
+#endif
                 barrier.wait();
                 if (*stop) {
                     if (audit) {
@@ -204,6 +226,9 @@ int main(int count, char **arguments) {
         }
         for (unsigned rank = 0; rank < workers; ++rank) released += samples[rank].released;
         if (!failed && released != operations) std::abort();
+#ifdef TENSOR_BUDGET
+        std::printf("%zu,%zu,%zu,%zu,%zu,", budget->bytes, budget->records, budget->capacity, budget->peak, budget->current);
+#endif
 #ifdef TENSOR_HISTORY
         std::printf("%u,%lu,%lu,%u,", completed, replaced, reused, retry[1]);
 #else

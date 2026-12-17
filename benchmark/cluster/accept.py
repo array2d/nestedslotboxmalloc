@@ -43,6 +43,26 @@ def check_tensor(case, row, cache):
     require(min(values.values()) >= 0)
     require([values[k] for k in ('workers', 'body_mebibytes', 'live_bytes', 'objects', 'phases')] ==
             [workers, size * 1024, groups << 25, objects, phases])
+    if case[0] == 'tensorbudget':
+        name, budget = case[3].split('.')
+        total = values['metadata_bytes']
+        available = values['record_bytes']
+        capacity = values['record_capacity']
+        peak = values['peak_records']
+        final = values['final_records']
+        expected = (size << 11) * 40 + 4096
+        if name.startswith('slots'):
+            require(0 < total - available < 65536)
+            if budget == 'matched':
+                require(total == expected)
+            else:
+                require(available == int(budget.removeprefix('pool')) << 20)
+            width = int(name[5:]) * 6
+            header = 2 if available // (width + 2) < 8192 else 4
+            require(1 <= final <= peak <= capacity == available // (width + header))
+        else:
+            divisor = {'matched': 1, 'wide': 8, 'coarse': 64}[budget]
+            require(total == (expected - 4096) // divisor + 4096 and available == capacity == peak == final == 0)
     completed = values['completed_phases']
     failure = values['failed_request']
     require((not failure and completed == phases) or (0 <= completed < phases and failure in requested[completed]))
@@ -65,7 +85,7 @@ def tensor_report(samples, stage):
              '|可用 GiB|轨迹|目标 MiB|进程|交接|配置|校验|计时完成 ↓|对数每秒 ↓|旧字节覆盖|申请第 99 百分位 ns|释放第 99 百分位 ns|',
              '|---:|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|']
     entries = []
-    trials = 5 if stage == 'tensor' else 1
+    trials = 1 if stage == 'tensorlarge' else 5
     for key, modes in samples.items():
         audit, timing, latency = (modes[m] for m in ('audit', 'time', 'latency'))
         rates = [r['released'] * 1e9 / r['elapsed_nanoseconds'] for r in timing if not r['failed_request']]
@@ -74,8 +94,9 @@ def tensor_report(samples, stage):
         reuse = f"{audit[0]['reused_bytes'] / audit[0]['replaced_bytes']:.2%}" if valid else '—'
         tails = [median(r[k] for r in latency) if len(latency) == 3 and all(not r['failed_request'] for r in latency)
                  else '—' for k in ('allocation_percentile_99', 'release_percentile_99')]
+        completion = f'{len(rates)}/{trials}' if timing else '—'
         entries.append(((*key[:-1], -len(rates), -rate, key[-1]),
-                        [*key, int(valid), f'{len(rates)}/{trials}', rate or '—', reuse, *tails]))
+                        [*key, int(valid), completion, rate or '—', reuse, *tails]))
     for _, entry in sorted(entries):
         lines.append('|' + '|'.join(map(str, entry)) + '|')
     return lines + ['']
@@ -148,7 +169,7 @@ def inspect(folder):
             if kind=='pages':page_failures.append((number,configuration,'mapping-error' if entry['status']=='exit-70' else entry['status'],0,0))
             complete=False
             continue
-        if kind=='tensor':
+        if kind in ('tensor','tensorbudget'):
             require(len(rows)==1)
             pattern,size,groups_count,workers,assignment,mode=arguments
             values=check_tensor(schedule[number-1],rows[0],tensor_inputs)
@@ -294,6 +315,11 @@ def inspect(folder):
            f'cgroup v1 在测量窗口内记录了 {limit_hits} 次内存触限。'+observation,'',
            '执行矩阵完整。' if complete else '**执行矩阵不完整，仅用于诊断。**','',
            '源码清单 SHA-256 为 '+settings['manifest']+'。','']
+    if stage=='tensorbudget':
+        lines+=['## 独立轨迹与记录池复验','',
+                'matched 固定数据区和索引总字节。摘要位图的 matched、wide、coarse 单位依次为 8、64、512 KiB。'
+                '后两者索引更小，申请向上取整。pool4、pool8、pool16 仅按原初填轨迹独立校验，数字为记录池 MiB。'
+                '计时和延迟使用新种子。拒绝时 final_records 为停稳后重试前的记录占用。','']
     if tensor_samples:lines+=tensor_report(tensor_samples,stage)
     if stage=='reclamation':
         lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']
