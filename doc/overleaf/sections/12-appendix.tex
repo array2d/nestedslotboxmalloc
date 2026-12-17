@@ -4,9 +4,9 @@
 
 \textit{[Theoretical test]} How far can the offset calculation reach without mapping a Body? For $N=2^b$ and a 64-bit byte count, $B_K=2^{3+bK}$ gives $K_{\max}=\lfloor60/b\rfloor$. At $N=64$ the last four depths represent 32~TiB, 2~PiB, 128~PiB and 8~EiB. Two dense bits per eight bytes would require $B_K/32$ bytes, or 256~PiB at the last depth. This storage cost is derived.
 
-We ran the allocator on the Apple M4 with a shared 4~MiB Head pool plus 2,984 prefix bytes. We never mapped or accessed a Body. At each level A first reserves the last slot, then fills the preceding $N-1$ slots with one object. If the last slot exceeds eight bytes, A frees it and descends into it. At the leaf A keeps both objects. With $K+1$ objects covering the range, the next eight-byte request must fail. B frees the highest eight bytes. C must recover the same offset and repeats the release and allocation 32,768 times. C then releases every object. A checks reclamation by filling the root with two complementary runs.
+On the M4 three processes shared a 4~MiB Head pool and 2,984 prefix bytes with no Body mapping. At each level A reserves the last slot, fills the other $N-1$ slots with one object, then releases and subdivides the last slot unless it is a leaf slot. With both leaf objects live, $K+1$ objects cover the range. The next eight-byte request must fail. B frees the top eight bytes. C must recover that offset, repeat the cycle 32,768 times and free all objects. A then fills the root with two complementary runs.
 
-\textit{[Theoretical test result]} All 64 legal fanout--depth combinations passed three times for each of two index widths (384 trials). Four widths ($16,32,64,1024$) reached $2^{63}-8$ as the highest start. The others reached 512~PiB minus eight bytes ($128,256$) or 128~PiB minus eight bytes ($512$). This exercises one sparse path. It establishes neither dense Head capacity nor physical memory or device performance. We exclude these trials from allocator rankings.
+\textit{[Theoretical test result]} All 64 legal fanout--depth pairs passed three times per index width (384 trials). The highest start reached $2^{63}-8$ for $N=16,32,64,1024$, eight bytes below 512~PiB for $128,256$ and eight bytes below 128~PiB for $512$. We exclude these sparse paths from rate comparisons. They establish neither dense capacity nor device performance.
 
 \paragraph{Full populations of minimum-size objects.}
 \textit{[Theoretical test]} Using both index widths, we tested every legal Body through 128~MiB without accessing payload. For each configuration we checked that every eight-byte offset appeared once, the next request failed, and reducing the predicted pool by eight bytes prevented a full population. All 48 pairs passed. For 64 slots and 32-bit indices at 128~MiB, the smaller pool held 16,775,680 of 16,777,216 objects. The missing page described 24 leaves of 64 objects each.
@@ -30,23 +30,23 @@ Body $\uparrow$ & 32-bit indices & 64-bit indices\\
 \end{tabular}
 \end{table}
 
-\textit{[Derived]} At 32~TiB the default layout would need 3,238,268,993 records, beyond $2^{31}$. Wider indices change how the tree packs leaves and permit 2,164,527,169 records for the same population. At 8~EiB the dense layout in Table~\ref{table:dense} needs 326.571~PiB of Head, compared with 256~PiB for two flat masks. The hierarchy saves metadata when many leaves are absent. At full density, its parents and block headers have a measurable space cost.
+\textit{[Derived]} At 32~TiB the default layout needs 3,238,268,993 records, exceeding $2^{31}$. Wider indices pack the same population into 2,164,527,169 records. At 8~EiB, dense Head storage reaches 326.571~PiB versus 256~PiB for two flat masks (Table~\ref{table:dense}). Missing leaves can offset the cost of parents and headers.
 
 \subsection{Does a shared dictionary benefit?}
 
-\textit{[Measured]} We varied string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, preserving its index and write lock. We mapped the first 65,536 key-length pairs of Twitter cluster 52~\cite{twitter} to reads, checks and refreshes. Two workers each handled 16,384 requests and paused. We timed only the third worker's 32,768 requests, including local client communication.
+\textit{[Measured]} We changed string storage in the Nginx 1.28.0 shared dictionary (njs 0.9.1)~\cite{nginx}, retaining its index and write lock. The first 65,536 Twitter cluster 52 key-length pairs~\cite{twitter} drove reads, checks and refreshes. Two workers paused after 16,384 requests each. We timed the third worker's 32,768 requests including local client communication.
 
-At a 32~MiB service limit, median times over eight completions each were 98.85~ms for native slabs, 99.44 for Cxlalloc, 105.07 for Boost tree best fit, 116.69 for eight-byte buddy, 117.25 for boxes and 239.07 for Boost sequential fit. Lightning and page-granularity buddy lost all eight trials each to group kills. At 192~MiB all eight designs completed every trial. Native slabs still led (98.70 versus 117.58~ms for boxes). Updates serialize, lengths stay fixed per key and we did not count transferable holes.
+At 32~MiB median times over eight runs were 98.85~ms (native slabs), 99.44 (Cxlalloc), 105.07 (Boost tree), 116.69 (eight-byte buddy), 117.25 (boxes) and 239.07 (Boost sequential). Group kills ended all eight runs each for Lightning and page buddy. At 192~MiB all eight designs completed all runs. Native slabs led at 98.70~ms versus 117.58 for boxes. Updates serialize, lengths stay fixed per key and transferable holes were unmeasured.
 
 \subsection{When do contiguous cache fragments help?}\label{section:cache}
 
 \textit{[Measured]} We packed the attention key--value cache of SmolLM2-135M~\cite{smollm} into $30\times2\times3\times64\times2=23{,}040$ bytes/token (layers, tensors, heads, width, bytes). Fragment lengths cycle from 8 to 64 tokens by eights. After testing 4~KiB sectors, we used eight-token units for Table~\ref{table:cache}. We enabled assertions and \nolinkurl{-O3 -march=native}.
 
-\textit{[Derived]} The 32~GiB device holds 186,413 units of 184,320 bytes, leaving 92~KiB. Boxes, both bitmap designs, OffsetAllocator, buddy and eight-token pages address all 186,413 units. Buddy rounds unit counts up to powers of two. Whole 16-, 32- and 64-token pages cover 186,412, 186,412 and 186,408 units respectively.
+\textit{[Derived]} The 32~GiB device holds 186,413 units of 184,320 bytes with 92~KiB left. All indexes cover them except whole 16-, 32- and 64-token pages, which cover 186,412, 186,412 and 186,408. Buddy rounds counts up to powers of two.
 
-\textit{[Measured]} Each eight-byte unit in the three-level logical root ($64^3$ units, Equation~\eqref{equation:span}) represents eight tokens. We reserve unit ranges $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in that order. We concatenate the remaining ranges in ascending order from device offset zero and retain each logical offset for release.
+\textit{[Measured]} Each of $64^3$ logical eight-byte units represents eight tokens (Equation~\eqref{equation:span}). We reserve $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in order, concatenate the remaining ranges from device offset zero in ascending order and retain logical offsets for release.
 
-\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two extra records for leaves (Equation~\eqref{equation:records}). Including the root gives $1+46(1+2)=139$ records. With two-byte headers, rounding $139(384+2)$ bytes up to a multiple of eight and adding the 2,192-byte prefix bounds the Head at 55,848 bytes.
+\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two leaf records (Equation~\eqref{equation:records}). Including the root, $1+46(1+2)=139$ records bound Head storage at $2{,}192+8\lceil139(384+2)/8\rceil=55{,}848$ bytes.
 
 \begin{table}[t]
 \caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}
@@ -70,8 +70,8 @@ Buddy &2.70&0.92&70.58&965\\
 \end{tabular}
 \end{table}
 
-\textit{[Measured]} Workers released and replaced 20,480 entries per epoch for 16 epochs without payload access (Table~\ref{table:cache}, nine runs). Each page stack, buddy, next-fit bitmap and OffsetAllocator~\cite{offsetallocator} used one shared mutex. Hashing entries to starting regions with cyclic search across 16 locked bitmaps beat boxes at eight processes (28.22--30.13 versus 20.17--23.44 million/s).
+\textit{[Measured]} Workers replaced 20,480 entries per epoch for 16 epochs without payload access (nine runs, Table~\ref{table:cache}). Each page stack, buddy, next-fit bitmap and OffsetAllocator~\cite{offsetallocator} used one mutex. Hashing into 16 locked bitmaps with cyclic search beat boxes at eight processes (28.22--30.13 versus 20.17--23.44 million/s).
 
 \textit{[Measured]} One process visited 49,152 shuffled keys, then drew 98,304 uniform requests with replacement (seeds 1--5), evicting least recently used entries on allocation failure. Coarser units raised the box hit rate from 72.11\% to 83.19\% (83.17--83.26\%). Including retries, boxes took 6,483~ns/request versus 26 for OffsetAllocator.
 
-\textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, verifying, replacing and writing precomputed tensors on a file-backed Linux loop device with direct I/O. After coalescing adjacent pages, eight-token stacks averaged 7.89 calls per replacement versus two for boxes and OffsetAllocator. Boxes beat the stack in all eight runs (952--966 versus 862--879/s), gaining 9.94\% by ratio of medians. OffsetAllocator reached 952--971/s.
+\textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, checking, replacing and writing precomputed tensors with direct I/O on a file-backed Linux loop device. Coalescing left 7.89 calls per replacement for eight-token stacks versus two for boxes and OffsetAllocator. Boxes beat stacks in all eight runs (952--966 versus 862--879/s, ratio of medians 1.0994). OffsetAllocator reached 952--971/s.
