@@ -52,6 +52,7 @@ extern "C" {
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 size_t logical_span(size_t);
 extern unsigned active_reader;
+unsigned long long leaf_exclusion_mask;
 extern unsigned long closures, scanned_readers, reader_waits, closure_nanoseconds;
 void register_readers(void *,unsigned);
 unsigned registered_readers(void *);
@@ -448,6 +449,11 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigne
 }
 int main(int count,char **arguments) {
     require(count==8 || count==9 || count==10);
+    if(count==10 && std::stoul(arguments[2])!=7) {
+        unsigned long long enabled=std::stoull(arguments[--count]);
+        require(enabled<=1);
+        leaf_exclusion_mask=0ull-enabled;
+    }
     bool scaled=count==10;
     require(scaled==(std::stoul(arguments[2])==7));
     if(scaled) require(sysconf(_SC_PAGESIZE)==page_bytes);

@@ -56,6 +56,22 @@ def plan(stage):
             random.Random(56000+block).shuffle(cases)
             result.extend(cases)
         return result
+    if stage=='filter':
+        result=[]
+        randomizer=random.Random(58019)
+        pairs=[(width,name,distribution,rotate) for width in (64,128)
+               for name,distribution,rotate in [('fixed504',4,0),('fixed512',5,0),('fixed600',3,0),('rotation',0,1)]]
+        starts={pair:randomizer.randrange(2) for pair in pairs}
+        for block in range(1,14):
+            mode='elapsed' if block<=10 else 'counts'
+            randomizer.shuffle(pairs)
+            for pair in pairs:
+                width,name,distribution,rotate=pair
+                first=(starts[pair]+block)%2
+                for enabled in (first,1-first):
+                    policy='apply' if enabled else 'ignore'
+                    result.append(('regions',block,name+'-'+mode,f'slots{width}.{policy}',0,distribution,rotate,8,0,64,4,8,enabled))
+        return result
     if stage=='paired':
         result=[]
         for mode,repeats in [('elapsed',10),('replacement',5)]:
@@ -255,6 +271,10 @@ def experimental_header(temporary,policy,counted):
             change(anchor,anchor+'\n            ++reader_waits;')
             anchor='}\n\nstatic inline bool nestedslotboxmalloc_detach_child'
             change(anchor,'    closure_nanoseconds += observation_nanoseconds() - started;\n'+anchor)
+    if policy=='registeredfilter':
+        source='extern unsigned long long leaf_exclusion_mask;\n'+source
+        change('available &= ~atomic_load_explicit(&excluded[first / 64], memory_order_relaxed);',
+               'available &= ~(leaf_exclusion_mask & atomic_load_explicit(&excluded[first / 64], memory_order_relaxed));')
     if policy=='scan':
         change('uint8_t minimum = nestedslotboxmalloc_prefix_groups(usage.multiple);','uint8_t minimum = 0;')
     if policy=='order':
@@ -286,6 +306,7 @@ def build(case, temporary):
     counted=workload.endswith('-counts')
     if kind=='regions':
         name,_,policy=str(width).partition('.')
+        if policy in ('apply','ignore'):policy='registeredfilter'
         width=int(name[5:]) if name.startswith('slots') else 64
     executable=temporary/(kind+str(width)+policy+('counts' if counted else ''))
     if executable.exists():return executable
@@ -360,7 +381,7 @@ def page_rows(rows,available):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired',*scales))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*scales))
     parser.add_argument('node',choices=('A','B','C'))
     parser.add_argument('--baseline-include',type=Path)
     args=parser.parse_args()
@@ -386,7 +407,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired',*scales):
+    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired','filter',*scales):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')

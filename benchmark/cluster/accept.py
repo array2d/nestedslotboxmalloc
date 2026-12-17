@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
     stage=settings['stage']
-    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired',*run.scales) and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']==run.allocator_commit)
@@ -134,11 +134,11 @@ def inspect(folder):
                 require(int(row['metadata_bytes'])>0)
                 require(int(row['prefix_exclusions'])<=int(row['candidate_probes']))
                 require(not int(row['partition_misses']) or (counted and partitions))
-                if stage=='readers':
+                if stage in ('readers','filter'):
                     require(int(row['registered_readers'])==arguments[7])
                     require(int(row['scanned_readers'])==int(row['closures'])*(arguments[7]-1))
                     require(bool(int(row['closures']))==bool(int(row['closure_nanoseconds'])))
-                if not counted or stage!='readers':
+                if not counted or stage not in ('readers','filter'):
                     require(not any(int(row[c]) for c in ('closures','scanned_readers','reader_waits','closure_nanoseconds')))
                 if not counted or partitions:
                     require(not any(int(row[c]) for c in ('candidate_probes','prefix_exclusions','bitmap_searches','child_creations')))
@@ -176,6 +176,9 @@ def inspect(folder):
                 if stage=='readers' and workload.startswith('fixed600.') and configuration.startswith('slots128.'):
                     require(sum(int(r['closures']) for r in window)>0)
                 fields=['partition_misses'] if partitions else ['closures','scanned_readers','reader_waits','closure_nanoseconds']
+                if stage=='filter':
+                    require(int(final['candidate_probes'])>0)
+                    fields=['candidate_probes','prefix_exclusions','closures','scanned_readers']
                 probes[key].append([sum(int(r[field]) for r in window)/operations for field in fields])
             elif measured:
                 if measured==1:
@@ -259,12 +262,16 @@ def inspect(folder):
             row=[*key,f'{len(values)}/10',f'{median(values):.3f}' if len(values)==10 else '—',f'{len(tails[key])}/5']
             row+=[median(group[key]) if len(group[key])==5 else '—' for group in (tails,replacements,spaces)]
             lines.append('|'+'|'.join(map(str,row))+'|')
-    if stage in ('frontier','readers'):
+    if stage in ('frontier','readers','filter'):
         lines+=['','## 独立计时与诊断批次','','按负载分组，组内完整十批的吞吐中位数降序。速率单位为百万次替换每秒。计数按每批总数除以替换数，再取三批中位数。未完成批次不计入中位数，缺批的指标留空。','']
         if stage=='frontier':
             lines+=['每批连续 32 轮。整次替换从检查旧对象前至写完新对象后独立计时，按每轮分位数取批内中位数，再跨五批取中位数。占用为每批轮末峰值的中位数，初始开销包含分区对齐尾部。跨区次数按首次分区未命中后额外访问的分区数统计。','',
                     '|负载|配置|计时完成|吞吐|延迟完成|整次第 99 百分位纳秒|整次第 99.9 百分位纳秒|占用字节|初始开销字节|诊断完成|跨区次数|',
                     '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+        elif stage=='filter':
+            lines+=['每组只切换是否使用已读取的排除位。同一扇出的两种模式共用计时程序，另用一个程序收集计数。八条访问记录全部活动，每批连续四轮。','',
+                    '|负载|配置|计时完成|吞吐|诊断完成|候选探测|前缀排除|关闭次数|扫描记录数|',
+                    '|---|---|---:|---:|---:|---:|---:|---:|---:|']
         else:
             lines+=['负载名称末尾为已注册记录数。固定 8 个活动记录，额外记录均处于空闲状态。每批连续 4 轮。关闭耗时包含扫描、可能的等待与插桩成本。','',
                     '|负载|配置|计时完成|吞吐|诊断完成|关闭次数|扫描记录数|等待次数|关闭纳秒|',
