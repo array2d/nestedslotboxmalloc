@@ -6,7 +6,41 @@ Nested Slot Boxes is a header-only C11 allocator for shared memory. The supplied
 
 The Head holds shared allocation state. The Body contains only application data. Pass a byte offset across processes even when each maps the Body at a different address. The application owns the data and decides when the last reader has finished. The allocator never moves live objects or reserves free space for a particular worker.
 
-[Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Dynamic tensors](benchmark/README.md#dynamic-tensor-allocation-and-release) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+[Choosing an allocator](#choosing-an-allocator) · [Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Dynamic tensors](benchmark/README.md#dynamic-tensor-allocation-and-release) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+
+## Choosing an allocator
+
+**Who needs the next free block?** A thread that repeatedly allocates small objects benefits from keeping a few blocks close at hand. If a producer goes idle and another process needs those blocks, the same policy can leave usable space out of reach. Then ask which sizes stay live together. A few long-lived tensors can determine whether the next allocation fits even when most calls request small buffers.
+
+### Threads in one process
+
+These general-purpose heaps serve ordinary single-process programs, including multithreaded ones. Our [thread benchmarks](benchmark/README.md#dynamic-tensor-allocation-and-release) use each heap within one process. Rows in both tables follow allocator name.
+
+| Allocator | Workload to try | How it reuses space |
+| --- | --- | --- |
+| glibc malloc | General Linux applications using the system heap | Per-thread caches serve small requests, with arenas behind them. |
+| jemalloc | Concurrent services with recurring size classes | Thread caches and multiple arenas reduce contention. |
+| mimalloc | Frequent small allocations, including frees by another thread | Thread-local heaps use page-local free lists and collect remote frees. |
+| TCMalloc (gperftools) | Many short-lived objects of similar sizes | The tested version caches small objects per thread and transfers batches to and from central lists. |
+
+### Processes sharing a memory pool
+
+| Allocator or index | Workload to try | What to check |
+| --- | --- | --- |
+| Binary buddy | Buffers close to powers of two | Free buddies can merge into a larger block. Crossing a size boundary can nearly double the space charged. |
+| Boost sequential fit | A small live set with a short free list | It touched few pages in the refill test. Searching a long list can be expensive. |
+| Boost tree best fit | Mixed lengths with little space to spare | It sustained a larger live set than boxes in our rotation test. Each request must fit in one partition. |
+| [Cxlalloc](benchmark/cxlalloc-vs-nestedslotboxmalloc.md) | Shared objects with frequent reuse by the allocating thread | The tested version serves up to 512 KiB from thread-owned slabs. Another process can free an object, yet a new owner may be unable to reuse that hole while neighbors remain live. |
+| Flat bitmap | Fixed-size cache blocks or short runs of equal units | One bit can track a unit. Long requests need consecutive free bits. |
+| Lightning | Shared allocation where logging is required | The tested design adds logging to a buddy allocator. We did not test recovery. |
+| **Nested Slot Boxes** | Tensor buffers passed between processes in a fixed pool | No thread or process owns a reserve of free space. Any worker can claim a suitable run, but the run must fit inside one box. |
+| nOS-V | Small, bounded requests in a shared runtime | Check the maximum request size. Our largest tensor buffers exceeded the tested implementation's limit. |
+
+**What does sharing change?** In the [producer experiment](benchmark/cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs), 256 threads each kept one 4 KiB object live and paused. A new thread placed another 127 MiB inside the original 128 MiB window with Nested Slot Boxes. Cxlalloc served all the new requests outside that window. Neither allocator had to move a live object.
+
+**When do tensor sizes fit exactly?** With 64 slots per box, one slot spans $8 \times 64^n$ bytes for $n=0,1,2,\ldots$ up to the root. A buffer that occupies 1 through 63 whole slots at its chosen level needs no padding. For example, a tensor of shape `[16384, 4096]` with two bytes per element occupies exactly one 128 MiB slot. Adding one row requests just 8 KiB more but requires a second 128 MiB slot. Removing one row from another tensor leaves it in its original slot.
+
+In the [changing-shape experiment](benchmark/README.md#a-constant-number-of-bytes-with-changing-tensor-shapes), we repeated this change across 24 pairs in an 8 GiB logical pool. Each completed pair kept total demand at 6 GiB. Four of seven slot counts failed on pair 17. In the [full decoder replay](benchmark/README.md#dynamic-tensor-allocation-and-release), Cxlalloc led the shared allocators. Use the sizes that coexist in your application and the order in which they change hands to choose a design.
 
 ## What happens when a few objects stay live?
 

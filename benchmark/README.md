@@ -6,19 +6,7 @@
 
 Two distributions matter. The allocation trace counts a temporary tensor every time it appears. A snapshot counts each live tensor once, so a persistent cache can dominate occupancy even if most calls request small buffers. The next owner and the order of releases can change the outcome for the same histogram.
 
-Rows follow allocator name. Each row suggests a workload to test and gives a limit on what the [measured comparisons](../doc/overleaf/sections/07-evaluation.tex) establish.
-
-| Allocator or index | Workload to try | Evidence and tradeoff |
-|---|---|---|
-| Binary buddy | Aligned requests near powers of two | Splitting and merging preserve alignment. A request just above a power of two nearly doubles its charge. |
-| Boost sequential fit | Small live sets with short free lists | It covered the fewest payload pages in the staged refill, but timed out under rotation. |
-| Boost tree best fit | Mixed lengths near a fixed capacity limit | Shared trees sustained a larger live set than boxes. A request must fit within one partition. |
-| Cxlalloc | Repeated sizes with short lifetimes and local reuse | It led the full decoder replay. Partly occupied slabs can restrict a new owner's reach. |
-| Flat bitmap | Repeated small requests or fixed cache units | Partitioning helped short rotations. Longer histories left gaps too short for the next run. |
-| Lightning | Applications that require logged allocation | Logging is part of the tested buddy design. We did not evaluate recovery, and wide replays had abnormal exits. |
-| Nested Slot Boxes | Changing sizes with cross-process handoff | Any worker can use holes beside live objects. Some changes of shape exhaust boxes at constant live demand. |
-| nOS-V | Bounded requests within its supported range | It completed the short fixed-size cases, but the wide tensor requests exceeded its limit. |
-| Process heaps (glibc, jemalloc, mimalloc, TCMalloc) | Threads sharing one process | The thread controls allow local reuse and do not implement cross-process handoff. |
+The [allocator selection guide](../README.md#choosing-an-allocator) groups designs by who can reuse free space. The [handoff test](cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs) varies the number of producers at a fixed size. The experiment below holds live demand constant and varies the size distribution.
 
 ### A constant number of bytes with changing tensor shapes
 
@@ -37,6 +25,12 @@ Initially 48 tensors of shape `[16384, 4096]` at two bytes per element occupy 6 
 | 1024 | 24 | 6336 |
 
 At 32 and 1024 slots the rounded sizes agree at every step. For 32 slots, pair 17 would require 33 boxes where only 32 exist. For 1024 slots the same runs share one root. This difference survives both replacement orders. The [paper](../doc/overleaf/sections/04-design.tex) derives the packing bound.
+
+### Isolating the leaf filter
+
+Run `python3 run.py filter A` from [cluster](cluster) on the Linux setup below. Both settings maintain and read the same bitmap. A runtime mask controls whether the bits exclude candidates. We use one timing executable per slot count and a separate executable for counters. Each pair alternates which setting runs first across ten timing blocks and three counting blocks. Eight workers use eight access records and rotate the live set four times at 64 MiB. Use this comparison to distinguish the effect of applying the bitmap from the effect of replacing the entire search implementation.
+
+The 128-slot case puts 512 bytes exactly at the half-leaf threshold. A run of that size cannot trigger the filter. At 600 bytes the same leaf can hold only one such object. At 64 slots the corresponding test uses 504 bytes. Mixed rotation checks whether the effect carries over to other sizes.
 
 ## Large shared mappings on Linux
 
