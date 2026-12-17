@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
     stage=settings['stage']
-    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired') and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired',*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']==run.allocator_commit)
@@ -63,6 +63,9 @@ def inspect(folder):
     probes=defaultdict(list)
     capacities=Counter()
     addresses=[]
+    page_samples=defaultdict(list)
+    page_failures=[]
+    page_budgets={}
     throttled=limit_hits=killed=0
     for number,entry in enumerate(ledger,1):
         kind,block,workload,configuration,*arguments=schedule[number-1]
@@ -79,15 +82,16 @@ def inspect(folder):
         require(len(rows)==int(entry['rows']))
         if int(entry['throttled_periods']) or int(entry['throttled_microseconds']):throttled+=1
         if entry['status']!='success' or deaths:
+            if kind=='pages':page_failures.append((number,configuration,'mapping-error' if entry['status']=='exit-70' else entry['status'],0,0))
             complete=False
             continue
         if kind=='reclamation':
             require(len(rows)==1 and int(rows[0]['schedule'])==arguments[0])
             require(int(rows[0]['retired_record'])>0 and rows[0]['survivors']=='16' and rows[0]['final_records']=='1')
             continue
-        if kind=='regions':
+        if kind in ('regions','pages'):
             measured,target,rounds=arguments[4:7]
-            expected=[(size,0) for size in (0,32,64,96) if size<target]
+            expected=[(size,0) for size in (0,32,64,96) if size<target and kind=='regions']
             expected+=[(target,epoch) for epoch in range(1,rounds+1)] if rounds else [(target,0)]
             require(rows and all(row['outcome']=='complete' for row in rows[:-1]))
             final=rows[-1]
@@ -99,6 +103,33 @@ def inspect(folder):
             key=workload.split('-')[0],configuration
             counted=workload.endswith('-counts')
             partitions=arguments[0]
+            if kind=='pages':
+                body=arguments[7]<<20
+                budget=page_budgets.setdefault(body,int(final['budget_bytes']))
+                prefix=budget-body-(arguments[8]<<20)
+                require(0<prefix<65536)
+                if not partitions:require(budget-body==int(final['metadata_bytes']))
+                if final['outcome']!='complete':
+                    page_failures.append((number,configuration,final['outcome'],final['failed_request'],final['partial_count']))
+                span=0
+                if not partitions:
+                    span=8
+                    while span<body:span*=int(configuration[5:])
+                batches=(target+254)//255
+                key=body>>30,configuration
+                page_samples[key]
+                for row in rows:
+                    require(int(row['objects'])==64*batches and int(row['requested_bytes'])==batches*255<<20)
+                    require(int(row['body_bytes'])==body and int(row['budget_bytes'])==budget and int(row['span_bytes'])==span)
+                    require(run.memory_required(arguments[7])<=int(row['container_available_bytes'])<=settings['memory_limit_bytes'])
+                    require(run.memory_required(arguments[7])<=int(row['system_available_bytes']))
+                    resident=int(row['resident_bytes'])
+                    require(resident%4096==0 and 0<resident<=((budget+4095)//4096)*4096)
+                    require(int(row['consumed_bytes'])<=budget)
+                    if resident<int(row['live_bytes']):
+                        page_failures.append((number,configuration,'residency-shortfall',0,row['epoch']))
+                        complete=False
+                if int(entry['memory_limit_hits']):complete=False
             for row in rows:
                 require(int(row['metadata_bytes'])>0)
                 require(int(row['prefix_exclusions'])<=int(row['candidate_probes']))
@@ -132,6 +163,11 @@ def inspect(folder):
                 if not measured:
                     require(all(r['live_bytes']==r['capacity_bytes']==r['consumed_bytes']=='0' for r in window[:-1]))
             operations=sum(int(r['completed']) for r in window)
+            if kind=='pages':
+                elapsed=sum(int(r['elapsed_nanoseconds']) for r in window)
+                page_samples[key].append((operations*1e9/elapsed,int(final['live_bytes']),int(final['consumed_bytes']),
+                                          max(int(r['resident_bytes']) for r in window)))
+                continue
             if capacity:
                 capacities[configuration,target]+=1
             elif counted:
@@ -201,6 +237,20 @@ def inspect(folder):
     if addresses:
         lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
         for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
+    if stage in run.scales:
+        repeats=3 if stage=='scale' else 1
+        lines+=['','## 跨进程逐页替换','','可用 Body 递增，同容量内按完整组每秒替换数降序。每批八进程，初填后两轮。每 4 KiB 写入并验证一个标记，另核对末字节。驻留列为两轮末 mincore 统计的整个映射较大值，包含已释放但仍驻留的页。占用为末轮分配器计费，容量单位 GiB。缺批不汇总速率。单次压力点仅用于验证容量。','',
+                '|可用 Body|配置|完成|每秒替换数|存活请求|占用|映射驻留|','|---:|---|---:|---:|---:|---:|---:|']
+        summaries=[]
+        for (size,name),samples in page_samples.items():
+            values=[median(column) for column in zip(*samples)] if len(samples)==repeats else []
+            summaries.append((size,-values[0] if values else 0,name,len(samples),values))
+        for size,_,name,count,values in sorted(summaries):
+            metrics=[f'{values[0]:.1f}']+[f'{v/(1<<30):.3f}' for v in values[1:]] if values else ['—']*4
+            lines.append('|'+'|'.join([str(size),name,f'{count}/{repeats}',*metrics])+'|')
+        if page_failures:
+            lines+=['','按试验编号递增列出异常和拒绝。','','|试验|配置|原因|拒绝字节|部分完成数或驻留不足轮次|','|---:|---|---|---:|---:|']
+            lines+=['|'+'|'.join(map(str,row))+'|' for row in page_failures]
     if stage=='paired':
         lines+=['','## 同负载的新旧实现对照','','每组十个计时区组、五个独立延迟区组，每批四轮。速率为每批全部替换数除以总计时，单位为百万次替换每秒。整次替换延迟按轮求分位数，再在批内和批间依次取中位数。各负载组内按吞吐降序。缺批不报告中位数。','',
                 '|负载|配置|计时完成|吞吐|延迟完成|第 99 百分位纳秒|第 99.9 百分位纳秒|峰值占用字节|',

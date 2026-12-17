@@ -27,8 +27,22 @@ columns = {
     'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
     'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index candidate_probes prefix_exclusions bitmap_searches child_creations replacement_percentile_99 replacement_percentile_999 metadata_bytes partition_misses closures scanned_readers reader_waits closure_nanoseconds registered_readers'
 }
+scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
+columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
 def plan(stage):
+    if stage in scales:
+        result=[]
+        for size in scales[stage]:
+            target=size*(768 if stage=='scale' else 960)
+            configurations=[('slots64',0),('slots128',0)]+[(f'trees{count}',count) for count in (64,512,4096) if count<=size*8]
+            if size==1792:configurations=configurations[1:]
+            for block in range(1,4 if stage=='scale' else 2):
+                cases=[('pages',block,f'pages{size}',name,count,7,1,8,0,target,2,size*1024,64)
+                       for name,count in configurations]
+                random.Random(66000+size+block).shuffle(cases)
+                result.extend(cases)
+        return result
     if stage=='reclamation':
         return [('reclamation',block,f'schedule{schedule}',64,schedule)
                 for block in range(1,25) for schedule in range(8)]
@@ -267,6 +281,7 @@ def experimental_header(temporary,policy,counted):
 
 def build(case, temporary):
     kind,_,workload,width=case[:4]
+    if kind=='pages':kind='regions'
     policy=''
     counted=workload.endswith('-counts')
     if kind=='regions':
@@ -328,9 +343,24 @@ def prepare_baseline(include,temporary):
     target.parent.mkdir(parents=True)
     target.write_bytes(data)
 
+def available_memory(memory):
+    container=int((memory/'memory.limit_in_bytes').read_text())-int((memory/'memory.usage_in_bytes').read_text())
+    system=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
+    return container,system
+
+def memory_required(body_mebibytes):
+    return (body_mebibytes<<20)+(body_mebibytes<<15)+(64<<30)
+
+def page_rows(rows,available):
+    result=[]
+    for data,sample in zip(rows[::2],rows[1::2]):
+        if sample[:2]!=['residency',data[columns['regions'].split().index('epoch')]]:raise ValueError('missing residency observation')
+        result.append([*data,*sample[2:],*available])
+    return result
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired'))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired',*scales))
     parser.add_argument('node',choices=('A','B','C'))
     parser.add_argument('--baseline-include',type=Path)
     args=parser.parse_args()
@@ -356,7 +386,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired'):
+    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired',*scales):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -367,7 +397,8 @@ def main():
     (target/'environment.json').write_text(json.dumps(settings,sort_keys=True,indent=2)+'\n')
     cases=plan(args.stage)
     print(target,len(cases),'cases',flush=True)
-    deadline=time.monotonic()+2400
+    deadline=time.monotonic()+(21600 if args.stage in scales else 2400)
+    recorded=0
     with tempfile.TemporaryDirectory(dir=directory) as temporary,(target/'runs.csv').open('w') as log:
         if args.stage=='paired':prepare_baseline(args.baseline_include,Path(temporary))
         ledger=csv.writer(log)
@@ -376,9 +407,19 @@ def main():
             if time.monotonic()>=deadline:break
             kind,block,workload,configuration=case[:4]
             executable=build(case,Path(temporary))
+            if kind=='pages':
+                available=available_memory(groups['memory'])
+                required=memory_required(case[-2])
+                print('body MiB',case[-2],'required bytes',required,'container/system available bytes',*available,flush=True)
+                if min(available)<required:
+                    print('insufficient memory for next size',flush=True)
+                    break
             started=time.monotonic()
             before=counters(groups)
-            status,rows=execute([executable,*map(str,case[4:])],max(1,min(150,deadline-started)))
+            status,rows=execute([executable,*map(str,case[4:])],max(1,min(2400 if kind=='pages' else 150,deadline-started)))
+            if kind=='pages':
+                if status=='success' and len(rows)%2:raise ValueError('partial page observation')
+                rows=page_rows(rows,available)
             elapsed=round((time.monotonic()-started)*1000)
             changes=differences(before,counters(groups))
             path=target/(kind+'.csv')
@@ -390,10 +431,12 @@ def main():
                     if len(row)!=len(columns[kind].split()):raise ValueError('unexpected field count')
                     writer.writerow([index,*row])
             ledger.writerow([index,kind,block,workload,configuration,status,len(rows),elapsed,*changes])
+            recorded=index
             log.flush()
             print(index,status,elapsed,'ms',flush=True)
-            if changes[-1] or status!='success':break
+            if changes[-1] or status!='success' or (kind=='pages' and changes[-2]):break
     print('results',target,flush=True)
+    if not recorded:raise RuntimeError('no trial started')
     subprocess.run([sys.executable,'accept.py',target],check=True)
 
 if __name__=='__main__':main()

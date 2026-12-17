@@ -2,6 +2,31 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
+## Large shared mappings on Linux
+
+[Experiment runner](cluster/run.py) · [Mapping and access protocol](cluster/regions.cpp) · [Result checks](cluster/accept.py)
+
+For 64 slots a complete Body has $8 \times 64^k$ bytes. Levels 4, 5, 6 and 7 give 128 MiB, 8 GiB, 512 GiB and 32 TiB. At level 6 each root slot spans 8 GiB. A full population of minimum-size objects would need about 18.284 GiB of Head with 32-bit indices. The experiment below uses much larger objects and a 64 MiB record pool. A successful mapping alone establishes no resident capacity.
+
+The parent uses `memfd_create`, sets the length with `ftruncate`, seals it against resizing, then calls `mmap` with `MAP_SHARED` before forking eight workers. Each process sees one contiguous virtual range. Physical pages can be scattered. The descriptor can close after mapping. The mapping uses Linux shared memory without a named file on the container's `/dev/shm` mount. The host and container still need room for populated pages and page tables. The test leaves page size policy and memory placement to Linux.
+
+| Usable Body in GiB ↑ | Logical root at 64 slots | Logical root at 128 slots | Shared tree partitions | Requested fraction | Trials per configuration |
+|---:|---:|---:|---|---:|---:|
+| 8 | 8 GiB | 256 GiB | 64 | 75% | 3 |
+| 64 | 512 GiB | 256 GiB | 64, 512 | 75% | 3 |
+| 512 | 512 GiB | 32 TiB | 64, 512, 4096 | 75% | 3 |
+| 1024 | 32 TiB | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+| 1536 | 32 TiB | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+| 1792 | — | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+
+The driver excludes a high suffix with one allocation before the trial. The root slot above 512 GiB spans 512 GiB at 64 slots and 256 GiB at 128 slots. This makes 1792 GiB available only at 128 slots under this protocol. All configurations at each size map the same total budget, including the Head allowance. The trees start at the previous release and have at least 128 MiB per partition.
+
+From `benchmark/cluster`, use `python3 run.py preflight A`, then run `python3 run.py scale A` and `python3 run.py extent A` separately on a dedicated Linux host with cgroup v1, 4 KiB pages and sibling blockmalloc 0.2.1. Use B for a second independent host. Before every trial both container headroom and system available memory must cover the Body, another 1/32 for overhead and 64 GiB of reserve. The driver stops at an insufficient budget. Keep incomplete trials and allocator refusals in the report.
+
+Requests double from 128 KiB to 16 MiB. Round the live target up to groups of 64 objects (255 MiB). After the initial fill, a different worker checks each old object, frees it, allocates the next size and writes a marker every 4096 bytes plus the last byte. Two rotations share a mapping. The coordinator checks live extents and final markers. Each round ends with an untimed `mincore` sample. This includes metadata and released pages still resident. It differs from both requested bytes and the allocator charge. Elapsed time includes marker checks, page faults and writes. The single trials at 1024 GiB and above test capacity only.
+
+Join `runs.csv` and `pages.csv` by trial. Mapping errors use exit code 70. A failed fill or replacement records the rejected request and partial work. The paper's Head-only address tests use a separate protocol.
+
 ## Dynamic tensor allocation and release
 
 [Replay driver](dynamic-tensor/main.cpp) · [Capture, schedule and report](dynamic-tensor/run.py) · [Raw observations](results.csv) · [Paper protocol](../doc/overleaf/sections/06-implementation.tex)

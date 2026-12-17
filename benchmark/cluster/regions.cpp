@@ -8,6 +8,7 @@
 #include <new>
 #include <string>
 #include <vector>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -33,6 +34,20 @@ static unsigned char *control_memory(size_t bytes) {
         std::abort();
     return start;
 }
+[[noreturn]] static void mapping_error(const char *operation) {
+    std::perror(operation);
+    std::exit(70);
+}
+static unsigned char *shared_pages(size_t bytes) {
+    int descriptor=memfd_create("shared-pages",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+    if(descriptor<0) mapping_error("memfd_create");
+    if(ftruncate(descriptor,bytes)) mapping_error("ftruncate");
+    if(fcntl(descriptor,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL)) mapping_error("F_ADD_SEALS");
+    void *memory=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,descriptor,0);
+    if(memory==MAP_FAILED) mapping_error("mmap");
+    close(descriptor);
+    return static_cast<unsigned char *>(memory);
+}
 extern "C" {
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 size_t logical_span(size_t);
@@ -47,7 +62,7 @@ unsigned long record_peak(void *);
 namespace interprocess = boost::interprocess;
 using Algorithm = interprocess::rbtree_best_fit<interprocess::mutex_family,interprocess::offset_ptr<void>,8>;
 using Region = interprocess::basic_managed_external_buffer<char,Algorithm,interprocess::iset_index>;
-constexpr size_t mebibyte=1ul<<20, body_size=128*mebibyte, pool_size=4*mebibyte;
+constexpr size_t mebibyte=1ul<<20, page_bytes=4096;
 constexpr size_t failure=UINT64_MAX;
 static void require(bool condition) { if(!condition) std::abort(); }
 static unsigned long now() {
@@ -75,17 +90,17 @@ static void bind_processor(unsigned processor) {
 }
 struct SharedSpace {
     unsigned count;
-    size_t width, total;
+    size_t body_size, width, total;
     unsigned char *body;
     void *head=nullptr;
     Region trees[4096];
     size_t metadata_bytes;
-    SharedSpace(unsigned regions,bool equal_total):count(regions) {
+    SharedSpace(unsigned regions,size_t bytes,size_t pool_size):count(regions),body_size(bytes) {
         require(count<=4096 && !(count&(count-1)));
         size_t metadata=nestedslotboxmalloc_metadata_size(pool_size);
-        total=body_size+((!count||equal_total)?metadata:0);
+        total=body_size+metadata;
         width=count?(total/count)&~size_t(7):body_size;
-        body=shared(total);
+        body=body_size>128*mebibyte?shared_pages(total):shared(total);
         if(count) {
             for(unsigned index=0;index<count;++index)
                 trees[index]=Region(interprocess::create_only,body+index*width,width);
@@ -112,6 +127,20 @@ struct SharedSpace {
     void release(size_t offset) {
         if(!count) nestedslotboxmalloc_free(head,offset);
         else trees[offset/width].deallocate(body+offset);
+    }
+    void report_residency(unsigned epoch) const {
+        std::printf("residency,%u,%zu,%zu,%zu,%zu\n",epoch,body_size,total,
+            count?0:logical_span(body_size),resident_bytes());
+    }
+    size_t resident_bytes() const {
+        std::vector<unsigned char> residency(1<<18);
+        size_t pages=0;
+        for(size_t start=0;start<total;start+=residency.size()*page_bytes) {
+            size_t bytes=std::min(total-start,residency.size()*page_bytes);
+            if(mincore(body+start,bytes,residency.data())) mapping_error("mincore");
+            for(size_t index=0;index<(bytes+page_bytes-1)/page_bytes;++index) pages+=residency[index]&1;
+        }
+        return pages*page_bytes;
     }
     size_t consumed(size_t reserved) {
         if(!count) return reserved+(total-body_size);
@@ -141,6 +170,7 @@ static unsigned length(unsigned distribution,unsigned index) {
         case dense:return 504;
         case 5:return 512;
         case 6:return 520;
+        case 7:return (128u<<10)<<(index%8);
         default:std::abort();
     }
 }
@@ -148,14 +178,30 @@ struct Object {
     size_t offset;
     unsigned size,identity;
 };
+template<bool writing>
+static void visit_pages(unsigned char *address,Object object) {
+    for(size_t index=0;index<object.size;index+=page_bytes) {
+        uint64_t expected=(uint64_t{object.identity}<<32)|index;
+        if constexpr(writing) std::memcpy(address+index,&expected,sizeof(expected));
+        else {
+            uint64_t observed;
+            std::memcpy(&observed,address+index,sizeof(observed));
+            require(observed==expected);
+        }
+    }
+    if constexpr(writing) address[object.size-1]=object.identity;
+    else require(address[object.size-1]==static_cast<unsigned char>(object.identity));
+}
 static void write_object(SharedSpace &space,Object object) {
     require(!(object.offset&7) && object.offset+object.size<=space.total);
     unsigned char *address=space.body+object.offset;
+    if(space.body_size>128*mebibyte) return visit_pages<true>(address,object);
     std::memset(address,object.identity,object.size);
     std::memcpy(address,&object.identity,sizeof(object.identity));
 }
 static void check_object(SharedSpace &space,Object object) {
     unsigned char *address=space.body+object.offset;
+    if(space.body_size>128*mebibyte) return visit_pages<false>(address,object);
     require(!std::memcmp(address,&object.identity,sizeof(object.identity)));
     for(unsigned index=sizeof(object.identity);index<object.size;++index)
         require(address[index]==static_cast<unsigned char>(object.identity));
@@ -169,7 +215,7 @@ static size_t verify(SharedSpace &space,Object *objects,unsigned size,bool conte
         if(!object.size) continue;
         if(contents) check_object(space,object);
         size_t capacity=space.count?object.size:nestedslotboxmalloc_allocated_size(space.head,object.offset);
-        require(capacity>=object.size && object.offset+capacity<=(space.count?space.total:body_size));
+        require(capacity>=object.size && object.offset+capacity<=(space.count?space.total:space.body_size));
         reserved+=capacity;
         intervals.emplace_back(object.offset,object.offset+capacity);
     }
@@ -286,14 +332,15 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigne
     }
     size_t payload=0;
     unsigned total=0;
-    std::vector<unsigned> targets={0,32,64};
-    if(goal>96) targets.push_back(96);
-    if(goal>64) targets.push_back(goal);
+    bool scaled=pattern.distribution==7;
+    std::vector<unsigned> targets;
+    if(!scaled) for(unsigned size:{0u,32u,64u,96u}) if(size<goal) targets.push_back(size);
+    targets.push_back(goal);
     for(unsigned target:targets) {
         state.previous=state.count;
         do {
             for(unsigned item=0;item<64;++item) payload+=length(pattern.distribution,total++);
-        } while(total<2048 || payload<target*mebibyte);
+        } while((!scaled && total<2048) || payload<target*mebibyte);
         require(total<=maximum_objects);
         state.count=total;
         size_t elapsed=0,completed=0,successful=0;
@@ -356,6 +403,7 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigne
                     failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index,probes,exclusions,searches,creations,
                     replacement_99,replacement_999,space.metadata_bytes,misses,closed,scanned,waits,duration,
                     space.count?0:registered_readers(space.head));
+                if(scaled) space.report_residency(epoch);
                 std::fflush(stdout);
                 if(failed) break;
                 continue;
@@ -384,6 +432,7 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigne
             completed,elapsed,percentile(allocations),percentile(releases),
             failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful,failed_index,
             space.metadata_bytes,space.count?0:registered_readers(space.head));
+        if(scaled) space.report_residency(0);
         std::fflush(stdout);
         if(failed) break;
     }
@@ -398,8 +447,12 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,unsigne
         if(state.objects[index].size) space.release(state.objects[index].offset);
 }
 int main(int count,char **arguments) {
-    require(count==8 || count==9);
-    SharedSpace space(std::stoul(arguments[1]),true);
+    require(count==8 || count==9 || count==10);
+    bool scaled=count==10;
+    require(scaled==(std::stoul(arguments[2])==7));
+    if(scaled) require(sysconf(_SC_PAGESIZE)==page_bytes);
+    SharedSpace space(std::stoul(arguments[1]),(scaled?std::stoul(arguments[8]):128)*mebibyte,
+                      (scaled?std::stoul(arguments[9]):4)*mebibyte);
     if(count==9) {
         unsigned readers=std::stoul(arguments[8]);
         require(!space.count && (readers==8 || readers==16 || readers==32));
