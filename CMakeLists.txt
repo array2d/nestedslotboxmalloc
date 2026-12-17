@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(nestedslotboxmalloc VERSION 0.2.0 LANGUAGES C)
+project(nestedslotboxmalloc VERSION 0.2.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -25,7 +25,7 @@ target_compile_definitions(nestedslotboxmalloc
     PRIVATE $<$<CONFIG:Debug>:ENABLE_LOG>
 )
 
-set_target_properties(nestedslotboxmalloc PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1)
+set_target_properties(nestedslotboxmalloc PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
 find_package(Threads REQUIRED)
 target_link_libraries(nestedslotboxmalloc PRIVATE Threads::Threads)
 enable_testing()
