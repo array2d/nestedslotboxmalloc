@@ -16,6 +16,7 @@ We ask which consequences of this choice can be predicted before the first alloc
 \begin{enumerate}
 \item We relate the request distribution to path length and the live size distribution to a record bound that is tight for one class of objects (Proposition~\ref{proposition:records}, Sections~\ref{section:pathtest} and~\ref{section:capacitycheck}).
 \item We bound unusable space, derive a one-bit exclusion test for large requests and explain how an offset protects a traversal during reclamation (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
+\item We show how the placement of surviving objects affects the next search. We test a search rule that separates starting offsets by run length while keeping every free slot available to all processes (Sections~\ref{section:starts} and~\ref{section:placementresults}).
 \item We vary tensor shapes at fixed total demand and test how well a short calibration transfers to other request histories and hosts (Sections~\ref{section:shapes}, \ref{section:fanoutresults} and~\ref{section:transfer}).
 \item We compare against up to 4,096 shared trees and ask whether a bitmap that tracks contiguous runs can match the boxes when both charge exactly the same bytes per buffer. We also isolate the effect of the exclusion bit (Sections~\ref{section:transfer}, \ref{section:tensorbudget} and~\ref{section:exclusiontest}).
 \end{enumerate}

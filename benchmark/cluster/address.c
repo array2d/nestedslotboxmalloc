@@ -24,7 +24,7 @@ static void examine(size_t gibibytes) {
     nestedslotboxmalloc_head *head = calloc(1, bytes);
     struct extent *live = calloc(count, sizeof(*live)), *ordered = calloc(count, sizeof(*ordered));
     assert(count && head && live && ordered);
-    assert(!nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE));
+    assert(!nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING));
     if (span > budget) assert(nestedslotboxmalloc_allocate(head, span - budget) == budget);
     unsigned epoch;
     size_t rejected = 0, completed = 0;

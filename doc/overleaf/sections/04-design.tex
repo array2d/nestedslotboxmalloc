@@ -41,7 +41,15 @@ Q_B &= [31744,32768).
 \subsection{Two mappings, one layout rule}
 The caller initializes a zeroed Head once. It may supply two mappings or place the Head below the Body in one range of $T$ bytes, with a boundary at $T-B_K$. Both use Body-relative offsets and pool indices. All participants must agree on the shared layout. Both modes in \nolinkurl{tutorial/01_basic.c} produced the offsets above.
 
-\textit{[Measured]} The Linux Head prefix occupies 2,192 bytes including 32 access records of 64 bytes. The remaining Head holds a fixed-size \texttt{blockmalloc} 0.2.1 pool. With $N=64$ and default 32-bit record indices a record occupies 384 bytes. A 4,096-byte pool with two-byte headers holds ten records. The illustrated root and child share one record.
+\textit{[Measured]} In the current Linux build with $N=64$, the fixed Head prefix occupies 4,240 bytes. It includes 32 shared access records with a stride of 128 bytes. The previous build used a 2,192-byte prefix with a stride of 64 bytes. These sizes depend on the platform and build. The remaining Head holds a fixed-size \texttt{blockmalloc} 0.2.1 pool. With $N=64$ and default 32-bit record indices a record occupies 384 bytes. A 4,096-byte pool with two-byte headers holds ten records. The illustrated root and child share one record. Figure~\ref{figure:pool} shows how the access records and the node pool share the Head budget.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.80\textwidth}{!}{\input{node-pool.tex}}
+\caption{The 32~KiB example with a 4,096-byte node pool. Offsets are relative to the base of the mapping. The access records hold search positions and traversal protection. Object data occupy the Body. Region widths are schematic.}
+\Description{The low 8,336 bytes hold the fixed Head prefix and ten pool records. The Body occupies the high 32,768 bytes. The root uses one pool record.}
+\label{figure:pool}
+\end{figure*}
 
 \subsection{Sharing the pool between parents and leaves}\label{section:leaves}
 
@@ -67,7 +75,7 @@ For $N=64$ both builds use 16 bytes per leaf pair. The eight-byte index build ho
 \end{equation}
 Take the first $h$ in $(2,4,8)$ for which $\lfloor S/(D_N+2)\rfloor$ is below $2^{13}$, below $2^{29}$, or unrestricted, respectively. This reproduces the pool's provisional capacity rule. Signed indices require $P\le 2^{8d-1}$ since zero is valid. This counts a full, quiescent layout. It does not budget for overlapping construction and reclamation.
 
-For $N=64$, $d=4$ and 128~MiB, the $64^3$ leaves need $P=65+3(64^2)=12{,}353$ records. Four-byte block headers give 4,792,964 bytes before alignment, or 18.28 bytes per leaf on average. The aligned pool takes 4,792,968 bytes. With the Linux prefix, $H=4{,}795{,}160$ bytes. Sparse groups can occupy a record for just one live leaf.
+For $N=64$, $d=4$ and 128~MiB, the $64^3$ leaves need $P=65+3(64^2)=12{,}353$ records. Four-byte block headers give 4,792,964 bytes before alignment, or 18.28 bytes per leaf on average. The aligned pool takes 4,792,968 bytes. With the current Linux prefix, $H=4{,}797{,}208$ bytes. Sparse groups can occupy a record for just one live leaf.
 
 \subsection{The cost of changing levels}
 Increasing the fanout lets more requests stay at the leaf level, where the allocator rounds in units of eight bytes. The effect on a particular request depends on its distance from the last representable run in a box. Crossing that boundary changes the unit in which the entire object is measured.
@@ -205,6 +213,45 @@ With 32 slots, a box of 256~MiB divides into 8~MiB slots. A shorter tensor still
  j+\left\lceil (48-j)/2\right\rceil \le 32.
 \]
 At $j=17$ the demand is 33 boxes even though the rounded total is only 6,280~MiB. With 1,024 slots the rounding unit is also 8~MiB, but all the runs now share a single root. Even after 24 pairs they occupy only $24(16+17)=792$ slots. The two widths have identical rounded demand at each step and differ in whether a placement exists. At 64 slots a third limit applies. The root slot spans 128~MiB, so the seventeenth pair needs a total of $2(17)+31=65$ root slots.
+
+\subsection{Where should a search start?}\label{section:starts}
+
+Two requests at the same level can require very different runs. With $N=256$, a 512~KiB buffer occupies one slot at level three, while a 28.5~MiB buffer occupies 57. If they share one search position, each short allocation changes where the next long search begins. That decision also determines which objects will be neighbors at the next release.
+
+\paragraph{An online choice with two continuations.}
+\textit{[Derived]} Suppose the only free runs have lengths four and five. A two-slot request arrives. Placing it at the edge of the shorter run leaves lengths two and five, enough for subsequent requests of five and one. Using the longer run leaves four and three, enough for two requests of three. Each continuation asks for six more slots. Keeping five consecutive slots necessarily leaves at most two elsewhere, so no immediate, nonmoving placement can accept both continuations. If the first continuation has conditional probability $p$, the best attainable probability of completing this example is $\max(p,1-p)$. Even perfect knowledge of the current free runs leaves the future order relevant.
+
+\paragraph{How placement feeds back into capacity.}
+At a fixed level let $n_t(r)$ count maximal free runs of length $r$ inside open boxes at time $t$. For a request of $m$ slots, the geometric capacity of these runs, with no intervening releases or other sizes, is
+\begin{equation}\label{equation:runreserve}
+ R_t(m)=\sum_{r=1}^{N}n_t(r)\lfloor r/m\rfloor .
+\end{equation}
+Each run attains its bound by taking objects from one end. This count excludes space that requires opening another box. If releasing $s$ slots joins free runs of lengths $a$ and $b$ in a box that stays open, its contribution changes by
+\begin{equation}\label{equation:runjoin}
+ \Delta R_t(m)=
+ \left\lfloor\frac{a+s+b}{m}\right\rfloor
+ -\left\lfloor\frac{a}{m}\right\rfloor
+ -\left\lfloor\frac{b}{m}\right\rfloor .
+\end{equation}
+A missing neighbor contributes zero. Thus the same number of released bytes can produce different future capacities. An empty box returns to its parent and leaves this count.
+
+\paragraph{Grouped starting offsets.}
+For each shared access record $a$, we keep $\log_2 N$ Body offsets, initially zero. A request uses its rounded slot count $m$, with $1\le m<N$, to select
+\begin{equation}\label{equation:searchgroup}
+ c(m)=\lfloor\log_2 m\rfloor .
+\end{equation}
+Let $x$ denote an object's Body offset. Only the operation's borrowed record changes. For each group $i$ the new starting offset is
+\begin{equation}\label{equation:rewind}
+ h'_{a,i}=
+ \begin{cases}
+ x & \text{allocation, }i=c(m),\\
+ h_{a,i} & \text{allocation, }i\ne c(m),\\
+ \min(h_{a,i},x) & \text{release}.
+ \end{cases}
+\end{equation}
+The rule uses the same group across levels for equal slot counts. A release at a lower address draws subsequent searches back toward the hole, even if a different size can reuse it. A release above a starting offset leaves it in place. The update costs one position write on allocation and $\log_2 N$ comparisons on release. We never need to maintain the histogram in Equation~\eqref{equation:runreserve}.
+
+A group owns no slots. A stale position can lengthen a search, but it cannot authorize an allocation or hide another box. The traversal wraps around and applies the same eligibility checks to every candidate it visits. At initialization a caller can instead select spread, which advances a single offset to the next box at the target level after allocation and resets it to the released offset on release.
 
 \subsection{Selecting a run}
 

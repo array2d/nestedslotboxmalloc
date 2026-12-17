@@ -3,7 +3,7 @@ static struct extent live[objects];
 static nestedslotboxmalloc_head *initialize(size_t pool) {
     size_t bytes = nestedslotboxmalloc_metadata_size(pool);
     nestedslotboxmalloc_head *head = calloc(1, bytes);
-    assert(head && !nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE));
+    assert(head && !nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING));
     if (span > budget) assert(nestedslotboxmalloc_allocate(head, span - budget) == budget);
     return head;
 }

@@ -51,6 +51,7 @@ static unsigned char *shared_pages(size_t bytes) {
 extern "C" {
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 size_t logical_span(size_t);
+int initialize_region(void *,size_t,size_t);
 extern unsigned active_reader;
 unsigned long long leaf_exclusion_mask;
 extern unsigned long closures, scanned_readers, reader_waits, closure_nanoseconds;
@@ -110,7 +111,7 @@ struct SharedSpace {
             metadata_bytes=metadata;
             head=body+body_size;
             size_t span=logical_span(body_size);
-            require(!nestedslotboxmalloc_initialize(head,metadata,span,NESTEDSLOTBOXMALLOC_SEPARATE));
+            require(!initialize_region(head,metadata,span));
             if(span>body_size) require(nestedslotboxmalloc_allocate(head,span-body_size)==body_size);
         }
     }

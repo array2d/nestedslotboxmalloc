@@ -2,7 +2,7 @@
 
 We begin with a decision a developer can make before deploying the allocator. Given a representative trace and a memory budget, can a few trial runs identify a fanout that will perform well on a fresh replay? We then remove sources of variation one at a time. A single available hole fixes the search path, a fixed size histogram separates the effect of replacement order from total demand, and a fixed number of active processes lets us vary the cost of scanning inactive records.
 
-We use the original prefix-based search for the fanout, placement and tree comparisons. Section~\ref{section:exclusiontest} pairs that build with a later build using Equation~\eqref{equation:exclude}. The large mapping pilot and the comparison with run directories in Section~\ref{section:tensorbudget} use the later build. Each run initializes fresh metadata. A Head initialized by the original build lacks the new marks and cannot be shared across builds. Appendix~\ref{section:replays} supplies the tensor and database protocols.
+We use the original prefix-based search for the fanout, placement and tree comparisons. Section~\ref{section:exclusiontest} pairs that build with a later build using Equation~\eqref{equation:exclude}. The large mapping pilot and the comparison with run directories in Section~\ref{section:tensorbudget} use the later build. Both earlier builds used a single recent offset per access record. Only the placement experiment in Section~\ref{section:placementresults} uses the new record layout. Its three policies have identical record sizes. Each run initializes fresh metadata. A Head initialized by the original build lacks the new marks and cannot be shared across builds. Appendix~\ref{section:replays} supplies the tensor and database protocols.
 
 \subsection{Choosing a fanout before replay}\label{section:choice}
 
@@ -21,7 +21,7 @@ To keep a fast but incomplete run from winning, we define eligibility before cal
 \textit{[Measured protocol]} Throughput trials use 32-bit record indices. We compile seven widths $N=16,32,64,128,256,512,1024$. At 128~MiB the logical root depths in this order are $6,5,4,4,3,3,3$. We map only the usable range, reserve the high tail with a single allocation before filling, and check its offset. The 16-, 64- and 256-slot roots are exact. All use a separate 4~MiB record pool plus prefix. Changing $N$ changes the number of records that fit. We exclude reservations, initialization and the first fill from rates.
 
 \paragraph{One index or several.}
-Two flat bitmaps indicate free eight-byte units and object starts. A release recovers length from the next start, free unit or region end. A next-fit scan starts at a shared cursor and wraps, carrying runs across words but never across regions. Release moves the cursor to the hole. We test 1, 2, 4, 8, 16 and 32 equal regions, each with a process-shared mutex and cursor in 64 bytes. At 128~MiB both bitmaps together occupy 4~MiB. Even 32 controls fit in the 2,192-byte prefix allowance. At 8~GiB the maps take 256~MiB, so that comparison fixes Body size only.
+Two flat bitmaps indicate free eight-byte units and object starts. A release recovers length from the next start, free unit or region end. A next-fit scan starts at a shared cursor and wraps, carrying runs across words but never across regions. Release moves the cursor to the hole. We test 1, 2, 4, 8, 16 and 32 equal regions, each with a process-shared mutex and cursor in 64 bytes. At 128~MiB both bitmaps together occupy 4~MiB. Even 32 controls fit in the historical 2,192-byte prefix allowance. At 8~GiB the maps take 256~MiB, so that comparison fixes Body size only.
 
 We include both Boost policies and 2 to 32 independently locked eight-byte-aligned Boost best-fit trees. For partitioned indexes, the first fill multiplies object number by 11400714819323198485 modulo $2^{64}$ and takes the upper 32 bits modulo the region count. Replacements first try the region just released. Any worker can search the remaining regions cyclically. Buddy, Cxlalloc, Lightning and nOS-V use their native policies with the same initial arena argument. Some charge metadata inside the range, others allocate outside it or can grow. We list four process heaps and a 64-slot control with threads separately.
 
@@ -72,6 +72,21 @@ At one and eight workers we ran eight trials per history up to 112~MiB with rota
 
 \paragraph{First failure without competition.}
 A fills to 64~MiB of requests rounded up to a batch of 32 objects. B retains the first quarter overall or the first eight of every 32. Both pause while C continues the sequence up to the first failed allocation. The counted run records pool exhaustion. Five uninstrumented repetitions check the endpoint, except for a 504-byte diagnostic run once per layout. Here we measure allocator capacity. No service memory limit defines failure.
+
+\subsection{Separating placement from object lifetime}\label{section:placementprotocol}
+
+We selected grouped search in exploratory runs, then compared three starting rules on fresh inputs on the Core i9-9900KF. \emph{Recent} updates a single offset on every allocation and release. \emph{Spread} advances one box after allocation. \emph{Grouped} follows Equation~\eqref{equation:rewind}. All three use the same run search, locking protocol, 32-bit indices and 128-byte access records. Each run starts with an 8~GiB usable Body and a 659,456-byte Head, including the 4,240-byte prefix. For $N=256$ we reserve the upper 24~GiB of a legal 32~GiB span, leaving space for 64 level-three boxes. The pool holds 426 records.
+
+\paragraph{Changing shapes.}
+Our first 20 configurations use the stream generator from Section~\ref{section:tensorbudget}. A stream requests 32~MiB. We run the mixed and unsplit histories with 192, 216, 224, 232 or 240 streams, eight processes and $N=256$. We add one split with 192 or 224 streams, two splits with 128, and a control of eight equal 4~MiB objects with 224. Unsplit also runs with one process at 192 streams and with four or sixteen at 224. At 192 streams and eight processes we add unsplit with $N=64,128$ and equal objects with $N=64$. Four pressure cases extend mixed and unsplit to 244 and 248 streams.
+
+\paragraph{Changing the identities of survivors.}
+The remaining 16 configurations use eight processes and 224 streams in four equal cohorts, with $N=256$. Each cohort repeats the same list of 56 shapes. A stream has six one-slot objects and two more of lengths $u$ and $58-u$ slots, where $u$ is uniform on the integers from 1 to 57. Each slot spans 512~KiB. We keep these shapes fixed across eight rounds. Each round replaces either one or three cohorts, always the same cohorts or a cyclically advancing set. Within each process the allocation order follows stream order, a random permutation, increasing size or decreasing size.
+
+With replacement fraction $q$, the mean lifetime is $9/(1+8q)$ resident phases. This follows by dividing the total object-phases by the number of objects created. Cohort width is a multiple of eight. Changing which cohorts survive therefore preserves the per-process sequence of request and release sizes at fixed order and $q$. We checked these sequences directly. Interleaving across processes remains uncontrolled.
+
+\paragraph{Paired outcomes.}
+For each configuration we replay the same input under all three rules, balancing execution position across 18 trials (seeds 1001--1018). Completion requires the initial fill, all eight release and refill rounds and the final drain. A failed request ends the history. We time entire histories including synchronization, without payload access. We compare throughput only for configurations where both rules complete all 18 inputs. A separate run per configuration and rule (seed 1019) checks payload markers, live intervals and release counts, and retries rejected requests at quiescence.
 
 \subsection{Systems and comparison boundaries}\label{section:systems}
 

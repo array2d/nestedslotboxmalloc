@@ -137,7 +137,7 @@ static int theoretical_head_only(unsigned depth) {
     uint64_t prefix[60 / NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX];
     head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
     head = shared_memory(head_bytes);
-    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE))
+    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
         errx(1, "theoretical initialization failed");
     uint64_t span = capacity, last = 0;
     for (unsigned level = 0; level < depth; ++level) {
@@ -196,12 +196,12 @@ static int dense_head_only(unsigned depth, size_t pool) {
     head_bytes = nestedslotboxmalloc_metadata_size(pool);
     head = shared_memory(head_bytes);
     size_t short_count = 0;
-    if (!nestedslotboxmalloc_initialize(head, head_bytes - 8, capacity, NESTEDSLOTBOXMALLOC_SEPARATE)) {
+    if (!nestedslotboxmalloc_initialize(head, head_bytes - 8, capacity, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING)) {
         while (nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
             if (++short_count >= count) errx(1, "smaller pool already sufficient");
         nestedslotboxmalloc_destroy(head);
     }
-    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE))
+    if (nestedslotboxmalloc_initialize(head, head_bytes, capacity, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
         errx(1, "dense initialization failed");
     for (size_t index = 0; index < count; ++index) {
         uint64_t offset = nestedslotboxmalloc_allocate(head, 8);
@@ -225,7 +225,7 @@ static void tensor_shape_head_only(unsigned stride, int change) {
     while (span < BODY_BYTES) span *= NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
     head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
     head = shared_memory(head_bytes);
-    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE))
+    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
         errx(1, "tensor shape initialization failed");
     if (span > BODY_BYTES && nestedslotboxmalloc_allocate(head, span - BODY_BYTES) != BODY_BYTES)
         errx(1, "invalid tensor tail");
@@ -292,7 +292,7 @@ static void companion_capacity(unsigned companions) {
     head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
     head = shared_memory(head_bytes);
     offsets = shared_memory((count + companions) * sizeof(*offsets));
-    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE))
+    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
         errx(1, "capacity initialization failed");
     if (span > capacity && nestedslotboxmalloc_allocate(head, span - capacity) != capacity)
         errx(1, "invalid capacity tail");
@@ -352,7 +352,7 @@ int main(int argument_count, char **arguments) {
     body = shared_memory(BODY_BYTES);
     offsets = shared_memory(object_count * sizeof(*offsets));
     uint64_t *finished = shared_memory(maximum_processes * sizeof(*finished));
-    if (nestedslotboxmalloc_initialize(head, head_bytes, BODY_BYTES, NESTEDSLOTBOXMALLOC_SEPARATE))
+    if (nestedslotboxmalloc_initialize(head, head_bytes, BODY_BYTES, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
         errx(1, "initialization failed");
 
     uint64_t begin = nanoseconds();

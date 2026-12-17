@@ -12,7 +12,7 @@ int main() {
     size_t data_size = 8ULL * 64 * 64 * 64 * 64;
     uint8_t *metadata = calloc(1, metadata_size);
     uint8_t *data = malloc(data_size);
-    if (nestedslotboxmalloc_initialize(metadata, metadata_size, data_size, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) { printf("init failed\n"); return 1; }
+    if (nestedslotboxmalloc_initialize(metadata, metadata_size, data_size, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0) { printf("init failed\n"); return 1; }
 
     size_t sizes[] = {8, 64, 512, 4096};
     uint64_t live[4] = {0};

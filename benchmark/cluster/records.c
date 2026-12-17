@@ -6,6 +6,13 @@ unsigned active_reader;
 unsigned long closures, scanned_readers, reader_waits, closure_nanoseconds;
 unsigned long observation_nanoseconds(void);
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+int initialize_region(void *head, size_t bytes, size_t span) {
+#ifdef PAIRED_BASELINE
+    return nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE);
+#else
+    return nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING);
+#endif
+}
 void register_readers(void *memory,unsigned count) {
     nestedslotboxmalloc_head *head=memory;
     atomic_store(&head->registered_accesses,UINT32_MAX>>(32-count));

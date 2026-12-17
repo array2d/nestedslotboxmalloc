@@ -144,7 +144,7 @@ Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both
 
 When developing the two repositories together, run `./ci/deps.sh ../blockmalloc` to stage both headers from the local checkout. Repeat after changing either header.
 
-Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Set `NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE` to `int32_t` (default) or `int64_t` with the same compiler or CMake option syntax. For example, use `-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int64_t` when more than $2^{31}$ pool records are needed. Every process sharing a Head must use matching settings. A mismatched build rejects the Head before traversal. The four-argument initializer and 64-bit Body offsets are unchanged.
+Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Set `NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE` to `int32_t` (default) or `int64_t` with the same compiler or CMake option syntax. For example, use `-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int64_t` when more than $2^{31}$ pool records are needed. Every process sharing a Head must use matching settings. A mismatched build rejects the Head before traversal. Body offsets remain 64 bits wide.
 
 At 64 slots a leaf covers 512 bytes in either build. Its two masks take 16 bytes. A pool record holds multiple leaf descriptions or describes an internal box. Its size is 384 bytes with 32-bit indices and 640 bytes with 64-bit indices, plus a separate pool header per record. See [Head sizing for eight-byte objects](benchmark/README.md#head-size-for-eight-byte-objects) before selecting the index type.
 
@@ -178,7 +178,7 @@ contiguous  A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
 
 ## Choose a layout
 
-Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` once on a fresh, zeroed, eight-byte-aligned Head. Success returns `0`, failure returns `-1`. Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the Head length on the target platform.
+Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout, placement)` once on a fresh, zeroed, eight-byte-aligned Head. Success returns `0`, failure returns `-1`. Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the Head length on the target platform.
 
 | Layout | `memory_size` | Body location |
 | --- | --- | --- |
@@ -186,6 +186,16 @@ Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` on
 | `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 
 In contiguous mode the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
+
+## Choose a placement policy
+
+Pass `NESTEDSLOTBOXMALLOC_BIN_PACKING` for general use. The examples and benchmarks use this policy. The creator sets the fifth argument once for the whole arena. There is no need to predict the smallest or largest request.
+
+After rounding, an object occupies $m$ consecutive slots in its target box. Each shared access record remembers one starting offset for each group $g=\lfloor\log_2 m\rfloor$. With 64 slots, the six groups cover 1, 2–3, 4–7, 8–15, 16–31 and 32–63 slots. A successful allocation updates only its group's starting point. Releasing an object moves any higher starting points in the borrowed record back to the freed offset.
+
+For example, a 512 KiB buffer and a 28.5 MiB buffer use the same level at 256 slots, but occupy 1 and 57 slots respectively. Separating their starting points lets a stream of small allocations leave the larger search in place. No group owns a box. Every process can still search all eligible space.
+
+`NESTEDSLOTBOXMALLOC_SPREAD` advances a single starting point to the next box at the allocation level, wrapping at the end of the Body. A release resets that starting point to the freed offset. Select this policy when replaying your workload shows a benefit. [Placement measurements](benchmark/README.md#placement-in-new-runs) show why the number of levels alone cannot decide.
 
 ## Share an object safely
 
@@ -206,6 +216,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
+[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, both policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
-**Migration.** The large-object bitmap requires a fresh Head. Builds with 32-bit and 64-bit indices use `nestedslotbox:leaf4` and `nestedslotbox:leaf8` respectively. Older arenas, including `nestedslotbox:range` and `nestedslotbox:int64`, lack this bitmap. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
+**Migration.** Rebuild all callers and the library together. The new initializer requires five arguments. The package and shared-library versions are unchanged, so the dynamic loader cannot detect an old caller. Create a fresh Head with the new library. The 32-bit and 64-bit record indices use `nestedslotbox:pack4` and `nestedslotbox:pack8` respectively. To migrate live data, stop writers, read the original arena with the old build, copy the objects into the new arena and update published offsets before switching users.

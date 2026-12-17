@@ -16,7 +16,7 @@ struct Allocator {
         if (process) return;
         size_t logical = 8;
         while (logical < arena_bytes) logical *= NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
-        if (nestedslotboxmalloc_initialize(head, bytes, logical, NESTEDSLOTBOXMALLOC_SEPARATE))
+        if (nestedslotboxmalloc_initialize(head, bytes, logical, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
             std::abort();
         if (logical > arena_bytes && nestedslotboxmalloc_allocate(head, logical - arena_bytes) != arena_bytes)
             std::abort();

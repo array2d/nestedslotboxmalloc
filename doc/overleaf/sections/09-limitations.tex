@@ -5,6 +5,9 @@ A developer must choose a fanout when building the allocator. Our experiments of
 
 The short screen includes scheduling and first-use effects. Resampling its ten blocks describes variation on one host for the chosen cases. The longer experiment in Section~\ref{section:transfer} extends a single epoch at 64~MiB to four full size cycles and holds the number of workers fixed. Repeating it on two hosts of the same model tests reproducibility within that environment. A change in hardware, process count or latency objective could favor a different width.
 
+\paragraph{What a placement comparison establishes.}
+The grouped comparison used one Linux host and synthetic allocation histories. Its counts give each configuration the same weight, regardless of how often a service encounters that case. Throughput ratios condition on both policies completing the configuration. The earlier cross-host and competitor experiments used the earlier record layout. We have not measured those rankings with grouped search. Even when the Body geometry is unchanged, the larger fixed prefix can remove records from a small Head budget.
+
 \paragraph{Application scope.}
 The decoder trace comes from a small model with random weights, and the profiler may include framework workspaces. The replay synchronizes replicated streams and keeps only the cache across steps. Delaying releases and extending requests to 1~GiB are synthetic interventions. A change of worker also changes locality, and the replay omits tensor copies, inference and device memory management. Likewise, SQLite provides an allocation history but no process assignments. We study one eligible class in its handoff experiment. The owner experiment follows a single size class in a fixed window and cannot predict simultaneous demand from thousands of owners. Neither the dictionary nor the tensor replay estimates service latency.
 

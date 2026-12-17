@@ -16,14 +16,14 @@ static void *map_region(FILE *file, size_t size) {
     return mapping;
 }
 
-static int check_handoff(nestedslotboxmalloc_layout layout) {
+static int check_handoff(nestedslotboxmalloc_layout layout, nestedslotboxmalloc_placement placement) {
     bool contiguous = layout == NESTEDSLOTBOXMALLOC_CONTIGUOUS;
     size_t head_size = nestedslotboxmalloc_metadata_size(1024 * 1024);
     size_t mapping_size = contiguous ? head_size + body_size : head_size;
     FILE *head_file = tmpfile();
     if (!head_file || ftruncate(fileno(head_file), mapping_size)) return EXIT_FAILURE;
     void *head = map_region(head_file, mapping_size);
-    if (nestedslotboxmalloc_initialize(head, mapping_size, body_size, layout)) return EXIT_FAILURE;
+    if (nestedslotboxmalloc_initialize(head, mapping_size, body_size, layout, placement)) return EXIT_FAILURE;
     FILE *body_file = NULL;
     uint8_t *body;
     if (contiguous) {
@@ -92,7 +92,10 @@ static int check_handoff(nestedslotboxmalloc_layout layout) {
 }
 
 int main(void) {
-    if (check_handoff(NESTEDSLOTBOXMALLOC_SEPARATE) || check_handoff(NESTEDSLOTBOXMALLOC_CONTIGUOUS)) return EXIT_FAILURE;
+    if (check_handoff(NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) ||
+        check_handoff(NESTEDSLOTBOXMALLOC_CONTIGUOUS, NESTEDSLOTBOXMALLOC_BIN_PACKING) ||
+        check_handoff(NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_SPREAD) ||
+        check_handoff(NESTEDSLOTBOXMALLOC_CONTIGUOUS, NESTEDSLOTBOXMALLOC_SPREAD)) return EXIT_FAILURE;
     puts("Cross-process handoff passed with separate and contiguous mappings");
     return EXIT_SUCCESS;
 }

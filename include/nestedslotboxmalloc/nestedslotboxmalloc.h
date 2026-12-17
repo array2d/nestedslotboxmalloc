@@ -56,8 +56,13 @@ typedef enum {
     NESTEDSLOTBOXMALLOC_CONTIGUOUS
 } nestedslotboxmalloc_layout;
 
+typedef enum {
+    NESTEDSLOTBOXMALLOC_BIN_PACKING,
+    NESTEDSLOTBOXMALLOC_SPREAD
+} nestedslotboxmalloc_placement;
+
 int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body_size,
-                                   nestedslotboxmalloc_layout layout);
+                                   nestedslotboxmalloc_layout layout, nestedslotboxmalloc_placement placement);
 void nestedslotboxmalloc_destroy(void *head_memory);
 uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size);
 void nestedslotboxmalloc_free(void *head_memory, uint64_t object_offset);
@@ -84,7 +89,7 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 
 typedef NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE nestedslotboxmalloc_record_index;
 #define NESTEDSLOTBOXMALLOC_SIGNATURE _Generic((nestedslotboxmalloc_record_index)0, \
-    int32_t: "nestedslotbox:leaf4", int64_t: "nestedslotbox:leaf8")
+    int32_t: "nestedslotbox:pack4", int64_t: "nestedslotbox:pack8")
 
 #if NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 16
 typedef uint16_t nestedslotboxmalloc_word;
@@ -179,16 +184,21 @@ _Static_assert(__atomic_always_lock_free(sizeof(nestedslotboxmalloc_word), 0), "
 _Static_assert(sizeof(nestedslotboxmalloc_node) == (NESTEDSLOTBOXMALLOC_INDEX_BYTES + 2) * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "one record per leaf page");
 _Static_assert(sizeof(nestedslotboxmalloc_slots) * 4 == NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, "two bits per slot");
 
-typedef struct {
-    blockmalloc_mutex lock;
-    uint64_t recent_offset;
-    _Atomic uint64_t changes;
-    _Atomic uint64_t protected_offset;
+typedef union {
+    struct {
+        blockmalloc_mutex lock;
+        uint64_t search_offsets[NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX];
+        _Atomic uint64_t changes;
+        _Atomic uint64_t protected_offset;
+    };
+    uint8_t cache_lines[(sizeof(blockmalloc_mutex) +
+        (NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX + 2) * sizeof(uint64_t) + 63) / 64][64];
 } nestedslotboxmalloc_access;
 
 typedef struct {
     uint8_t signature[sizeof(NESTEDSLOTBOXMALLOC_SIGNATURE)];
     uint16_t slots_per_node;
+    uint8_t placement;
     blockmalloc_mutex pool_lock;
     nestedslotboxmalloc_access access[NESTEDSLOTBOXMALLOC_ACCESS_COUNT];
     _Atomic uint32_t failed;
@@ -481,8 +491,11 @@ static inline uint64_t nestedslotboxmalloc_create_child(nestedslotboxmalloc_cont
     return offset;
 }
 
-static inline void nestedslotboxmalloc_record_change(nestedslotboxmalloc_access *access, uint64_t offset) {
-    access->recent_offset = offset;
+static inline unsigned nestedslotboxmalloc_search_group(unsigned length) {
+    return sizeof(unsigned) * CHAR_BIT - 1 - __builtin_clz(length);
+}
+
+static inline void nestedslotboxmalloc_record_change(nestedslotboxmalloc_access *access) {
     uint64_t previous = atomic_load_explicit(&access->changes, memory_order_relaxed);
     atomic_store_explicit(&access->changes, previous + 1, memory_order_release);
 }
@@ -630,7 +643,8 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size) {
 }
 
 int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body_size,
-                                   nestedslotboxmalloc_layout layout) {
+                                   nestedslotboxmalloc_layout layout, nestedslotboxmalloc_placement placement) {
+    if (placement != NESTEDSLOTBOXMALLOC_BIN_PACKING && placement != NESTEDSLOTBOXMALLOC_SPREAD) return -1;
     size_t head_size = memory_size;
     if (layout == NESTEDSLOTBOXMALLOC_CONTIGUOUS) {
         if (memory_size < body_size || (memory_size & 7)) return -1;
@@ -650,6 +664,7 @@ int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body
 
     memset(head, 0, sizeof(*head));
     head->body_size = body_size;
+    head->placement = placement;
     head->node_pool = node_pool;
     if (nestedslotboxmalloc_initialize_root(head, exponent / NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX)) return -1;
     atomic_init(&head->failed, 0);
@@ -691,7 +706,9 @@ uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size) {
     nestedslotboxmalloc_usage usage = nestedslotboxmalloc_round_request((size + 7) / 8);
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     context.access = nestedslotboxmalloc_enter(head);
-    uint64_t hint = context.access->recent_offset;
+    bool spread = head->placement == NESTEDSLOTBOXMALLOC_SPREAD;
+    unsigned group = spread ? 0 : nestedslotboxmalloc_search_group(usage.multiple);
+    uint64_t hint = context.access->search_offsets[group];
     uint64_t offset;
     uint64_t changes = 0;
     for (unsigned attempt = 1;; ++attempt) {
@@ -699,7 +716,13 @@ uint64_t nestedslotboxmalloc_allocate(void *head_memory, size_t size) {
         nestedslotboxmalloc_protect(context.access, hint);
         offset = nestedslotboxmalloc_find_allocation(&context, context.nodes, 0, usage, hint);
         if (offset != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) {
-            nestedslotboxmalloc_record_change(context.access, offset);
+            uint64_t next = offset;
+            if (spread) {
+                uint64_t width = nestedslotboxmalloc_slot_offset(usage.level + 1, 1);
+                next = (offset + width) & (head->body_size - width);
+            }
+            context.access->search_offsets[group] = next;
+            nestedslotboxmalloc_record_change(context.access);
             break;
         }
         atomic_store_explicit(&context.access->protected_offset, UINT64_MAX, memory_order_release);
@@ -793,7 +816,13 @@ static inline uint64_t nestedslotboxmalloc_access_object(nestedslotboxmalloc_hea
     nestedslotboxmalloc_protect(context.access, offset);
     uint64_t capacity = 0;
     nestedslotboxmalloc_access_box(&context, context.nodes, offset, release, &capacity);
-    if (release && capacity) nestedslotboxmalloc_record_change(context.access, offset);
+    if (release && capacity) {
+        uint64_t *starts = context.access->search_offsets;
+        if (head->placement == NESTEDSLOTBOXMALLOC_SPREAD) starts[0] = offset;
+        else for (unsigned group = 0; group < NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX; ++group)
+            if (starts[group] > offset) starts[group] = offset;
+        nestedslotboxmalloc_record_change(context.access);
+    }
     nestedslotboxmalloc_leave(context.access);
     return capacity;
 }

@@ -541,6 +541,36 @@ We increased the 8~GiB target to 230, 232, 234, 236, 238 and 240 streams. Out of
 
 For a separate 512~GiB audit we changed only the record pool to 4, 8 or 16~MiB. Across the target histograms, Equation~\eqref{equation:recordbound} requires at least 34,337, 16,282 and 3,109 records at 64, 128 and 256 slots respectively. At 64 slots even the first fill needs 21,848 records, more than the 21,620 available in 8~MiB. The bound rules out five of the nine settings on each host. All five exhausted the pool and the other four completed on both hosts.
 
+\subsection{How much does the starting offset matter?}\label{section:placementresults}
+
+Consider the same 7~GiB live set with a quarter of the streams replaced in each round, allocating in increasing size order. \textit{[Measured]} When we always replaced the same cohort, all three policies finished 18 of 18 histories. When the cohort rotated, recent finished eight and spread finished none. Grouped completed all 18. The per-process sizes and their order were unchanged. Which objects remained between rounds changed the holes that the next allocation could use.
+
+\begin{table}[t]
+\centering
+\caption{Complete histories on the Core i9, in descending order of total completions. The three columns count the 20 varying-workload configurations, 16 lifetime controls and four pressure cases of Section~\ref{section:placementprotocol}.}
+\label{table:placement}
+\small
+\setlength{\tabcolsep}{3.3pt}
+\begin{tabular}{lrrrr}
+\toprule
+Rule & Workload & Lifetime & Pressure & Total\\
+ & /360 & /288 & /72 & /720\\
+\midrule
+Grouped & 360 & 286 & 49 & \textbf{695}\\
+Recent & 341 & 208 & 0 & 549\\
+Spread & 175 & 211 & 0 & 386\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across the 720 inputs, grouped finished every history that either control completed (Table~\ref{table:placement}). It gained 146 completions over recent and 309 over spread. However, even the direction of the difference between the two controls depends on ordering. With three rotating cohorts replaced, recent beat spread six to zero in increasing size order, while spread beat recent fifteen to zero under random order. Every request targeted the same level in both cases.
+
+\paragraph{Cost on completed histories.}
+For each configuration we take the median of the paired ratios of grouped throughput to control throughput. We report the median across configurations, resampling those medians 5,000 times for a descriptive 95\% interval. \textit{[Measured]} Against recent, 28 configurations qualified and the ratio was 0.939 [0.918, 0.972]. Against spread, 18 qualified and the ratio was 1.039 [0.990, 1.077]. The two sets differ. On the first comparison, grouping traded about 6\% of throughput for a higher completion count across the full suite.
+
+\paragraph{Where grouped search still fails.}
+The two lifetime failures occurred under random order with one rotating cohort replaced. At 248 streams, both pressure histories requested 7.75~GiB. Grouped completed all 18 unsplit inputs but only one mixed input. Even a good starting point cannot join runs separated by live objects. In the 120 separate checks, 90 histories completed and all 30 rejected requests failed again at quiescence. The retry excludes a momentary busy lock as the sole explanation at that point. It does not distinguish a shortage of records from a shortage of usable runs.
+
 \subsection{Can one bit skip an expensive search?}\label{section:exclusiontest}
 Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. We therefore paired the original search with the exclusion test of Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
 

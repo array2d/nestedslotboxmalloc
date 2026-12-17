@@ -165,7 +165,7 @@ int main(int arguments, char **values) {
     head=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
     body=mmap(NULL,body_bytes,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
     assert(head!=MAP_FAILED && body!=MAP_FAILED);
-    assert(!nestedslotboxmalloc_initialize(head,bytes,body_bytes,NESTEDSLOTBOXMALLOC_SEPARATE));
+    assert(!nestedslotboxmalloc_initialize(head,bytes,body_bytes,NESTEDSLOTBOXMALLOC_SEPARATE,NESTEDSLOTBOXMALLOC_BIN_PACKING));
     tree=nestedslotboxmalloc_tree(head);
     unsigned count=schedule>=2 && schedule<=4 ? 18 : 17;
     for (unsigned i=0;i<count;++i) {

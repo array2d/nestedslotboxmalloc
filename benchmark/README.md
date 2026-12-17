@@ -8,6 +8,24 @@ Two distributions matter. The allocation trace counts a temporary tensor every t
 
 The [allocator selection guide](../README.md#choosing-an-allocator) groups designs by who can reuse free space. The [handoff test](cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs) varies the number of producers at a fixed size. The experiment below holds live demand constant and varies the size distribution.
 
+### Placement in new runs
+
+New runs use [grouped bin packing](../README.md#choose-a-placement-policy) without looking ahead at request sizes. The historical tables and the H024 workload at `915249b` used earlier search rules. Cluster reports identify the allocator header by its SHA-256 digest.
+
+We replayed 40 configurations on a Core i9-9900KF with 8 GiB usable Body and 659,456 bytes of Head. The controls used the same padded records as the new implementation. Recent shares one offset across sizes and updates it on both allocation and release. Spread advances one box on allocation. Grouped bin packing uses one offset per power-of-two range of slot counts and rewinds on release.
+
+**Complete histories, ordered by total completed ↓.** Each configuration has 18 paired runs. The 20 application-derived configurations vary shapes, occupancy, fanout or process count. The 16 controls vary object lifetime, order and release fraction. Four further cases request 7.625 or 7.75 GiB.
+
+| Search | Original traces / 360 | Controlled / 288 | High pressure / 72 | Total / 720 ↓ |
+|---|---:|---:|---:|---:|
+| Grouped bin packing | 360 | 286 | 49 | 695 |
+| Recent | 341 | 208 | 0 | 549 |
+| Spread | 175 | 211 | 0 | 386 |
+
+Across the 28 configurations where grouped and recent completed every trial, the median of the per-configuration median throughput ratios was 0.939. The higher completion rate came at a throughput cost. In the 7.75 GiB mixed case even grouped search completed only 1/18. See the [protocol](../doc/overleaf/sections/06-implementation.tex) and [results](../doc/overleaf/sections/07-evaluation.tex).
+
+On a Linux cluster worker with cgroup v1, use `python3 run.py tensorplacement A` from `benchmark/cluster`. The stage schedules 2,160 timing histories and 120 separate checks. The three configurations use the same Head budget and record stride. Join `runs.csv` and `tensorbudget.csv` by trial. Pair policies within the same pattern, stream count, fanout, worker count and block, checking `trace_digest`. A complete trial has `failed_request` equal to zero. Divide `released` by `wall_nanoseconds` in seconds. Compare rates only for configurations where both policies complete all 18 timed blocks. Our local run executed this matrix directly on Ubuntu without the cluster controller.
+
 ### A constant number of bytes with changing tensor shapes
 
 Run `python3 benchmark/fanout-selection/run.py shape-distribution` with the [fanout build dependencies](#reproduce-the-fanout-study). This deterministic Head-only test uses a single caller against an 8 GiB logical range and a 4 MiB record pool. It measures placement feasibility without mapping a Body or timing inference.
@@ -521,15 +539,15 @@ $$
 
 Here $P$ counts records, $S$ is the aligned record pool and $H_0$ is the fixed prefix from `nestedslotboxmalloc_metadata_size(0)`. For the block header $h$, try 2, 4 and 8 bytes in order. Select the first whose provisional capacity $\lfloor S/(D+2)\rfloor$ is below $2^{13}$, below $2^{29}$ or unrestricted, respectively. This follows `blocks_init` in blockmalloc 0.2.1. The signed index admits $2^{8d-1}$ records including index zero. The calculation covers the final dense tree with no pending reclamation.
 
-**Derived sizes for 64 slots, ordered by depth.** Head includes the 2,192-byte Linux prefix. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
+**Derived sizes for 64 slots, ordered by depth.** Head includes the current 4,240-byte Linux prefix. The archived trials below used the earlier layout. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
 
 | Depth ↑ | Logical Body | Records, 32-bit | Head, 32-bit | Head / Body | Records, 64-bit | Head, 64-bit | Head / Body |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 512 B | 1 | 2.523 KiB | 504.688% | 1 | 2.773 KiB | 554.688% |
-| 2 | 32 KiB | 3 | 3.273 KiB | 10.229% | 2 | 3.398 KiB | 10.620% |
-| 3 | 2 MiB | 193 | 74.898 KiB | 3.657% | 129 | 83.023 KiB | 4.054% |
-| 4 | 128 MiB | 12,353 | 4.573 MiB | 3.573% | 8,257 | 5.073 MiB | 3.963% |
-| 5 | 8 GiB | 790,593 | 292.542 MiB | 3.571% | 528,449 | 324.558 MiB | 3.962% |
+| 1 | 512 B | 1 | 4.523 KiB | 904.688% | 1 | 4.773 KiB | 954.688% |
+| 2 | 32 KiB | 3 | 5.273 KiB | 16.479% | 2 | 5.398 KiB | 16.870% |
+| 3 | 2 MiB | 193 | 76.898 KiB | 3.755% | 129 | 85.023 KiB | 4.152% |
+| 4 | 128 MiB | 12,353 | 4.575 MiB | 3.574% | 8,257 | 5.075 MiB | 3.965% |
+| 5 | 8 GiB | 790,593 | 292.544 MiB | 3.571% | 528,449 | 324.560 MiB | 3.962% |
 | 6 | 512 GiB | 50,597,953 | 18.284 GiB | 3.571% | 33,820,737 | 20.285 GiB | 3.962% |
 | 7 | 32 TiB | 3,238,268,993 | Index limit | — | 2,164,527,169 | 1.276 TiB | 3.986% |
 | 8 | 2 PiB | 207,249,215,553 | Index limit | — | 138,529,738,817 | 81.643 TiB | 3.986% |

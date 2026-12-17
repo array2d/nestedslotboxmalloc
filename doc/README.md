@@ -41,7 +41,11 @@ A new leaf allocates from the high end, leaving a single free interval at the lo
 
 ## What an operation locks
 
-Each operation borrows one of 32 shared access records. The most recent offset guides searches at every level. A separate offset protects the current path. Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
+Each operation borrows one of 32 shared access records. The record stores a protected offset for safe traversal and a separate set of search offsets for [placement](../README.md#choose-a-placement-policy). With bin packing, the group for $m$ rounded slots is $\lfloor\log_2 m\rfloor$. Its offset becomes the location of the last successful allocation in that group. When an object at offset $x$ is released, each starting offset $h$ in this record becomes $\min(h,x)$. Other records are untouched. Spread uses just the first offset and advances it to the next box on allocation, resetting it to $x$ on release.
+
+Search offsets contain no pointers and grant no reservations. Every candidate must still pass the normal entrance and locked run checks. The protected offset alone participates in reclamation. At 64 slots in our Linux build, each access record has a 128-byte stride and the fixed Head prefix is 4,240 bytes. Call `nestedslotboxmalloc_metadata_size(0)` for the actual build.
+
+Before descending into a different child, the worker publishes an offset inside it and checks that the entrance is still open. The worker follows existing links without locking ancestors. If all access records are busy, the caller waits.
 
 Allocation tries another candidate when a box is busy, including when it needs a parent slot for a new child. It rechecks the selected run under the box lock. A failed search retries before reporting exhaustion. It keeps searching if a candidate was busy or if the sum of completed changes across access records has changed since the previous pass. A release or capacity query waits for the unique box containing its object. The node pool has a separate mutex. [blockmalloc lock operations](https://github.com/array2d/blockmalloc/blob/v0.2.1/include/blockmalloc/lock.h) implement the shared mutexes, packed slot locks and wait loop. Nested Slot Boxes selects the record and box, publishes protected offsets and decides when an empty box can be detached.
 

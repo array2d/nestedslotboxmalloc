@@ -136,7 +136,7 @@ int main(int arguments, char **values) {
     head = shared(bytes);
     state = shared(sizeof(*state));
     body = shared(budget);
-    assert(!nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE));
+    assert(!nestedslotboxmalloc_initialize(head, bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING));
     if (span > budget) assert(nestedslotboxmalloc_allocate(head, span - budget) == budget);
     assert(head->node_pool.capacity == capacity + 1);
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);

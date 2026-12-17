@@ -44,7 +44,7 @@ def check_tensor(case, row, cache):
     require([values[k] for k in ('workers', 'body_mebibytes', 'live_bytes', 'objects', 'phases')] ==
             [workers, size * 1024, groups << 25, objects, phases])
     if case[0] == 'tensorbudget':
-        name, budget = case[3].split('.')
+        name, budget = case[3].split('.')[:2]
         total = values['metadata_bytes']
         available = values['record_bytes']
         capacity = values['record_capacity']
@@ -80,8 +80,8 @@ def check_tensor(case, row, cache):
 
 
 def tensor_report(samples, stage):
-    clock = 'wall_nanoseconds' if stage == 'tensorlevels' else 'elapsed_nanoseconds'
-    gaps = '保留阶段间隔。' if stage == 'tensorlevels' else '去除阶段间隔。'
+    clock = 'wall_nanoseconds' if stage in ('tensorlevels', 'tensorplacement') else 'elapsed_nanoseconds'
+    gaps = '保留阶段间隔。' if clock == 'wall_nanoseconds' else '去除阶段间隔。'
     lines = ['## 多进程张量分配回放', '',
              '每行是一个配置。按容量、轨迹、占用、进程和交接方式分组，组内按完整计时批次数和吞吐中位数降序。'
              f'吞吐单位为每秒申请释放对数，含初填和清空，{gaps}'
@@ -90,7 +90,7 @@ def tensor_report(samples, stage):
              '|可用 GiB|轨迹|目标 MiB|进程|交接|配置|校验|计时完成 ↓|对数每秒 ↓|旧字节覆盖|申请第 99 百分位 ns|释放第 99 百分位 ns|',
              '|---:|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|']
     entries = []
-    trials = {'tensor': 5, 'tensorlarge': 1, 'tensorbudget': 5, 'tensorlevels': 10}[stage]
+    trials = {'tensor': 5, 'tensorlarge': 1, 'tensorbudget': 5, 'tensorlevels': 10, 'tensorplacement': 18}[stage]
     for key, modes in samples.items():
         audit, timing, latency = (modes[m] for m in ('audit', 'time', 'latency'))
         rates = [r['released'] * 1e9 / r[clock] for r in timing if not r['failed_request']]
@@ -110,15 +110,15 @@ def tensor_report(samples, stage):
 def inspect(folder):
     require(not folder.is_symlink())
     settings=json.loads((folder/'environment.json').read_text())
-    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
+    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_header_sha256 blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
     stage=settings['stage']
     require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.tensor_stages,*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest(stage))
-    require(settings['allocator_commit']==run.allocator_commit)
+    require(settings['allocator_header_sha256']==run.allocator_header_sha256)
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
     require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
-    processors=16 if stage=='tensor' else 8
+    processors=16 if stage in ('tensor','tensorplacement') else 8
     require(settings['cpu_quota'] is None or settings['cpu_quota']>=processors)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
     require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=processors and settings['representative_processors']==processors)

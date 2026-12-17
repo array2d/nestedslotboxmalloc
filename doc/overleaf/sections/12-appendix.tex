@@ -46,7 +46,7 @@ At 32~MiB median times over eight runs were 98.85~ms (native slabs), 99.44 (Cxla
 
 \textit{[Measured]} Each of $64^3$ logical eight-byte units represents eight tokens (Equation~\eqref{equation:span}). We reserve $[188416,262144)$, $[2112,4096)$ and $[45,64)$ in order, concatenate the remaining ranges from device offset zero in ascending order and retain logical offsets for release.
 
-\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two leaf records (Equation~\eqref{equation:records}). Including the root, $1+46(1+2)=139$ records bound Head storage at $2{,}192+8\lceil139(384+2)/8\rceil=55{,}848$ bytes.
+\textit{[Derived]} Each of 46 remaining root slots needs at most one level-two record and two leaf records (Equation~\eqref{equation:records}). Including the root, $1+46(1+2)=139$ records bound Head storage in that experiment at $2{,}192+8\lceil139(384+2)/8\rceil=55{,}848$ bytes. With the current Linux prefix the same record bound gives 57,896 bytes.
 
 \begin{table}[t]
 \caption{Boxes beat all single-lock indexes at eight processes but trailed 16 bitmaps. \textit{[Measured]} Medians from separate tests. M1 and M8 count millions of index updates/s at one and eight processes, sorted by M8 descending. Hit gives hit rate (\%). Disk counts verified replacements/s. Dashes mean untested.}
@@ -245,6 +245,24 @@ U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
 \end{equation}
 We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
 
+\begin{table*}[t]
+\caption{Nested Slot Boxes had the lowest median mixed refill time, while Boost sequential fit covered the fewest payload pages. \textit{[Measured]} Six-allocator series, random survivors, seeds 301--312. Rows follow $T$ ascending. Brackets give the inclusive lower and upper quartiles. Page coverage is $U_8$ from Equation~\eqref{equation:union}.}
+\label{table:six}
+\centering\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Allocator & $T$ (ns/object) & Quartiles (ns/object) & $T_v$ (ns/object) & $U_8$ (MiB)\\
+\midrule
+Nested Slot Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
+Cxlalloc & 376.54 & [297.72, 647.97] & 501.36 & 43.39\\
+Boost tree best fit & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
+Binary buddy & 468.11 & [362.31, 827.21] & 588.00 & 9.47\\
+Lightning & 761.13 & [732.38, 842.67] & 871.63 & 14.81\\
+Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
 \paragraph{Time per replacement.}
 For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
 \begin{equation}\label{equation:time}
@@ -273,24 +291,6 @@ We report medians with inclusive quartiles or ranges. Paired savings are the med
 \textit{[Measured]} At 128~MiB, Cxlalloc started below boxes in random peak charge (Figure~\ref{figure:charge}). By refill eight, random retention exceeded prefix by 28.96~MiB for Cxlalloc and 5.13~MiB for boxes. Median random peaks in the two series (MiB) were 10.64 and 10.63 for Boost sequential fit, 10.92 and 10.93 for Boost tree best fit, 17.29 and 17.35 for boxes, 20.52 and 20.28 for buddy, 47.81 and 48.00 for Lightning and 48.08 and 48.07 for Cxlalloc.
 
 \subsection{The cost of the first write after handoff}
-
-\begin{table*}[t]
-\caption{Nested Slot Boxes had the lowest median mixed refill time, while Boost sequential fit covered the fewest payload pages. \textit{[Measured]} Six-allocator series, random survivors, seeds 301--312. Rows follow $T$ ascending. Brackets give the inclusive lower and upper quartiles. Page coverage is $U_8$ from Equation~\eqref{equation:union}.}
-\label{table:six}
-\centering\small
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-Allocator & $T$ (ns/object) & Quartiles (ns/object) & $T_v$ (ns/object) & $U_8$ (MiB)\\
-\midrule
-Nested Slot Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
-Cxlalloc & 376.54 & [297.72, 647.97] & 501.36 & 43.39\\
-Boost tree best fit & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
-Binary buddy & 468.11 & [362.31, 827.21] & 588.00 & 9.47\\
-Lightning & 761.13 & [732.38, 842.67] & 871.63 & 14.81\\
-Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
-\bottomrule
-\end{tabular}
-\end{table*}
 
 \textit{[Measured]} Boxes beat Cxlalloc in 10 of 12 mixed pairs with overlapping quartiles (Table~\ref{table:six}) and led all three single-size random workloads by median refill time.
 

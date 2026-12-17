@@ -27,7 +27,7 @@ int main() {
     uint8_t *meta = malloc(META_SIZE);
     uint8_t *data = malloc(DATA_SIZE);
     memset(meta, 0, META_SIZE);
-    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) {
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0) {
         printf("FAIL: init\n"); return 1;
     }
 
