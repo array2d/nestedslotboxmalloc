@@ -53,8 +53,8 @@ def check_tensor(case, row, cache):
         expected = (size << 11) * 40 + 4096
         if name.startswith('slots'):
             require(0 < total - available < 65536)
-            if budget == 'matched':
-                require(total == expected)
+            if budget in ('matched', 'double'):
+                require(total == expected * (2 if budget == 'double' else 1))
             else:
                 require(available == int(budget.removeprefix('pool')) << 20)
             width = int(name[5:]) * 6
@@ -62,7 +62,10 @@ def check_tensor(case, row, cache):
             require(1 <= final <= peak <= capacity == available // (width + header))
         else:
             divisor = {'matched': 1, 'wide': 8, 'coarse': 64}[budget]
-            require(total == (expected - 4096) // divisor + 4096 and available == capacity == peak == final == 0)
+            partitions = int(name.removeprefix('summary').removeprefix('flat'))
+            word_bytes = 40 if name.startswith('summary') else 16
+            require(total == (size << 11) * word_bytes // divisor + partitions * 64)
+            require(available == capacity == peak == final == 0)
     completed = values['completed_phases']
     failure = values['failed_request']
     require((not failure and completed == phases) or (0 <= completed < phases and failure in requested[completed]))
@@ -77,18 +80,20 @@ def check_tensor(case, row, cache):
 
 
 def tensor_report(samples, stage):
+    clock = 'wall_nanoseconds' if stage == 'tensorlevels' else 'elapsed_nanoseconds'
+    gaps = '保留阶段间隔。' if stage == 'tensorlevels' else '去除阶段间隔。'
     lines = ['## 多进程张量分配回放', '',
              '每行是一个配置。按容量、轨迹、占用、进程和交接方式分组，组内按完整计时批次数和吞吐中位数降序。'
-             '吞吐单位为每秒申请释放对数，含初填和清空，去除阶段间隔。'
+             f'吞吐单位为每秒申请释放对数，含初填和清空，{gaps}'
              '旧字节覆盖为校验批中各轮新请求与上轮刚释放区间的交集占比。'
              '只有完整通过对应模式的所有批次才报告该项。容量拒绝保留在分母中。', '',
              '|可用 GiB|轨迹|目标 MiB|进程|交接|配置|校验|计时完成 ↓|对数每秒 ↓|旧字节覆盖|申请第 99 百分位 ns|释放第 99 百分位 ns|',
              '|---:|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|']
     entries = []
-    trials = 1 if stage == 'tensorlarge' else 5
+    trials = {'tensor': 5, 'tensorlarge': 1, 'tensorbudget': 5, 'tensorlevels': 10}[stage]
     for key, modes in samples.items():
         audit, timing, latency = (modes[m] for m in ('audit', 'time', 'latency'))
-        rates = [r['released'] * 1e9 / r['elapsed_nanoseconds'] for r in timing if not r['failed_request']]
+        rates = [r['released'] * 1e9 / r[clock] for r in timing if not r['failed_request']]
         rate = round(median(rates)) if len(rates) == trials else 0
         valid = bool(audit and not audit[0]['failed_request'])
         reuse = f"{audit[0]['reused_bytes'] / audit[0]['replaced_bytes']:.2%}" if valid else '—'
@@ -320,6 +325,11 @@ def inspect(folder):
                 'matched 固定数据区和索引总字节。摘要位图的 matched、wide、coarse 单位依次为 8、64、512 KiB。'
                 '后两者索引更小，申请向上取整。pool4、pool8、pool16 仅按原初填轨迹独立校验，数字为记录池 MiB。'
                 '计时和延迟使用新种子。拒绝时 final_records 为停稳后重试前的记录占用。','']
+    if stage=='tensorlevels':
+        lines+=['## 跨层与等分区对照','',
+                '每流保留 32 MiB。unsplit、onepair、twopairs 每流八个对象，其中小于 512 KiB 的对象对分别有零、一、两对。'
+                'flat 直接搜索空闲位，summary 维护区间摘要。wide 和 coarse 的粒度分别是 64 和 512 KiB。'
+                'double 将 256 槽的管理区加倍，仅用于诊断。每组十次计时，容量拒绝保留。','']
     if tensor_samples:lines+=tensor_report(tensor_samples,stage)
     if stage=='reclamation':
         lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']

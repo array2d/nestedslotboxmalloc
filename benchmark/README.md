@@ -141,6 +141,22 @@ Each matched run compares 64, 128 and 256 slots with the bitmap. Two additional 
 
 Run `python3 run.py tensorbudget A` from the cluster directory on node A, substituting B on the second node. Each node executes 531 cases. Report success counts separately from rates and keep the larger-bitmap-unit results separate from the equal-index comparison.
 
+### Holding the placement boundaries fixed
+
+Run `python3 run.py tensorlevels A` from the same directory and repeat on B. Each host schedules 2,486 cases. The stage reuses the tensorbudget output columns. Use `wall_nanoseconds` for throughput, including synchronization. Report the median only for ten complete timing trials (blocks 201–210). Retain the completion count for every setting. Block 200 audits contents. Separate latency trials use blocks 201–203 at 8 and 64 GiB. The two hosts reuse inputs.
+
+For a 256-slot box with 512 KiB slots, the occupancy mask spans four 64-bit words and the box spans 128 MiB. The direct bitmap scans the same four words starting from a cursor. The directory bitmap also maintains free-run summaries. Each uses 64, 512 or 4,096 partitions for an 8, 64 or 512 GiB pool respectively. The original 64-partition directories remain in the comparison. A second set of direct and directory bitmaps uses 64 KiB units. Report actual index sizes separately. The doubled Head is a capacity intervention only.
+
+The mixed history uses fresh seeds. Three additional histories keep the same stream order, lifetimes, object identifiers, eight objects per stream and 32 MiB of live requests per stream after refill. Each stream begins with two triples followed by a pair. A triple starts as three 512 KiB objects. Splitting it replaces those objects with $64r$, $64(8-r)$ and 1,024 KiB, drawing $r$ uniformly from 1 through 7. The last pair splits 29 MiB at a uniformly drawn internal multiple of 512 KiB. Every history consumes the same random draws. With 256 slots, all requested lengths fit exactly at their selected levels.
+
+| History | Split triples per stream ↑ | Objects below 512 KiB | Minimum extra child boxes per stream at 256 slots |
+| --- | ---: | ---: | ---: |
+| unsplit | 0 | 0 | 0 |
+| onepair | 1 | 2 | 1 |
+| twopairs | 2 | 4 | 2 |
+
+For an 8 GiB usable pool, $g$ streams and $p$ split triples per stream, a full refill requires at least $1+\lceil g/4\rceil+pg$ records. The root reserves the excess span. Each 128 MiB box holds at most four streams by volume, and the smaller objects jointly need at least $pg$ children. The matched Head holds 427 records. With two splits, 189 streams already need 427 and 190 need 429. The test also includes both 50% and 75% demand and a 238-stream mixed control. A passing bound does not imply a placement history will succeed.
+
 ### Eight workers with handoff
 
 Median millions of completed allocation and release pairs per second across seven trials, with inclusive quartiles in brackets. The first five rates sum the active step spans. The last two include the gaps between steps on the same wide runs. Rows follow decreasing decoder median within each group. **F** means allocation failure, **X** abnormal exit and **U** unsupported size. A single failed run, including verification or a latency trial, disqualifies the rate.

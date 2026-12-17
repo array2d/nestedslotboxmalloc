@@ -4,7 +4,7 @@ extern "C" {
 
 struct Allocator {
 #if defined(TENSOR_MATCHED_BUDGET)
-    size_t bytes = (arena_bytes >> 19) * 40 + 4096;
+    size_t bytes = TENSOR_MATCHED_BUDGET * ((arena_bytes >> 19) * 40 + 4096);
 #elif defined(TENSOR_RECORD_MEBIBYTES)
     size_t bytes = nestedslotboxmalloc_metadata_size(size_t{TENSOR_RECORD_MEBIBYTES} << 20);
 #else

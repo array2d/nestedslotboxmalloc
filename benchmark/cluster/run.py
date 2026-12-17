@@ -30,7 +30,10 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
-tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget')
+tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels')
+tensor_split_counts = {'unsplit': 0, 'onepair': 1, 'twopairs': 2}
+tensor_matched = ['slots64.matched', 'slots128.matched', 'slots256.matched',
+                  'summary64.matched', 'summary64.wide', 'summary64.coarse']
 columns['tensor'] = ('workers body_mebibytes live_bytes objects phases trace_digest completed_phases '
                      'replaced_bytes reused_bytes quiet_retry elapsed_nanoseconds wall_nanoseconds '
                      'released failed_request allocation_percentile_99 release_percentile_99')
@@ -44,32 +47,43 @@ tensor_sizes = tuple(2 * layers * heads * dimension * 2 * 128 for layers, heads,
                      ((24, 2, 64), (28, 2, 128), (28, 4, 128), (48, 8, 128)))
 
 
-def tensor_budget_plan():
+def tensor_budget_plan(studies, order, audit, timing):
     result = []
-    generator = random.Random(58023)
-    matched = ['slots64.matched', 'slots128.matched', 'slots256.matched',
-               'summary64.matched', 'summary64.wide', 'summary64.coarse']
-    controls = [f'slots{width}.pool{amount}' for width in (64, 128, 256) for amount in (4, 8, 16)]
-    for size, populations in ((8, (128, 192, 230, 232, 234, 236, 238, 240)), (64, (1536,)), (512, (12288,))):
-        for groups in populations:
-            for mode, blocks in [('audit', (1,)), ('time', range(101, 106)), ('latency', range(101, 104))]:
-                if size == 512 and mode == 'latency':
-                    continue
-                for block in blocks:
-                    names = matched + (controls if size == 512 and mode == 'audit' else [])
-                    cases = [('tensorbudget', block, f'mixed-{size}-{groups}-8-rotate-{mode}', name,
-                              'mixed', size, groups, 8, 'rotate', mode) for name in names]
-                    generator.shuffle(cases)
-                    result.extend(cases)
+    generator = random.Random(order)
+    for size, pattern, groups, names, controls in studies:
+        for mode, blocks in [('audit', (audit,)), ('time', timing), ('latency', timing[:3])]:
+            if size == 512 and mode == 'latency':
+                continue
+            for block in blocks:
+                configurations = names + controls if mode == 'audit' else names
+                cases = [('tensorbudget', block, f'{pattern}-{size}-{groups}-8-rotate-{mode}', name,
+                          pattern, size, groups, 8, 'rotate', mode) for name in configurations]
+                generator.shuffle(cases)
+                result.extend(cases)
     return result
 
 
 def tensor_plan(stage):
+    studies = []
     if stage == 'tensorbudget':
-        return tensor_budget_plan()
+        controls = [f'slots{width}.pool{amount}' for width in (64, 128, 256) for amount in (4, 8, 16)]
+        for size, populations in ((8, (128, 192, 230, 232, 234, 236, 238, 240)), (64, (1536,)), (512, (12288,))):
+            for groups in populations:
+                studies.append((size, 'mixed', groups, tensor_matched, controls if size == 512 else []))
+        return tensor_budget_plan(studies, 58023, 1, range(101, 106))
+    if stage == 'tensorlevels':
+        for size in (8, 64, 512):
+            names = tensor_matched + ['slots256.double', f'flat{size * 8}.coarse', f'flat{size * 8}.wide']
+            if size > 8:
+                names += [f'summary{size * 8}.{grain}' for grain in ('wide', 'coarse')]
+            targets = [(pattern, size * 24) for pattern in ('mixed', *tensor_split_counts)]
+            if size == 8:
+                targets += [(pattern, 128) for pattern in ('mixed', *tensor_split_counts)]
+                targets += [('twopairs', 189), ('twopairs', 190), ('mixed', 238)]
+            studies.extend((size, pattern, groups, names, []) for pattern, groups in targets)
+        return tensor_budget_plan(studies, 58024, 200, range(201, 211))
     comparisons = ['trees1', 'trees64', 'sequential', 'flat', 'flat64', 'summary', 'summary64']
     configurations = [f'slots{width}' for width in widths] + comparisons
-    studies = []
     if stage == 'tensor':
         for pattern in ('steady', 'shifted', 'smallfirst', 'largefirst', 'cache', 'mixed'):
             for groups in (128, 192, 230, 240):
@@ -96,6 +110,14 @@ def tensor_plan(stage):
 
 
 def tensor_group(pattern, index, epoch, generator):
+    if pattern in tensor_split_counts:
+        units = []
+        for triple in range(2):
+            split = generator.randint(1, 7)
+            units.extend((split, 8 - split, 16) if triple < tensor_split_counts[pattern] else (8, 8, 8))
+        first = generator.randint(1, 57)
+        units.extend((first * 8, (58 - first) * 8))
+        return [count * 65536 for count in units]
     if pattern in ('steady', 'shifted'):
         delta = int(pattern == 'shifted' and epoch > 0)
         return [(2048 + change) * 4096 * 2 for change in (-delta, delta)]
@@ -122,7 +144,7 @@ def tensor_trace(pattern, groups, block):
     for epoch in range(rounds + 2):
         for index in range(groups):
             if 0 < epoch <= rounds:
-                if pattern == 'mixed' and index % 2 == 0 and (index // 2 + epoch) % 2:
+                if (pattern == 'mixed' or pattern in tensor_split_counts) and index % 2 == 0 and (index // 2 + epoch) % 2:
                     continue
                 if pattern in ('steady', 'shifted') and index // 16 % rounds != epoch - 1:
                     continue
@@ -168,8 +190,8 @@ def build_tensor(name, temporary):
     if budget:
         flags.append('-DTENSOR_BUDGET')
     if name.startswith('slots'):
-        if budget == 'matched':
-            flags.append('-DTENSOR_MATCHED_BUDGET')
+        if budget in ('matched', 'double'):
+            flags.append(f'-DTENSOR_MATCHED_BUDGET={2 if budget == "double" else 1}')
         elif budget:
             flags.append('-DTENSOR_RECORD_MEBIBYTES=' + str(int(budget.removeprefix('pool'))))
         adapter /= 'nestedslotboxmalloc'
@@ -183,10 +205,10 @@ def build_tensor(name, temporary):
     elif name == 'sequential':
         adapter /= 'boost-sequential-fit'
         flags.append('-DTENSOR_BOOST')
-    elif name in ('flat', 'flat64', 'summary', 'summary64', 'cacheflat', 'cacheflat64', 'cachesummary', 'cachesummary64'):
+    elif bitmap := re.fullmatch(r'(cache)?(flat|summary)(64|512|4096)?', name):
         adapter = Path('../fanout-selection/flat-bitmap')
         unit = 524288 if name.startswith('cache') or budget == 'coarse' else 65536 if budget == 'wide' else 8192
-        flags += ['-DBITMAP_REGIONS=' + ('64' if name.endswith('64') else '1'),
+        flags += ['-DBITMAP_REGIONS=' + (bitmap[3] or '1'),
                   '-DBITMAP_UNIT_BYTES=' + str(unit)]
         if 'summary' in name:
             flags.append('-DBITMAP_SUMMARY')

@@ -144,7 +144,10 @@ int main(int count, char **arguments) {
                     *budget = {pool.bytes, pool.bytes - nestedslotboxmalloc_metadata_size(0),
                                record_capacity(pool.head), record_peak(pool.head), record_usage(pool.head)};
 #else
-                    budget->bytes = pool.words * (16 + 2 * sizeof(Allocator::Run)) + BITMAP_REGIONS * sizeof(Allocator::Region);
+                    budget->bytes = pool.words * 16 + BITMAP_REGIONS * sizeof(Allocator::Region);
+#ifdef BITMAP_SUMMARY
+                    budget->bytes += pool.words * 2 * sizeof(Allocator::Run);
+#endif
 #endif
                 }
 #endif
