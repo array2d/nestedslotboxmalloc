@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
     stage=settings['stage']
-    require(stage in ('smoke','diagnose','regions','supplement','sustained','search') and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search') and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
@@ -74,6 +74,10 @@ def inspect(folder):
         if int(entry['throttled_periods']) or int(entry['throttled_microseconds']):throttled+=1
         if entry['status']!='success' or deaths:
             complete=False
+            continue
+        if kind=='reclamation':
+            require(len(rows)==1 and int(rows[0]['schedule'])==arguments[0])
+            require(int(rows[0]['retired_record'])>0 and rows[0]['survivors']=='16' and rows[0]['final_records']=='1')
             continue
         if kind=='regions':
             measured,target,rounds=arguments[-3:]
@@ -145,6 +149,12 @@ def inspect(folder):
            f'cgroup v1 在测量窗口内记录了 {limit_hits} 次内存触限。'+observation,'',
            '执行矩阵完整。' if complete else '**执行矩阵不完整，仅用于诊断。**','',
            '源码清单 SHA-256 为 '+settings['manifest']+'。','']
+    if stage=='reclamation':
+        lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']
+        labels=['兄弟入口关闭后改用旧记录','兄弟入口以不同记录重开','同组两叶先左后右','同组两叶先右后左','同组两叶同时放行','扫描快照后注册','已注册但尚未发布保护','扫描命中已发布保护']
+        successes=Counter(r['workload'] for r in ledger if r['status']=='success')
+        for index,label in enumerate(labels):
+            lines.append(f'|{index}|{label}|{successes["schedule"+str(index)]}/24|')
     if groups:
         lines+=['## 进程内与跨进程的分配结果','','按负载、进程数、槽数递增排列。失败类型描述工作进程停稳后的状态。','',
                 '|负载|进程|槽数|完成|静止重试成功|连续区间不足|放开一条记录成功|待解释|','|---|---:|---:|---:|---:|---:|---:|---:|']

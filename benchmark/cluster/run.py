@@ -19,6 +19,7 @@ from uuid import uuid4
 directory = Path(__file__).resolve().parent
 widths = (16, 32, 64, 128, 256, 512, 1024)
 columns = {
+    'reclamation':'schedule retired_record survivors final_records',
     'serialized':'width chunk completed_epochs step request charge free_bytes largest_aligned_box_gap used_records peak_records records descending_fit ascending_fit one_extra_record_accepts',
     'address':'logical_gibibytes span objects target_bytes failed_epoch completed request used_records peak_records records',
     'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
@@ -26,6 +27,9 @@ columns = {
 }
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
 def plan(stage):
+    if stage=='reclamation':
+        return [('reclamation',block,f'schedule{schedule}',64,schedule)
+                for block in range(1,25) for schedule in range(8)]
     if stage=='smoke':
         return [('concurrent',0,'smoke',width,8,2048,2,1,0) for width in widths]+[('address',0,'logical',64)]
     if stage=='diagnose':
@@ -171,6 +175,17 @@ def experimental_header(temporary,policy,counted):
         nonlocal source
         if source.count(anchor)!=1:raise ValueError('allocator source changed')
         source=source.replace(anchor,replacement)
+    if policy=='reclamation':
+        anchor='    unsigned attempt = 0;\n    while (!blockmalloc_mutex_try_lock'
+        change(anchor,'    group = actor;\n'+anchor)
+        anchor='    if (parent->level == 2 &&\n        atomic_load_explicit(&parent->leaf_prefix[slot]'
+        change(anchor,'    if (actor == 1 && schedule < 2 && parent->level == 2 && slot == 16 && preferred != slot) rendezvous();\n'+anchor)
+        anchor='        empty = nestedslotboxmalloc_detach_child(context, box, slot);'
+        change(anchor,'        if (actor && schedule >= 2 && schedule <= 4 && box->level == 2) rendezvous();\n'+anchor)
+        anchor='    uint32_t readers = atomic_load_explicit(&context->head->registered_accesses, memory_order_seq_cst);'
+        change(anchor,anchor+'\n    if (actor == 1 && (schedule == 5 || schedule == 6)) rendezvous();')
+        anchor='            if (position - base >= width) break;'
+        change(anchor,anchor+'\n            if (actor == 1 && schedule == 7 && reader == &context->head->access[2]) rendezvous();')
     if policy=='scan':
         change('uint8_t minimum = nestedslotboxmalloc_prefix_groups(usage.multiple);','uint8_t minimum = 0;')
     if policy=='order':
@@ -218,6 +233,9 @@ def build(case, temporary):
                         '-c','records.c','-o',record],check=True,timeout=90)
         subprocess.run(['g++','-pthread',driver,record,'-o',executable],check=True,timeout=30)
     else:
+        if kind=='reclamation':
+            experimental_header(temporary,kind,False)
+            flags.insert(0,'-I'+str(temporary))
         subprocess.run(['gcc','-std=c11','-D_DARWIN_C_SOURCE',*flags,f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}',
                         kind+'.c','-o',executable],check=True,timeout=90)
     return executable
@@ -238,14 +256,14 @@ def execute(command,limit):
         return status, list(csv.reader(output.read().decode().splitlines()))
 
 def manifest():
-    paths=['run.py','accept.py','regions.cpp','records.c','concurrent.c','placement.h','address.c','serialized.c',
+    paths=['run.py','accept.py','reclamation.c','regions.cpp','records.c','concurrent.c','placement.h','address.c','serialized.c',
            '../../include/nestedslotboxmalloc/nestedslotboxmalloc.h','../../../blockmalloc/include/blockmalloc/blockmalloc.h',
            '../../../blockmalloc/include/blockmalloc/lock.h']
     return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement','sustained','search'))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search'))
     parser.add_argument('node',choices=('A','B','C'))
     args=parser.parse_args()
     os.chdir(directory)
