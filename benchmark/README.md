@@ -26,6 +26,8 @@ Across the 28 configurations where grouped and recent completed every trial, the
 
 On a Linux cluster worker with cgroup v1, use `python3 run.py tensorplacement A` from `benchmark/cluster`. The stage schedules 2,160 timing histories and 120 separate checks. The three configurations use the same Head budget and record stride. Join `runs.csv` and `tensorbudget.csv` by trial. Pair policies within the same pattern, stream count, fanout, worker count and block, checking `trace_digest`. A complete trial has `failed_request` equal to zero. Divide `released` by `wall_nanoseconds` in seconds. Compare rates only for configurations where both policies complete all 18 timed blocks. Our local run executed this matrix directly on Ubuntu without the cluster controller.
 
+Use `python3 run.py tensorpressure A` for paired payload checks on the same input. Four shared allocators replay ten seeds at each of 75%, 87.5%, 93.75% and 96.875% requested occupancy in 8 GiB. Each seed runs once for timing and once with payload checks, giving 320 invocations per host. The report counts a pair only when both runs finish. It reports throughput only for ten complete pairs. The trace fixes the requests and their worker assignments. The operating system can interleave them differently in each run.
+
 ### A constant number of bytes with changing tensor shapes
 
 Run `python3 benchmark/fanout-selection/run.py shape-distribution` with the [fanout build dependencies](#reproduce-the-fanout-study). This deterministic Head-only test uses a single caller against an 8 GiB logical range and a 4 MiB record pool. It measures placement feasibility without mapping a Body or timing inference.

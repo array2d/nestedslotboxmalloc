@@ -30,7 +30,7 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
-tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement')
+tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement', 'tensorpressure')
 tensor_split_counts = {'unsplit': 0, 'onepair': 1, 'twopairs': 2}
 tensor_matched = ['slots64.matched', 'slots128.matched', 'slots256.matched',
                   'summary64.matched', 'summary64.wide', 'summary64.coarse']
@@ -89,6 +89,17 @@ def tensor_placement_plan():
 
 
 def tensor_plan(stage):
+    if stage == 'tensorpressure':
+        generator = random.Random(5801501)
+        models = ['slots256.matched', 'flat64.coarse', 'summary64.matched', 'summary64.wide']
+        cases = []
+        for block in (*range(1301, 1309), 1325, 1326):
+            for groups in generator.sample((192, 224, 240, 248), 4):
+                for mode in generator.sample(('time', 'audit'), 2):
+                    for name in generator.sample(models, len(models)):
+                        cases.append(('tensorbudget', block, f'mixed-8-{groups}-8-rotate-{mode}',
+                                      name, 'mixed', 8, groups, 8, 'rotate', mode))
+        return cases
     if stage == 'tensorplacement':
         return tensor_placement_plan()
     studies = []

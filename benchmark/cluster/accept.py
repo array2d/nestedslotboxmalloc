@@ -79,7 +79,26 @@ def check_tensor(case, row, cache):
     return values
 
 
+def pressure_report(samples):
+    lines = ['## 同种子混合张量复验', '',
+             '每组十个种子。两种模式独立执行，配对要求相同种子的计时和载荷校验均完成。'
+             '按目标占用升序，组内按配对完成数、完整吞吐降序。吞吐保留阶段等待，只统计十对全部完成的配置。', '',
+             '|目标 MiB|配置|配对完成 ↓|计时完成|校验完成|百万对每秒 ↓|',
+             '|---:|---|---:|---:|---:|---:|']
+    entries = []
+    for (_, _, target, _, _, name), modes in samples.items():
+        timing, audit = ({row['block']: row for row in modes[mode] if not row['failed_request']}
+                         for mode in ('time', 'audit'))
+        paired = len(timing.keys() & audit.keys())
+        rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing.values()) if paired == 10 else 0
+        entries.append(((target, -paired, -rate, name),
+                        [target, name, f'{paired}/10', f'{len(timing)}/10', f'{len(audit)}/10', f'{rate:.3f}' if rate else '—']))
+    return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
+
+
 def tensor_report(samples, stage):
+    if stage == 'tensorpressure':
+        return pressure_report(samples)
     clock = 'wall_nanoseconds' if stage in ('tensorlevels', 'tensorplacement') else 'elapsed_nanoseconds'
     gaps = '保留阶段间隔。' if clock == 'wall_nanoseconds' else '去除阶段间隔。'
     lines = ['## 多进程张量分配回放', '',
@@ -178,6 +197,7 @@ def inspect(folder):
             require(len(rows)==1)
             pattern,size,groups_count,workers,assignment,mode=arguments
             values=check_tensor(schedule[number-1],rows[0],tensor_inputs)
+            values['block']=block
             tensor_samples[(size,pattern,groups_count*32,workers,assignment,configuration)][mode].append(values)
             if int(entry['memory_limit_hits']):complete=False
             continue
