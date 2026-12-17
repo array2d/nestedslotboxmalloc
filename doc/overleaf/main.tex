@@ -13,9 +13,9 @@
 
 \begin{abstract}
 How should a shared allocator choose its tree width when it cannot move live objects? Nested Slot Boxes uses the same slots for objects and child boxes. This choice couples path length, bitmap search and the records needed to represent a live set.
-With 64 slots, 32-bit indices and a 4~MiB record pool, we prove and attain a limit of 229,376 live 504-byte objects in a 128~MiB range. One more would require 10,811 records where only 10,810 fit.
-Even feasible widths can reverse order. On two hosts, testing seven widths selected 128 slots for rotating requests. Across hosts it delivered $1.510$--$1.555\times$ the paired throughput of a separately tuned partitioned tree. Under fixed 600-byte requests it delivered only one third of the throughput of 64 slots.
-A separate database replay isolates a limit on reuse. A successor recovered all 2,578 selected positions only when we both restored their free status and transferred allocation rights to their slabs.
+With 64 slots, 32-bit indices and a 4~MiB record pool, we prove and attain a limit of 229,376 objects of 257--504 bytes in a 128~MiB range.
+Three trials per width gave no clear overall gain over fixed 64 on short workloads. For eight processes rotating mixed sizes over 32 rounds at 64 and 96~MiB, the median paired throughput ratio of 128 slots to a 1,024-partition tree ranged from 1.483 to 1.515 on two hosts of the same model. Allocation tail latency was higher. Creating leaves earlier improved replacement throughput for 600-byte objects but hurt mixed rotation.
+In a separate database replay, a successor recovered all 2,578 selected positions in one size class only when we restored their free status and transferred allocation rights to their slabs.
 \end{abstract}
 \keywords{shared memory, bitmap search, fanout, external fragmentation, remote release}
 \maketitle
