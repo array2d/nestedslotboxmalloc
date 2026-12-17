@@ -7,7 +7,7 @@
 \textit{[Derived]} At 128~MiB the frozen slopes predict a 4.09~ns saving for a full scan at 256 versus 64 slots. \textit{[Measured]} The direction held in 18 of 21 rounds. The median saving was only 1.30~ns (1.10--1.63). Across the five held-out widths, median full-scan times were 82.95, 65.79, 73.20, 64.38 and 79.40~ns at 16, 64, 128, 256 and 1,024 slots respectively. We compute savings within rounds before taking medians.
 
 \paragraph{Where the model fails.}
-At 256 and 1,024 slots a hit on word four takes two descents and four words per search. Equation~\eqref{equation:difference} assigns them the same cost. \textit{[Measured]} Relative to 64 slots their median differences have opposite signs, $-1.30$ and $+1.52$~ns. At 1,024 slots the median first becomes positive at word three. The model predicts word nine. Even for a first-word hit, 128 and 64 slots differ by 6.51~ns at equal depth.
+At 256 and 1,024 slots a hit on word four takes two descents and four words per search. The 64-slot reference takes three descents and one word per search. Equation~\eqref{equation:difference} assigns them the same cost. \textit{[Measured]} Relative to 64 slots their median differences have opposite signs, $-1.30$ and $+1.52$~ns. At 1,024 slots the median first becomes positive at word three. The model predicts word nine. Even for a first-word hit, 128 and 64 slots differ by 6.51~ns at equal depth.
 
 \paragraph{How much does the scan slope add?}
 After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting cost for each build. Let $t_{N,q,j}$ denote mean allocation time in round $j$. For a first-word hit we measured a paired baseline on 21 new rounds (seed 54103). We then predicted costs in a separate 21-round series (seed 54104) using either the baseline alone or the baseline plus the original scan increment.
@@ -18,10 +18,10 @@ After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting 
  \widehat\Delta_N^{\,1}(q)=b_N+(q-1)\beta .
 \end{aligned}
 \end{equation}
-Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. Each setting has equal weight. The slope-free control is a post hoc comparison.
+Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. We report the pooled median and a weighted median giving each of the three widths mass $1/3$, split equally over its tested positions. The slope-free control is a post hoc comparison.
 
 \begin{table}[t]
-\caption{The scan increment reduced error only on Intel. \textit{[Measured]} Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The last row pools positions within each host.}
+\caption{The scan increment reduced error only on Intel. \textit{[Measured]} Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The All row pools 19 positions. The Equal row assigns each width one third of the mass.}
 \label{table:patherrors}
 \centering\footnotesize
 \setlength{\tabcolsep}{3pt}
@@ -36,6 +36,7 @@ $N$ & Hits & Depth & First & Both & Depth & First & Both\\
 1024 & 15 & 6.850 & 8.303 & 1.259 & 1.680 & 0.244 & 0.425\\
 \midrule
 All & 19 & 6.720 & 6.526 & 1.129 & 1.618 & 0.258 & 0.456\\
+Equal & 19 & 6.449 & 1.501 & 0.240 & 1.680 & 0.273 & 0.425\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -456,12 +457,59 @@ Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
 \end{tabular}
 \end{table}
 
-\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. We did not measure hinted call latencies. The designs differ in placement, indexing and locking.
+\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. This first comparison omitted hinted call latencies. The designs differ in placement, indexing and locking.
 
 \paragraph{Latency and search.}
 \textit{[Measured]} Figure~\ref{figure:pressure} shows why the completion rate alone can mislead. At 64~MiB with rotating sizes the median trial 99th percentiles for allocation and release were 11,170 and 280~ns for boxes versus 5,804 and 5,911~ns for 16 trees. Leaving each object's length unchanged reduced the box allocation percentile to 212~ns. In the separate counted runs both size orders had a median of four box visits per allocation. Their 99th percentiles were 4 for stable sizes and 958 for rotation. The slowest 1\% of rotating allocations accounted for a median 40.82\% of visits. This association does not isolate time spent searching.
 
-\paragraph{Why the 112~MiB fill stopped.}\label{section:fragmentation}
+\subsection{Does a chosen width travel?}\label{section:transfer}
+\paragraph{Two independent hosts.}
+We repeated the release-hint comparison on two Linux x86-64 hosts A and B (Linux 5.4, GCC 13.3, Boost 1.83, \texttt{-O3 -march=native}). Each ran eight processes on separate allowed logical processors. The hosts did not share a mapping. We retained a 128~MiB Body and 4~MiB record pool plus control fields. Each tree received the same total byte budget. When the legal span exceeded the Body, one live allocation covered the upper tail. We varied $N$ from 16 to 1,024 and the tree partition count from 32 to 1,024, both by powers of two. Trees started at the released partition and could search all others.
+
+We grew each fresh instance from 2,048 objects through 32 and 64~MiB. At each stage we replaced the live set enough times to cover at least 32,768 replacements. At 64~MiB one pass sufficed. For each of five size sequences, each randomized block ran every configuration once. Five blocks timed whole replacements including checking old contents and writing new data. Three separate blocks timed individual calls. A failed fill counted against completion and earned no rate. Only 16 slots failed, on the boundary sequence in all eight blocks per host. The other 1,024 of 1,040 trials completed.
+
+\begin{table}[t]
+\caption{Rotating 63,168 objects at 64~MiB. \textit{[Measured]} Rows follow host A throughput descending. Rates are medians in millions of replacements/s. Each latency is the median trial 99th percentile in microseconds. $N$ counts slots and $R$ counts tree partitions.}
+\label{table:transfer}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ &\multicolumn{2}{c}{Rate}&\multicolumn{2}{c}{Allocate}&\multicolumn{2}{c}{Free}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+ & A & B & A & B & A & B\\
+\midrule
+$N=128$ & 6.496 & 6.628 & 3.273 & 3.394 & 0.475 & 0.480\\
+$N=256$ & 6.070 & 6.063 & 3.364 & 3.446 & 0.505 & 0.523\\
+$N=64$ & 5.716 & 5.616 & 11.862 & 11.718 & 0.441 & 0.452\\
+$N=16$ & 4.932 & 4.881 & 13.051 & 12.899 & 0.936 & 0.919\\
+$R=1024$ & 4.249 & 4.256 & 2.933 & 2.940 & 2.601 & 2.638\\
+$R=512$ & 4.245 & 4.264 & 3.382 & 3.622 & 2.863 & 2.989\\
+$R=256$ & 4.053 & 4.000 & 4.103 & 4.120 & 4.341 & 4.218\\
+$N=512$ & 4.013 & 4.161 & 12.442 & 12.401 & 0.416 & 0.435\\
+$R=128$ & 3.765 & 3.747 & 5.575 & 5.513 & 6.886 & 6.864\\
+$R=64$ & 3.370 & 3.335 & 7.169 & 7.215 & 7.475 & 7.549\\
+$R=32$ & 2.803 & 2.778 & 7.854 & 7.889 & 9.058 & 9.030\\
+$N=32$ & 1.942 & 1.899 & 61.900 & 64.135 & 0.731 & 0.721\\
+$N=1024$ & 1.026 & 1.055 & 156.286 & 144.718 & 0.343 & 0.345\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{How strong is the control?}
+\textit{[Measured]} For rotating sizes, the median of the five paired 64-slot to 32-partition throughput ratios was 2.066 on A and 2.034 on B. Against each host's fastest observed tree it fell to 1.335 and 1.321 (Table~\ref{table:transfer}). The 512- and 1,024-partition median rates differed by under 0.3\% on both hosts. At the boundary sequence, 64 slots led the box widths but its paired ratios against 1,024 partitions were 0.991 and 0.992. The experiment compares implementations. It cannot attribute the gap to recursion alone.
+
+\paragraph{Transferring a choice.}
+We ranked widths and partition counts separately by median rotating rate in the first three timing blocks, requiring three completions. We evaluated each selected pair on the other host's five blocks. Both hosts selected 128 slots. A selected 1,024 partitions and B selected 512. Using A's choices on B gave a median paired ratio of 1.555 (range 1.023--1.594). The reverse gave 1.510 (1.456--1.779). The two directions reuse observations. The 128-slot build charged 73.76~MiB including the reserved Head, compared with 64.78--64.84~MiB for the selected trees. These measurements account for allocator space. Resident memory can differ.
+
+\textit{[Derived]} Summing only the timed 64~MiB windows for the 21 width trials costs 463~ms on A and 455~ms on B. Running the selected width twice more brings the total to 21.53 and 21.77 times the time of running fixed 64 in those last two blocks. This excludes build time, warmup and tree selection. Even holding the worker count fixed, the median paired rate of 128 relative to 64 fell from 1.155 and 1.151 under rotation to 0.334 and 0.340 for fixed 600-byte replacements. Thus the choice transferred across these hosts more readily than across these two request histories.
+
+\paragraph{Can more records rescue a failed run?}
+A separate test rotated 94,720 objects (about 96~MiB) for up to 16 rounds. With eight processes, 64 through 512 slots finished five trials each per host. Widths 16, 32 and 1,024 finished none. All widths finished with unchanged lengths. At 1,024 slots a single process also completed all ten rotating trials across hosts.
+
+We intervened at 1,024 slots. Each run withheld one additional diagnostic record, leaving the stated capacity usable. After the first failure, workers stopped at failure or round end. We checked live intervals, retried the failed request twice and then returned the withheld record for one more attempt. Across seven capacities, five trials and two hosts, all 70 runs stopped on a 4,096-byte request. All 140 retries before the record return failed. At 682 and 683 usable records, an 8,192-byte gap remained and returning one record rescued the request in all 20 runs. At 689, the pool was full and the largest aligned gap within a box was too short. With 690, 698, 746 or 938 records, only 689 were in use and the longest gap was 4,072--4,088 bytes. Returning the diagnostic record failed in all 50 trials with at least 689 records. A successful retry establishes local feasibility in the stopped layout. It gives no guarantee about completing the next round.
+
+\subsection{Why did the 112~MiB fill stop?}\label{section:fragmentation}
 \textit{[Measured]} Under mixed rotation, boxes completed 96~MiB but stopped while filling toward 112~MiB (Figure~\ref{figure:pressure}). All five tree configurations reached 128~MiB. Under variable rotation the 16-region tree completed only one of five timing trials at 128~MiB.
 
 \textit{[Derived]} The 112~MiB target calls for 110,528 objects. Each group of eight requests totals 8,503 bytes and occupies 9,176 after rounding (Equation~\eqref{equation:rounding}). A complete fill would occupy 120.90~MiB of the 128~MiB Body. Rounding alone leaves 7.10~MiB.

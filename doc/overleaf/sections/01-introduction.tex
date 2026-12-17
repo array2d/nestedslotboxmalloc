@@ -2,7 +2,7 @@
 
 How many slots should a shared allocator examine together? A wide node can bring a request closer to the root. It can also turn a single word of free bits into a scan across many words. More subtly, changing the width moves requests between levels. A replacement just beyond a slot boundary can consume twice the space of the object it replaces.
 
-We study this choice when one process can allocate, another can free and a third must be able to reuse compatible space while the first two pause. This contract rules out assigning free space exclusively to a worker. The allocator cannot move a live object to repair a bad placement. A general shared tree~\cite{boost} and a flat bitmap both support shared access. We ask when recursion buys anything beyond that access.
+We study this choice when one process can allocate, another can free and a third must be able to reuse compatible space while the first two pause. This contract rules out assigning free space exclusively to a worker. The allocator cannot move a live object to repair a bad placement. A general shared tree~\cite{boost} and a flat bitmap both support shared access. We ask how much of a measured advantage survives when a competing tree can use more partitions and start at the last release. Under concurrent mutation a failed allocation reports an unsuccessful search. It need not identify an instant at which every placement was impossible (Equation~\eqref{equation:stop}).
 
 Nested Slot Boxes divides a fixed range into equal slots. An object occupies a run within one box. A child can instead subdivide one slot. The fanout fixes both the shape of the search and the granularity of placement. We vary it while holding the usable range and record pool fixed. We distinguish the cost of descending one path from the cost of finding a path whose last box can actually accept the request.
 
@@ -10,6 +10,6 @@ Nested Slot Boxes divides a fixed range into equal slots. An object occupies a r
 \begin{enumerate}
 \item We derive a record bound that gives a tight capacity limit for one measured workload and test when depth and scan length predict allocation cost on two hosts (Proposition~\ref{proposition:records}, Sections~\ref{section:capacitycheck} and~\ref{section:pathtest}).
 \item We bound unusable free space within a box and explain how an offset protects a traversal while other workers retire empty boxes (Proposition~\ref{proposition:fragmentation} and Section~\ref{section:allocation}).
-\item We compare a three-trial choice against two fixed widths on fresh repetitions, then compare boxes, bitmaps and trees on decoder lifetimes (Sections~\ref{section:fanoutresults} and~\ref{section:tensorresults}).
+\item We test a three-trial choice on fresh repetitions and on a second machine, then change the size history and independently vary record capacity (Sections~\ref{section:fanoutresults} and~\ref{section:transfer}).
 \item We isolate why a remote free can leave space unavailable by varying position information and allocation rights independently in a database replay (Sections~\ref{section:model} and~\ref{section:handoffresults}).
 \end{enumerate}
