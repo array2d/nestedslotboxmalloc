@@ -73,33 +73,8 @@ At one and eight workers we ran eight trials per history up to 112~MiB with rota
 \paragraph{First failure without competition.}
 A fills to 64~MiB of requests rounded up to a batch of 32 objects. B retains the first quarter overall or the first eight of every 32. Both pause while C continues the sequence up to the first failed allocation. The counted run records pool exhaustion. Five uninstrumented repetitions check the endpoint, except for a 504-byte diagnostic run once per layout. Here we measure allocator capacity. No service memory limit defines failure.
 
-\subsection{One fixed live set, two survivor layouts}
-
-Even when two runs have identical requests and the same number of releases, the locations of the remaining objects can change what the next writer has to touch. To isolate this effect, we alternate two writers and use a third process to verify all live words and free short-lived objects between fills. Pipes separate the phases. The mixed batch comprises 4,096, 3,456, 512 and 64 requests for 512, 600, 4,096 and 32,768 bytes respectively. Single-size batches contain 16,384, 13,952 or 2,048 objects of the first three sizes. Each refill retains an additional $1/64$ of the original count per size. We select the first eligible indices (prefix) or sample uniformly without replacement (random). All allocators receive the same indices and refill in index order. We verify generations, disjoint intervals and survivor fingerprints. Eight refills leave $1/8$ retained.
-
-\paragraph{Accounting.}
-For budget trials a fresh Linux control group includes workers and coordinator. We disable swap, limit group memory and retain out-of-memory kills as failures. The sampled peak includes newly charged shared pages, private memory, metadata and kernel charges. For page size $p$, let $P(o,r)$ be the pages intersecting $[o,o+r)$ and $L_j$ the live objects at batch $j$. Cumulative payload coverage is
-\begin{equation}\label{equation:union}
-U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
-\end{equation}
-We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
-
-\paragraph{Time per replacement.}
-For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
-\begin{equation}\label{equation:time}
-T=\frac{\sum_{t=1}^{8}(F_t+A_t+W_t)}{\sum_{t=1}^{8}n_t},\qquad
-T_v=T+\frac{\sum_{t=1}^{8}V_t}{\sum_{t=1}^{8}n_t}.
-\end{equation}
-Verification reads survivors too. Neither metric includes the initial batch, analysis, teardown or process creation. A separate control repeats the write immediately on the same addresses and samples per-process minor faults with \nolinkurl{getrusage} around each phase.
-
 \subsection{Systems and comparison boundaries}\label{section:systems}
 
 We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for fanout, dynamic tensor, staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the fanout, dynamic tensor, regional and cache comparisons, a 128~MiB Body or initial heap argument. Unless specified, Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
 
 In the memory tests binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
-
-\subsection{Provenance and statistics}\label{section:provenance}
-
-The \nolinkurl{shared-lifetime} budget series use mixed sizes, both layouts and six allocators. Seeds 101--112 cover 32, 64 and 128~MiB. Seeds 121--132 repeat 32 and 128~MiB. Uncapped trials cover four workloads, using seeds 301--312 for all six with random survivors and 101--132 for boxes and Cxlalloc with both layouts. The macOS subset uses mixed random retention. Rewrite controls use seeds 113--132 at 128~MiB, both layouts, mixed and 4,096-byte requests.
-
-We report medians with inclusive quartiles or ranges. Paired savings are the median of $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ across seeds, with ranks 10 and 23 of 32 for spread. Prefix seeds repeat placement. Series sharing seeds are dependent.
