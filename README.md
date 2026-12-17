@@ -73,6 +73,8 @@ The allocator chooses the smallest slot width that fits a request in at most $N-
 
 The search reads open children one bitmap word at a time. At level two, a second bitmap marks leaves containing an object that takes more than half the slots. Two such objects cannot fit in the same leaf. Large requests skip these leaves, while smaller requests can still use their remaining space. Releasing the large object clears its bit even when smaller objects survive. The bitmap fits in the existing record. Closing an empty box still waits for protected traversals.
 
+The remaining 424 bytes can fit another object at 128 slots. If every request is for 600 bytes, those bytes cannot help, and the extra leaf records reduce capacity. In our [two-size experiment](benchmark/README.md#when-smaller-objects-fit-the-gaps), adding 424-byte objects reverses which slot count holds more 600-byte objects.
+
 ### Allocation and release in motion
 
 Each animation shows **one call** in a 32 KiB arena. The first frame shows the existing allocations. Blue tracks the shared Head, and orange shows the Body intervals. The numbers in parentheses give occupied bytes. Only the application reads and writes object data.

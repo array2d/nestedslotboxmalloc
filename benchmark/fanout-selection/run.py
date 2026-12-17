@@ -364,13 +364,13 @@ def compile_head_only(binary, width, index_bits):
                     "-o", binary], check=True)
 
 
-def shape_distribution():
+def placement_cases(widths, action, columns):
     build.mkdir(parents=True, exist_ok=True)
-    print("fanout,stride,first_token_change,completed_pairs,last_complete_charge_bytes,rejected_bytes", flush=True)
+    print(columns, flush=True)
     for width in widths:
-        binary = build / f"shape-{width}"
+        binary = build / f"{action}-{width}"
         compile_head_only(binary, width, 32)
-        subprocess.run([binary, "tensor-shape-head-only"], check=True)
+        subprocess.run([binary, action], check=True)
 
 
 def theoretical():
@@ -791,7 +791,10 @@ if __name__ == "__main__":
         **{stage: (lambda current=stage: measure_path(current)) for stage in path_seeds},
         "bitmap-replay": bitmap_replay,
         "theoretical": theoretical,
-        "shape-distribution": shape_distribution,
+        "shape-distribution": lambda: placement_cases(widths, "tensor-shape-head-only",
+            "fanout,stride,first_token_change,completed_pairs,last_complete_charge_bytes,rejected_bytes"),
+        "companion-capacity": lambda: placement_cases((64, 128), "companion-capacity",
+            "fanout,objects_424_bytes,objects_600_bytes"),
         "report": report,
         "repeat-report": lambda: report_repetitions(repetition_results(observations("fanout-repetition"))),
         "selection-report": lambda: report_selection(repetition_results(observations("fanout-repetition"))),

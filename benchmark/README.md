@@ -26,6 +26,24 @@ Initially 48 tensors of shape `[16384, 4096]` at two bytes per element occupy 6 
 
 At 32 and 1024 slots the rounded sizes agree at every step. For 32 slots, pair 17 would require 33 boxes where only 32 exist. For 1024 slots the same runs share one root. This difference survives both replacement orders. The [paper](../doc/overleaf/sections/04-design.tex) derives the packing bound.
 
+### When smaller objects fit the gaps
+
+Run `python3 benchmark/fanout-selection/run.py companion-capacity`. With 128 MiB of usable Body and a 4 MiB record pool, each row asks how many 600-byte objects can coexist with a fixed number of 424-byte objects. Rows follow the companion count in ascending order. These are attainable capacities with chosen insertion orders. Both machines reproduced every row using only the Head. The test checks disjoint intervals and rejection of one extra 600-byte object.
+
+| Live 424-byte objects ↑ | Maximum 600-byte objects at 64 slots | Maximum 600-byte objects at 128 slots |
+|---:|---:|---:|
+| 0 | 131,072 | 119,776 |
+| 16,384 | 122,880 | 119,776 |
+| 22,590 | 119,777 | 119,776 |
+| 22,591 | 119,776 | 119,776 |
+| 22,592 | 119,776 | 119,776 |
+| 22,593 | 119,775 | 119,776 |
+| 32,768 | 114,688 | 119,776 |
+| 65,536 | 98,304 | 119,776 |
+| 87,381 | 87,381 | 119,776 |
+
+At 64 slots the two sizes need two and one 512-byte slots respectively. At 128 slots the two objects share a 1,024-byte leaf. The 4 MiB record pool caps the number of such leaves at 119,776 in this layout. The [derivation and construction](../doc/overleaf/sections/07-evaluation.tex) explain why a lower rounded charge can coexist with a lower capacity for a single size. These counts do not measure resident memory.
+
 ### Isolating the leaf filter
 
 Run `python3 run.py filter A` from [cluster](cluster) on the Linux setup below. Both settings maintain and read the same bitmap. A runtime mask controls whether the bits exclude candidates. We use one timing executable per slot count and a separate executable for counters. Each pair alternates which setting runs first across ten timing blocks and three counting blocks. Eight workers use eight access records and rotate the live set four times at 64 MiB. Use this comparison to distinguish the effect of applying the bitmap from the effect of replacing the entire search implementation.

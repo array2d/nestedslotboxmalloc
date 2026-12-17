@@ -277,7 +277,63 @@ static void tensor_shape_head_only(unsigned stride, int change) {
            stride, change, completed, previous_charge, rejected);
 }
 
+static uint64_t place_buffer(size_t requested, size_t expected) {
+    uint64_t offset = nestedslotboxmalloc_allocate(head, requested);
+    if (offset > (128u << 20) - expected || nestedslotboxmalloc_allocated_size(head, offset) != expected)
+        errx(1, "invalid placement for %zu bytes", requested);
+    return offset;
+}
+
+static void companion_capacity(unsigned companions) {
+    enum { width = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, capacity = 128u << 20 };
+    const uint64_t span = width == 64 ? capacity : UINT64_C(2) << 30;
+    const unsigned count = width == 64 ? (capacity / 512 - companions) / 2 : 119776;
+    uint64_t temporary[706];
+    head_bytes = nestedslotboxmalloc_metadata_size(4u << 20);
+    head = shared_memory(head_bytes);
+    offsets = shared_memory((count + companions) * sizeof(*offsets));
+    if (nestedslotboxmalloc_initialize(head, head_bytes, span, NESTEDSLOTBOXMALLOC_SEPARATE))
+        errx(1, "capacity initialization failed");
+    if (span > capacity && nestedslotboxmalloc_allocate(head, span - capacity) != capacity)
+        errx(1, "invalid capacity tail");
+    unsigned placed = 0;
+    if (width == 128) {
+        for (; placed < 318 * 128; ++placed) offsets[placed] = place_buffer(600, 600);
+        for (unsigned parent = 0; parent < 706; ++parent) {
+            for (unsigned leaf = 0; leaf < 112; ++leaf) offsets[placed++] = place_buffer(600, 600);
+            temporary[parent] = place_buffer(16 * 1024, 16 * 1024);
+        }
+        for (unsigned parent = 0; parent < 706; ++parent) nestedslotboxmalloc_free(head, temporary[parent]);
+    } else {
+        for (; placed < count; ++placed) offsets[placed] = place_buffer(600, 1024);
+    }
+    if (placed != count) errx(1, "incorrect number of large objects");
+    for (unsigned index = 0; index < companions; ++index) offsets[placed++] = place_buffer(424, 424);
+    if (nestedslotboxmalloc_allocate(head, 600) != UINT64_MAX) errx(1, "exceeded packing bound");
+    unsigned char *used = shared_memory(capacity / 8);
+    for (unsigned index = 0; index < placed; ++index) {
+        uint64_t start = offsets[index];
+        size_t length = nestedslotboxmalloc_allocated_size(head, start);
+        if (start > capacity || length > capacity - start || !length || (start | length) % 8)
+            errx(1, "invalid interval");
+        for (uint64_t unit = start / 8; unit < (start + length) / 8; ++unit)
+            if (used[unit]++) errx(1, "overlapping intervals");
+    }
+    while (placed) nestedslotboxmalloc_free(head, offsets[--placed]);
+    if (span > capacity) nestedslotboxmalloc_free(head, capacity);
+    nestedslotboxmalloc_destroy(head);
+    if (munmap(used, capacity / 8) || munmap(offsets, (count + companions) * sizeof(*offsets)) ||
+        munmap(head, head_bytes)) err(1, "munmap");
+    printf("%u,%u,%u\n", width, companions, count);
+}
+
 int main(int argument_count, char **arguments) {
+    if (argument_count == 2 && !strcmp(arguments[1], "companion-capacity")) {
+        if (NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE != 64 && NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE != 128) return 2;
+        const unsigned samples[] = {0, 16384, 22590, 22591, 22592, 22593, 32768, 65536, 87381};
+        for (unsigned index = 0; index < sizeof(samples) / sizeof(*samples); ++index) companion_capacity(samples[index]);
+        return 0;
+    }
     if (argument_count == 2 && !strcmp(arguments[1], "tensor-shape-head-only")) {
         for (unsigned stride = 1; stride <= 24; stride *= 24)
             for (int change = -1; change <= 1; ++change) tensor_shape_head_only(stride, change);
