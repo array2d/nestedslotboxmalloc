@@ -509,7 +509,7 @@ Core i9 & 1.312 [1.186, 1.544] & 1.099 & 0.934 & 1.033\\
 \end{tabular}
 \end{table}
 
-\textit{[Measured]} At 600 bytes and 128 slots the new build won all 40 timing pairs. Across the four hosts, even the smallest second-ranked ratio was 1.186 (Core i9). On A we timed the entire replacement including checks and writes. Taking the 99.9th percentile per round, then medians over four rounds and five trials, the estimate fell from 10.88 to 7.71~$\mu$s. Even with the change, 128 slots lost to 64 on all four hosts. On A the new builds delivered 6.392 versus 12.071 million/s while charging 68.016 versus 113.252~MiB. The reason for the space difference is visible in Figure~\ref{figure:rounding}. At 64 slots each 600-byte object takes two 512-byte slots, leaving 424 bytes that the next request cannot use.
+\textit{[Measured]} At 600 bytes and 128 slots the new build won all 40 timing pairs. Across the four hosts, even the smallest second-ranked ratio was 1.186 (Core i9). On A we timed the entire replacement including checks and writes. Taking the 99.9th percentile per round, then medians over four rounds and five trials, the estimate fell from 10.88 to 7.71~$\mu$s. Even with the change, 128 slots lost to 64 on all four hosts. On A the new builds delivered 6.392 versus 12.071 million/s while charging 68.016 versus 113.252~MiB. These charges add rounded object lengths to the reserved Head. They measure neither residency nor the number of further 600-byte requests that will fit (Section~\ref{section:companions}).
 
 \textit{[Measured]} Separate counted builds assigned eight fixed records on the M4 and Core i9. We counted candidates reaching individual inspection after word filtering. For 600 bytes and 128 slots the median probes per replacement over three eight-process trials fell from 139.02 to 2.07 and from 147.60 to 2.37. Both builds still closed one leaf and scanned seven records per replacement. At 504 bytes and 64 slots, probes fell from 67.62 to 2.05 and from 70.76 to 2.20.
 
@@ -517,7 +517,7 @@ Core i9 & 1.312 [1.186, 1.544] & 1.099 & 0.934 & 1.033\\
 At 512 bytes and 128 slots the object occupies exactly half a leaf, so exclusion cannot fire. Yet the new build achieved ratios of 1.373 and 1.395 on A and B. The timing difference between builds therefore cannot be attributed solely to skipped probes. At 64 slots the Core i9 mixed ratio was 0.934 [0.920, 1.009], with only two wins in ten. Its boundary and variable ratios were 0.948 and 0.958. The evidence supports a reduction in futile probes for specific sizes. It gives no general throughput guarantee.
 
 \paragraph{Isolating the effect of using the bit.}
-To hold the traversal and bitmap maintenance fixed, we changed how one executable uses the word it reads. A mask set before the workers start either preserves every exclusion bit or clears them all. Both settings still read the word for eligible requests. We fixed eight access records for eight workers and repeated the four-round protocol on the M4 and Core i9. For each width and workload we alternated the order within ten timing pairs. A second executable counted probes in three separate pairs. All 416 trials completed.
+To hold the traversal and bitmap maintenance fixed, we changed how one executable uses the word it reads. A mask set before the workers start either preserves every exclusion bit or clears them all. Both settings still read the word for eligible requests. On the M4 and Core i9 we fixed eight access records for eight workers. At each of 64 and 128 slots we ran four workloads for four rounds each. Three used constant lengths of 504, 512 or 600 bytes and the fourth rotated mixed lengths. For each width and workload we alternated the order within ten timing pairs. A second executable counted probes in three separate pairs. All 416 trials completed.
 
 \textit{[Measured]} With 128 slots and 600-byte objects, applying the mask reduced median candidate inspections per replacement from 138.68 to 2.14 on the M4 and from 152.10 to 2.40 on the Core i9. It raised throughput in all 20 pairs. The median paired ratios were 1.491 [1.426, 1.576] and 1.425 [1.327, 1.530], with ranks 2 and 9 in brackets. At 512 bytes the same comparison gave 0.983 [0.951, 1.051] and 1.013 [0.995, 1.205]. At 64 slots, 504-byte requests benefited on both hosts (1.135 and 1.192). Under mixed rotation all four intervals included one. The benefit thus depends on how often a request encounters leaves it can rule out. This intervention does not price maintaining the bitmap or explain the earlier half-leaf difference on A and B.
 
@@ -561,7 +561,25 @@ The pool holds $\lfloor 2^{22}/(384+4)\rfloor=10{,}810$ records. Fill 56 of the 
 
 \textit{[Derived]} The same object-count limit holds for any mixture of 257--504 byte requests in this layout. Each needs 33--63 slots and thus a distinct leaf. Replacing each 504-byte run in the witness placement by a shorter run in the same leaf preserves the tree and the record count. This gives a witness for every such multiset. An arbitrary insertion history can still fail sooner. \textit{[Measured]} On the M4, three fresh serial fills with constant 257, constant 504 and $257+(83i\bmod248)$ bytes for object $i$ each placed 229,376 objects in distinct leaves using 10,809 records. The next request failed in each fill. All three returned to a single root after release.
 
- In contrast, a 600-byte request occupies 1,024 bytes in a level-two box. The 128~MiB Body holds at most 131,072 such objects, requiring only 4,161 records in a dense layout. \textit{[Measured]} Both layouts reached that count, or 75~MiB of requests.
+\paragraph{Which objects can use the spare bytes?}\label{section:companions}
+The smaller charge for 600 bytes at 128 slots might suggest that this width can hold more such objects. Keeping the same 128~MiB usable range and 4~MiB record pool reveals the opposite. Let $x$ count 600-byte objects and $y$ count 424-byte objects. We ask for the largest feasible $x$ at a given $y$, allowing any legal static placement.
+
+\textit{[Derived]} With 64 slots each 600-byte object takes two 512-byte slots. Each 424-byte object needs a leaf of its own. Thus $2x+y\le262{,}144$. Place the larger objects consecutively in pairs of slots and the smaller ones in the remaining slots. For $0\le y\le87{,}381$, the leaves occupy at most 1,367 consecutive level-two boxes. Even allowing two extra records per such box, $4{,}161+2(1{,}367)$ records fit in the pool.
+
+With 128 slots a single 600-byte object leaves room for exactly one 424-byte companion in a 1,024-byte leaf. The usable range covers eight level-three slots of the root. Let $c\le8$ count the level-three boxes. There are at most $128c$ level-two boxes. Each can house 16, 40, 64, 88, 112 or 128 leaves at a cost of $r=1,\ldots,6$ records including its own. The number of leaves in any such box therefore satisfies $\ell(r)\le16r+32$. The root and its $c$ children use $1+c$ of the 5,447 records, so
+\begin{equation}\label{equation:companionbound}
+ x\le16(5{,}447-1-c)+32(128c)\le119{,}776.
+\end{equation}
+Using 318 full level-two boxes and 706 with 112 leaves attains this bound. The layout costs $9+318(6)+706(5)=5{,}447$ records. Each companion uses the free prefix of an existing leaf. Over the stated range the two maxima are therefore
+\begin{equation}\label{equation:companioncurve}
+\begin{aligned}
+ x_{64}(y)&=\lfloor(262{,}144-y)/2\rfloor,\\
+ x_{128}(y)&=119{,}776.
+\end{aligned}
+\end{equation}
+With no companions the narrower boxes hold 131,072 objects. The two widths tie at $y=22{,}591$ and $22{,}592$. From $22{,}593$ onward the wider boxes lead within this range.
+
+\textit{[Measured]} We constructed both layouts through public calls with only the Head mapped, reserving the high suffix of the 2~GiB root at 128 slots. To stop at 112 leaves we temporarily filled the last 16 slots of each partial box with one 16~KiB object. We released these placeholders before inserting companions. We tested $y=0$, 16,384, each count from 22,590 through 22,593, 32,768, 65,536 and 87,381. All 36 constructions across the M4 and Core i9 reached the corresponding bound with disjoint intervals and rejected one further 600-byte request. The construction establishes reachability. Other arrival orders can fail earlier.
 
 \subsection{Residency of a shared mapping}\label{section:pages}
 The union of payload intervals in Appendix~\ref{section:refill} tells us which pages the application addressed over the course of a run. A page may remain resident after its object has been freed, and a large virtual mapping may contain many pages that have never been touched. To distinguish these quantities we sampled the mapping directly while the workers were stopped between rounds.
