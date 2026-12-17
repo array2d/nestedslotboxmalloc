@@ -8,16 +8,13 @@
 
 \begin{document}
 \setlength{\emergencystretch}{2em}
-\title[Nested Slot Boxes]{Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Cost in Shared Memory Allocation}
+\title[Nested Slot Boxes]{Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Across Object Size Distributions}
 \author{Anonymous Author(s)}
 
 \begin{abstract}
-How should a shared allocator choose its tree width when it cannot move live objects? Nested Slot Boxes uses the same slots for objects and child boxes. This choice couples path length, bitmap search and the records needed to represent a live set.
-With 64 slots, 32-bit indices and a 4~MiB record pool, we prove and attain a limit of 229,376 objects of 257--504 bytes in a 128~MiB range.
-Three trials per width gave no clear overall gain over fixed 64 on short workloads. For eight processes rotating mixed sizes over 32 rounds at 64 and 96~MiB, the median paired throughput ratio of 128 slots to a 1,024-partition tree ranged from 1.483 to 1.515 on two hosts of the same model. Allocation tail latency was higher. Creating leaves earlier improved replacement throughput for 600-byte objects but hurt mixed rotation.
-In a separate database replay, a successor recovered all 2,578 selected positions in one size class only when we restored their free status and transferred allocation rights to their slabs.
+How should a shared memory allocator choose the width of its search tree when the sizes of live objects change over time? In Nested Slot Boxes a slot holds data or a child box, so the fanout determines both the cost of reaching a free run and the object sizes that can share a box. We derive limits on placement and test them by changing the shapes of tensor buffers while holding demand at 6~GiB, finding that four of seven widths fail after the same change in the size distribution even though all seven accommodate the original buffers. With eight processes rotating mixed sizes on two hosts, 128 slots yield 1.261--1.270 times the throughput of a 4,096-partition tree by median paired ratio, yet that tree holds a larger live set and 64 slots outperform 128 for fixed 600-byte requests.
 \end{abstract}
-\keywords{shared memory, bitmap search, fanout, external fragmentation, remote release}
+\keywords{shared memory, bitmap search, fanout, object size distribution, external fragmentation, remote release}
 \maketitle
 
 \input{sections/01-introduction}

@@ -75,3 +75,159 @@ Buddy &2.70&0.92&70.58&965\\
 \textit{[Measured]} One process visited 49,152 shuffled keys, then drew 98,304 uniform requests with replacement (seeds 1--5), evicting least recently used entries on allocation failure. Coarser units raised the box hit rate from 72.11\% to 83.19\% (83.17--83.26\%). Including retries, boxes took 6,483~ns/request versus 26 for OffsetAllocator.
 
 \textit{[Measured]} Eight processes rotated 64 hot entries among 20,480 reservations for 16 epochs, reading, checking, replacing and writing precomputed tensors with direct I/O on a file-backed Linux loop device. Coalescing left 7.89 calls per replacement for eight-token stacks versus two for boxes and OffsetAllocator. Boxes beat stacks in all eight runs (952--966 versus 862--879/s, ratio of medians 1.0994). OffsetAllocator reached 952--971/s.
+
+\section{Application replays and transfer of ownership}\label{section:replays}
+
+\subsection{Dynamic tensor lifetimes}\label{section:tensorprotocol}
+
+\paragraph{Capture.}
+\textit{[Measured protocol]} We recorded one single-threaded CPU forward sequence with PyTorch 2.7.1 and Transformers 4.48.3. A randomly initialized LlamaModel has two layers, width 256, feed-forward width 512, four attention heads and two key--value heads. We used 32-bit floats, scaled dot-product attention, seed 5201, inference mode and a batch of one. After a three-step warmup we ran a 128-token prompt followed by 31 calls with the first prompt token each time, then dropped the cache. Model construction and input creation preceded profiling.
+
+We paired profiler memory events by live address and size, then replaced addresses with allocation numbers. At each step boundary we identified the four live key and value storage buffers by address and length. Two captures gave identical normalized events. The \emph{decoder} trace includes all reported allocations, including temporaries. The \emph{cache} trace keeps just the identified pairs. The synthetic \emph{retained} trace delays each cache release by four steps, preserving the original order of events that coincide.
+
+\paragraph{Large objects.}
+We extended the wide sequence of Section~\ref{section:choice} to 128 steps. Each of 16 streams starts at its own cyclic shift of the eight sizes, advances once per step and drains at the end. A stream either releases the old object first or allocates the new one first. The latter order models a caller that still needs the source. The sequences have identical requests. We omit the copy.
+
+\paragraph{Assignment.}
+All five traces use 16 streams. For the three decoder variants we replicate the captured sequence across streams. We synchronize after each step. Stream $s$ runs on worker $(s+h_t)\bmod w$ at step $t$. For $w=1,8$ local workers $h_t=0$. For $w=8,16$ rotating workers we draw shifts from 0 through 15 with seed 5201, starting at zero and excluding matches modulo eight with steps $t-1$ and $t-5$ when present. Every object spanning steps then changes hands. The eight-worker control holds the stream count, sizes and lifetimes fixed while changing assignment. It also changes locality.
+
+\paragraph{Measurement.}
+We use all 29 configurations from Section~\ref{section:choice}, with 128~MiB for decoder variants and 8~GiB for wide traces. A separate pass checks live intervals at step boundaries, complete drain and contents at release. It checks every byte through 512~KiB and eight bytes at each of three positions (start, middle and end) above that size. Unsupported requests and failed checks preclude timing. We randomize conditions and implementations within each round using seed 5201.
+
+A fresh trial includes fill and drain, repeating the decoder or wide sequence twice or either cache sequence 16 times in the same heap. One pair means one allocation and its matching release. We divide completed pairs by the sum of step spans from earliest start to latest finish. This includes replay bookkeeping and scheduling within steps. A second rate uses the entire interval from first start to final finish, including the gaps between steps. We report medians of seven payload-free trials and inclusive quartiles. Three separate trials time calls individually. We take the median of trial-wide nearest-rank 99th percentiles separately for allocation and release. We withhold rates for any incomplete configuration.
+
+\subsection{Controlled handoff in a database trace}
+We traced SQLite 3.37.2~\cite{sqlite} with 2,048-byte pages, full auto-vacuum and values of $64+((1103515245i+12345)\bmod 6000)$ bytes for keys $i=1,\ldots,2048$. The 135,865 allocations and matching releases peaked at 15,036,600 requested bytes. For all 41 resizes we allocated anew and copied and checked the common prefix before releasing the original. We assigned processes during replay only.
+
+A fills the table. B keeps every fourth key. Both pause. C alternates eight refills with seven deletions, then drains the trace. A, B, C and the coordinator use logical processors 2--5 respectively.
+
+\paragraph{Fixing the slabs before intervention.}
+In an experimental Cxlalloc build we identify each slab by heap and index. Let $T$ contain slabs with holes from A released by B, still owned by A with surviving neighbors. Let $O$ contain the remaining slabs linked on A's or B's size-class lists. We snapshot both sets before changing any bitmap. Three independent switches control restoration of the selected bits, transfer of $T$ to C and transfer of $O$ to C. Each of eight configurations follows the same steps.
+\begin{enumerate}
+\item If restoring, A sets each selected free bit, adjusts its remote counter and relinks a formerly full slab.
+\item Drain the sized lists and assign every slab in $T\cup O$ to its chosen owner in identifier order. A transferred slab with no visible free bit changes owner but stays off the allocation list. Leave global unsized stacks alone.
+\item Check C's ownership at every selected position. Stop A and B before replaying C's first request.
+\end{enumerate}
+The intervention requires cooperative quiescence and omits recovery. Nested Slot Boxes needs no such transfer.
+
+\paragraph{Sampling.}
+For each setting, three instrumented runs at 192~MiB record offsets and slab identities. Budget trials omit these logs and use fixed arrays for 10,421 offset slots and slab sets of up to 512 identifiers each. They track no page sets. We run six repetitions at each integer limit from 24 through 29 and 36 through 40~MiB, plus 32 and 192~MiB. We rotate configuration order and reverse the limit order on alternating repetitions. An earlier seven-configuration scan used the same trace, four limits near each pilot boundary, 32 and 192~MiB, with six repetitions. It supplies the unmodified-library controls. Generated code differs, so we compare completion and memory here.
+
+\paragraph{Matching objects across implementations.}
+In three additional replays per unmodified library at 192~MiB we match the same logical objects allocated by A and freed by B. We verify that their requested intervals are vacant at handoff and apply Equation~\eqref{equation:overlap} to C's requests using each allocator's own offsets.
+
+\subsection{Does the wide result carry over to a decoder?}\label{section:tensorresults}
+
+\textit{[Measured]} Cxlalloc led the process configurations on the complete decoder trace for all four assignments. At eight rotating workers it sustained 47.83 million pairs/s. The fastest box width was 1,024 at 16.34 million/s (Table~\ref{table:dynamic}). The earlier wide trace would have suggested a different ranking.
+
+\begin{table*}[t]
+\caption{Cxlalloc leads the decoder replay among processes. The 64-slot build leads Cxlalloc on both wide sequences. \textit{[Measured]} Millions of completed allocation and release pairs per second at eight rotating workers, ordered within groups by decreasing decoder median. Brackets give inclusive quartiles over seven trials. The two wide columns change the order within a stream. The last two columns include synchronization gaps on the same wide runs. F marks an allocation failure, X an abnormal exit and U an unsupported size. We withhold rates on any incomplete configuration.}
+\label{table:dynamic}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Decoder and variants} & \multicolumn{2}{c}{Wide, first action} & \multicolumn{2}{c}{With gaps, first action}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
+Implementation & Decoder $\downarrow$ [Q1, Q3] & Cache & Retained & Release & Allocate & Release & Allocate\\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Separate processes}}\\
+Cxlalloc & 47.83 [43.95, 48.45] & 15.40 & 7.76 & 0.301 & 0.267 & 0.249 & 0.213\\
+Boxes 1024 & 16.34 [14.66, 17.10] & 10.04 & 6.43 & 3.35 & 3.32 & 1.17 & 1.20\\
+Boxes 512 & 14.94 [14.36, 16.01] & 9.88 & 8.54 & 3.41 & 3.49 & 1.19 & 1.16\\
+Boxes 256 & 14.61 [14.33, 14.88] & 10.65 & 4.05 & 3.81 & 0.715 & 1.23 & 0.234\\
+Boxes 64 & 14.07 [12.85, 14.56] & 11.20 & 6.22 & 3.56 & 0.940 & 1.25 & 0.298\\
+Boxes 128 & 12.25 [11.29, 12.91] & 1.22 & 1.62 & F & F & F & F\\
+Boxes 32 & 12.08 [11.54, 12.14] & 10.11 & 5.90 & 1.64 & 2.73 & 0.610 & 1.04\\
+Boxes 16 & 7.72 [7.67, 7.89] & 10.70 & 8.71 & F & F & F & F\\
+Bitmap 16 & 7.35 [6.80, 7.44] & 1.71 & 0.458 & F & F & F & F\\
+Bitmap 8 & 7.28 [7.02, 7.43] & 1.50 & 0.410 & F & F & F & F\\
+Bitmap 32 & 7.21 [6.77, 7.23] & 1.78 & 0.269 & F & F & F & F\\
+Bitmap 4 & 5.87 [5.69, 5.93] & 0.793 & 0.448 & F & F & F & F\\
+Boost trees 8 & 5.17 [5.03, 5.24] & 1.13 & 1.38 & F & F & F & F\\
+Boost trees 32 & 5.04 [4.82, 5.20] & 2.97 & 1.83 & F & F & F & F\\
+Boost trees 16 & 4.93 [4.64, 5.20] & 1.21 & 1.52 & F & F & F & F\\
+Boost trees 4 & 4.90 [4.81, 4.98] & 0.977 & 1.01 & 0.653 & 0.416 & 0.470 & 0.316\\
+Bitmap 2 & 2.62 [2.57, 2.76] & 0.509 & 0.203 & F & F & F & F\\
+Lightning & 2.25 [2.22, 2.30] & 0.239 & 0.179 & X & X & X & X\\
+Boost trees 2 & 1.94 [1.92, 1.95] & 0.919 & 0.727 & 0.277 & 0.280 & 0.239 & 0.242\\
+Boost sequential & 1.75 [1.68, 1.78] & 0.959 & 0.431 & 0.207 & 0.296 & 0.172 & 0.255\\
+Bitmap 1 & 1.11 [1.08, 1.16] & 0.240 & 0.041 & F & F & F & F\\
+Binary buddy & 1.07 [1.06, 1.08] & 0.906 & 0.519 & 0.495 & 0.385 & 0.344 & 0.304\\
+Boost tree & 0.904 [0.889, 0.909] & 0.440 & 0.238 & 0.157 & 0.173 & 0.140 & 0.155\\
+nOS-V & X & 9.59 & 7.32 & U & U & U & U\\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Threads in one process}}\\
+TCMalloc & 57.24 [54.26, 64.52] & 16.28 & 5.78 & 0.954 & 0.667 & 0.616 & 0.421\\
+jemalloc & 44.70 [40.96, 50.51] & 4.86 & 3.86 & 1.13 & 0.374 & 0.668 & 0.216\\
+glibc malloc & 32.99 [31.77, 33.79] & 1.97 & 2.16 & 0.365 & 0.334 & 0.286 & 0.276\\
+mimalloc & 15.39 [13.71, 15.68] & 5.02 & 3.34 & 0.046 & 0.034 & 0.040 & 0.029\\
+Boxes 64 & 14.53 [13.71, 14.65] & 11.36 & 7.69 & 4.06 & 3.95 & 1.35 & 1.30\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Which objects change hands?}
+\textit{[Measured]} Of 3,808 pairs per captured stream, 3,680 begin and end within a step. The 128 cache pairs survive to the next step. They account for 3.36\% of pairs and 24.42\% of requested bytes. Even with rotation most releases in the complete trace remain local. At eight workers the local and rotating medians were 46.09 and 47.83 million pairs/s for Cxlalloc and 14.57 and 14.07 for 64-slot boxes. On cache pairs alone the corresponding rates were 6.93 and 15.40 for Cxlalloc and 10.16 and 11.20 for boxes. Remote release alone does not predict the ordering.
+
+\paragraph{How long does the old storage live?}
+\textit{[Measured]} Delaying cache release by four steps increased the peak requested bytes in a serial traversal of 16 streams from 5,291,008 to 25,722,880. At eight rotating workers the median leader among boxes changed from 64 slots to 16. With delayed release, the quartiles for 16 slots (5.06--9.09 million pairs/s) overlap those for Cxlalloc (5.23--10.75). With 16 rotating workers, 64-slot boxes reached 3.96 [1.71, 6.46] versus 1.19 [0.84, 1.50] for Cxlalloc. Without that synthetic delay, Cxlalloc led the same 64-slot build 5.48 to 3.89.
+
+\paragraph{What does allocation order change?}
+\textit{[Measured]} At eight rotating workers the five active-rate columns in Table~\ref{table:dynamic} have five different median-leading box widths. On wide sequences the leader changed from 256 slots with release first to 512 with allocation first. These are descriptive maxima over all seven trials. This comparison has no separate selection phase.
+
+For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.301 [0.280, 0.315] for Cxlalloc. The median allocation and release 99th percentiles were 2,489 and 1,412~ns versus 145,963 and 153,623~ns. Including gaps narrowed the advantage from $11.8\times$ to $5.0\times$ (1.249 versus 0.249 million pairs/s). Allocating first reduced the corresponding rates with gaps to 0.298 and 0.213 million pairs/s. Their ranges overlap (0.224--1.414 and 0.051--0.240). An application that copies to a new tensor cannot assume the release-first gain.
+
+\paragraph{Incomplete replays.}
+\textit{[Measured]} Of 580 configurations, 480 completed. Allocation failed in 83, including five that passed verification. Eight exceeded the nOS-V size limit. Three nOS-V decoder checks and six Lightning wide checks exited abnormally. All seven box widths completed the three decoder variants. At eight rotating workers, 16 and 128 slots failed both wide orders, as did all flat bitmaps. A high rate for the short wide trace does not guarantee completion under repeated resizing.
+
+\subsection{Which positions can the successor use?}\label{section:handoffresults}
+\textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.
+
+\begin{table*}[t]
+\caption{Only restoration with transfer of $T$ recovered the selected positions. \textit{[Measured]} Experimental Cxlalloc. Rows follow the smallest tested six-of-six limit, then median peak at 192~MiB, both ascending. Each of the five middle columns counts completions out of six at the indicated limit in MiB. All settings failed at 24 and 25 and completed at 40 and 192. At 28, 29, 36 and 37 the counts matched 32. All three offset traces per setting agreed on the new 4~KiB pages and reused positions.}
+\label{table:handoff}
+\centering\small
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak at 192 (MiB) & New pages & Reused\\
+\midrule
+Yes & $T\cup O$ &0&6&6&6&6&27&27.20&100&2,578\\
+Yes & $T$       &0&6&6&6&6&27&27.35&106&2,578\\
+Yes & $O$       &0&0&0&5&6&39&38.14&2,917&0\\
+No  & $O$       &0&0&0&4&6&39&38.20&2,917&0\\
+No  & $T\cup O$ &0&0&0&5&6&39&38.58&3,016&0\\
+Yes & None      &0&0&0&0&6&39&38.70&3,051&0\\
+No  & None      &0&0&0&0&6&39&38.77&3,051&0\\
+No  & $T$       &0&0&0&0&6&39&38.92&3,150&0\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} Each of the 2,578 selected requests was 2,312 bytes in a 4,096-byte class. C made 120,797 requests. Only restoration with transfer of $T$ enabled reuse of the selected positions. Every position was used in both such settings. One position received eight requests of 2,248 bytes each, leaving 64 old bytes uncovered. Equation~\eqref{equation:overlap} gives $D=5{,}960{,}272$ distinct bytes and $R=65{,}590{,}992$ bytes with repeats. The eligible cohort represents one class despite the variable input.
+
+\begin{table}[t]
+\caption{Unseen slabs account for most avoided first touches. \textit{[Measured]} New payload pages with all 49 slabs assigned to C, sorted by reduction. Unseen slabs had no prior payload. Other prior slabs exclude $T$ and $O$.}
+\label{table:intervention}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Slabs & Unrestored & Restored & Reduction\\
+\midrule
+Unseen & 2,818 & 0 & 2,818\\
+Target $T$ & 99 & 1 & 98\\
+Other linked $O$ & 0 & 0 & 0\\
+Other prior & 99 & 99 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Table~\ref{table:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
+
+\textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
+
+\paragraph{How much did C's requests overlap the released intervals?}
+\textit{[Measured]} Nine unmodified replays tracked the same 2,578 intervals totaling 5,960,336 requested bytes. All three runs per library agreed. With Boost tree best fit and Nested Slot Boxes, C's requests intersected every selected interval. Distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither count in Equation~\eqref{equation:overlap} measures bytes written. Payload page counts stayed at 3,738 and 3,981 respectively after handoff. With original Cxlalloc, C's requests missed every selected interval and added 3,051 pages to the previous 5,217.
+
+\paragraph{Within-design control.}
+\textit{[Measured]} We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting nonempty boxes to their creator forces the new writer to use a mean of 212 new addresses (192--224) over 24 random masks at $N=64$ and 1,728 (1,504--2,016) at $N=256$. Retaining a prefix requires zero and 96 respectively. Removing the restriction yields zero in every first refill.
