@@ -84,7 +84,7 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 
 typedef NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE nestedslotboxmalloc_record_index;
 #define NESTEDSLOTBOXMALLOC_SIGNATURE _Generic((nestedslotboxmalloc_record_index)0, \
-    int32_t: "nestedslotbox:range", int64_t: "nestedslotbox:int64")
+    int32_t: "nestedslotbox:leaf4", int64_t: "nestedslotbox:leaf8")
 
 #if NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 16
 typedef uint16_t nestedslotboxmalloc_word;
@@ -167,6 +167,7 @@ typedef union {
         };
         nestedslotboxmalloc_bitmap open_children;
         _Atomic uint8_t leaf_prefix[NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE];
+        nestedslotboxmalloc_bitmap large_object_leaves;
     };
     nestedslotboxmalloc_slots leaves[NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
 } nestedslotboxmalloc_node;
@@ -314,6 +315,7 @@ static inline void nestedslotboxmalloc_initialize_node(nestedslotboxmalloc_node 
         atomic_init(&box->slots.starts_and_lock[word], 0);
         atomic_init(&box->child_mask[word], 0);
         atomic_init(&box->open_children[word], 0);
+        atomic_init(&box->large_object_leaves[word], 0);
     }
     if (level == 2)
         for (unsigned page = 0; page < NESTEDSLOTBOXMALLOC_LEAF_PAGES; ++page) box->leaf_pages[page] = -1;
@@ -327,10 +329,12 @@ static inline nestedslotboxmalloc_slots *nestedslotboxmalloc_select_slots(
     return &context->nodes[page].leaves[index % NESTEDSLOTBOXMALLOC_LEAVES_PER_PAGE];
 }
 
-static inline unsigned nestedslotboxmalloc_next_slot(const nestedslotboxmalloc_bitmap bitmap,
+static inline unsigned nestedslotboxmalloc_next_candidate(const nestedslotboxmalloc_bitmap bitmap,
+        const nestedslotboxmalloc_bitmap excluded,
         unsigned first, unsigned limit, memory_order order) {
     while (first < limit) {
         uint64_t available = atomic_load_explicit(&bitmap[first / 64], order) & (UINT64_MAX << (first % 64));
+        if (excluded) available &= ~atomic_load_explicit(&excluded[first / 64], memory_order_relaxed);
         if (available) {
             unsigned slot = first / 64 * 64 + __builtin_ctzll(available);
             return slot < limit ? slot : limit;
@@ -338,6 +342,11 @@ static inline unsigned nestedslotboxmalloc_next_slot(const nestedslotboxmalloc_b
         first = first / 64 * 64 + 64;
     }
     return limit;
+}
+
+static inline unsigned nestedslotboxmalloc_next_slot(const nestedslotboxmalloc_bitmap bitmap,
+        unsigned first, unsigned limit, memory_order order) {
+    return nestedslotboxmalloc_next_candidate(bitmap, NULL, first, limit, order);
 }
 
 static inline bool nestedslotboxmalloc_try_candidate(nestedslotboxmalloc_context *context,
@@ -412,6 +421,11 @@ static inline unsigned nestedslotboxmalloc_reserve_leaf(const nestedslotboxmallo
     return slot;
 }
 
+static inline void nestedslotboxmalloc_mark_large_object(nestedslotboxmalloc_node *parent, unsigned slot, unsigned length) {
+    if (length > NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE / 2)
+        atomic_fetch_or_explicit(&parent->large_object_leaves[slot / 64], nestedslotboxmalloc_bit(slot), memory_order_relaxed);
+}
+
 static inline void nestedslotboxmalloc_publish_child(nestedslotboxmalloc_node *parent, unsigned slot) {
     unsigned word = slot / 64;
     uint64_t bit = nestedslotboxmalloc_bit(slot);
@@ -429,6 +443,7 @@ static inline uint64_t nestedslotboxmalloc_construct_child(const nestedslotboxma
         slot = nestedslotboxmalloc_reserve_leaf(context, parent, slot);
         if (slot == NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE) return NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE;
         offset = nestedslotboxmalloc_first_allocation(nestedslotboxmalloc_select_slots(context, parent, slot), usage);
+        nestedslotboxmalloc_mark_large_object(parent, slot, usage.multiple);
         atomic_store_explicit(&parent->leaf_prefix[slot], nestedslotboxmalloc_prefix_groups(
             NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - usage.multiple), memory_order_relaxed);
     } else {
@@ -567,9 +582,11 @@ static inline uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_c
     }
     unsigned preferred = nestedslotboxmalloc_slot_index(box->level, hint);
     uint8_t minimum = nestedslotboxmalloc_prefix_groups(usage.multiple);
+    const _Atomic nestedslotboxmalloc_word *excluded = box->level == 2 &&
+        usage.multiple > NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE / 2 ? box->large_object_leaves : NULL;
     unsigned first = preferred, limit = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
     for (;;) {
-        unsigned slot = nestedslotboxmalloc_next_slot(box->open_children, first, limit, memory_order_seq_cst);
+        unsigned slot = nestedslotboxmalloc_next_candidate(box->open_children, excluded, first, limit, memory_order_seq_cst);
         if (slot == limit) {
             if (!preferred || limit == preferred) break;
             first = 0;
@@ -584,6 +601,7 @@ static inline uint64_t nestedslotboxmalloc_find_allocation(nestedslotboxmalloc_c
             int start = nestedslotboxmalloc_claim_shared_run(context,
                 nestedslotboxmalloc_select_slots(context, box, slot), usage.multiple, &box->leaf_prefix[slot]);
             if (start < 0) continue;
+            nestedslotboxmalloc_mark_large_object(box, slot, usage.multiple);
             offset = nestedslotboxmalloc_slot_offset(1, start);
         } else {
             offset = nestedslotboxmalloc_find_allocation(context, &context->nodes[box->children[slot]],
@@ -715,7 +733,10 @@ static inline unsigned nestedslotboxmalloc_object_length(const nestedslotboxmall
 static inline bool nestedslotboxmalloc_release_slots(nestedslotboxmalloc_node *box,
         nestedslotboxmalloc_slots *slots, unsigned start, uint64_t starts, unsigned length, uint64_t offset) {
     if (box->level == 2 && slots != &box->slots) {
-        _Atomic uint8_t *prefix = &box->leaf_prefix[nestedslotboxmalloc_slot_index(2, offset)];
+        unsigned leaf = nestedslotboxmalloc_slot_index(2, offset);
+        if (length > NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE / 2)
+            atomic_fetch_and_explicit(&box->large_object_leaves[leaf / 64], ~nestedslotboxmalloc_bit(leaf), memory_order_relaxed);
+        _Atomic uint8_t *prefix = &box->leaf_prefix[leaf];
         if (atomic_load_explicit(prefix, memory_order_relaxed) != NESTEDSLOTBOXMALLOC_FRAGMENTED)
             atomic_store_explicit(prefix, NESTEDSLOTBOXMALLOC_FRAGMENTED, memory_order_relaxed);
     }

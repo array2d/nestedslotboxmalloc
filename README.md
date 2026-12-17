@@ -37,6 +37,8 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 
 The allocator chooses the smallest slot width that fits a request in at most $N-1$ slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots. At $N=128$, the same request fits in 75 leaf slots (600 bytes).
 
+The search reads open children one bitmap word at a time. At level two, a second bitmap marks leaves containing an object that takes more than half the slots. Two such objects cannot fit in the same leaf. Large requests skip these leaves, while smaller requests can still use their remaining space. Releasing the large object clears its bit even when smaller objects survive. The bitmap fits in the existing record. Closing an empty box still waits for protected traversals.
+
 ### Allocation and release in motion
 
 Each animation shows **one call** in a 32 KiB arena. The first frame shows the existing allocations. Blue tracks the shared Head, and orange shows the Body intervals. The numbers in parentheses give occupied bytes. Only the application reads and writes object data.
@@ -170,4 +172,4 @@ ctest --test-dir build --output-on-failure
 
 [Model checks](tutorial/18_model_check.c) exercise both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
-**Migration.** The `nestedslotbox:range` Head cannot reopen earlier arenas, including `nestedslotbox:width` and the layout at `78b704c`. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
+**Migration.** The large-object bitmap requires a fresh Head. Builds with 32-bit and 64-bit indices use `nestedslotbox:leaf4` and `nestedslotbox:leaf8` respectively. Older arenas, including `nestedslotbox:range` and `nestedslotbox:int64`, lack this bitmap. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.

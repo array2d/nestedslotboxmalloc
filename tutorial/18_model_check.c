@@ -17,6 +17,37 @@
 #define NESTEDSLOTBOXMALLOC_IMPLEMENTATION
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 
+static void check_large_object_leaves(void) {
+    enum { count = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, leaf = 8 * count, large = leaf / 2 + 8 };
+    size_t bytes = nestedslotboxmalloc_metadata_size(1 << 20);
+    nestedslotboxmalloc_head *head = calloc(1, bytes);
+    if (nestedslotboxmalloc_initialize(head, bytes, count * leaf, NESTEDSLOTBOXMALLOC_SEPARATE)) abort();
+    nestedslotboxmalloc_node *root = nestedslotboxmalloc_tree(head).nodes;
+    uint64_t offsets[count];
+    for (unsigned index = 0; index < count; ++index) {
+        offsets[index] = nestedslotboxmalloc_allocate(head, large);
+        if (offsets[index] != (index + 1) * leaf - large) abort();
+    }
+    if (!nestedslotboxmalloc_all_free(root->large_object_leaves) ||
+        nestedslotboxmalloc_allocate(head, large) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) abort();
+    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
+        head->access[index].recent_offset = (count - 1) * leaf;
+    uint64_t small = nestedslotboxmalloc_allocate(head, leaf - large);
+    if (small != (count - 1) * leaf) abort();
+    nestedslotboxmalloc_free(head, offsets[count - 1]);
+    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
+        head->access[index].recent_offset = leaf;
+    if (nestedslotboxmalloc_allocate(head, large) != offsets[count - 1] ||
+        !nestedslotboxmalloc_all_free(root->large_object_leaves)) abort();
+    nestedslotboxmalloc_free(head, small);
+    for (unsigned index = 0; index < count; ++index) nestedslotboxmalloc_free(head, offsets[index]);
+    for (unsigned word = 0; word < NESTEDSLOTBOXMALLOC_WORDS; ++word)
+        if (root->large_object_leaves[word]) abort();
+    if (head->node_pool.used_blocks != 1) abort();
+    nestedslotboxmalloc_destroy(head);
+    free(head);
+}
+
 static void check_remote_hole_reuse(void) {
     const unsigned count = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
     size_t body_size = 8 * count * count;
@@ -849,6 +880,7 @@ static void check_owner_death(bool pool) {
 #endif
 
 int main(int argc, char **argv) {
+    check_large_object_leaves();
     check_remote_hole_reuse();
     check_slot_count();
     check_leaf_search();
