@@ -1,0 +1,159 @@
+from collections import Counter,defaultdict
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from statistics import median
+import csv
+import json
+import re
+import sys
+import tarfile
+import run
+
+def require(condition):
+    if not condition:
+        raise ValueError('result violates the frozen experiment protocol')
+
+def read(path):
+    with path.open() as source:
+        return list(csv.DictReader(source))
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+def inspect(folder):
+    require(not folder.is_symlink())
+    settings=json.loads((folder/'environment.json').read_text())
+    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
+    stage=settings['stage']
+    require(stage in ('smoke','diagnose','regions','supplement') and settings['node'] in ('A','B','C'))
+    require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
+    require(settings['manifest']==run.manifest())
+    require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
+    require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
+    require(settings['cpu_quota'] is None or settings['cpu_quota']>=8)
+    require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
+    require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=8 and settings['representative_processors']==8)
+    schedule=run.plan(stage)
+    ledger=read(folder/'runs.csv')
+    require(0<len(ledger)<=len(schedule))
+    require(list(ledger[0])==run.ledger_columns)
+    files=[folder/'environment.json',folder/'runs.csv']
+    results=defaultdict(list)
+    for kind in sorted({case[0] for case in schedule}):
+        path=folder/(kind+'.csv')
+        if not path.exists():continue
+        files.append(path)
+        for row in read(path):
+            require(list(row)==['trial',*run.columns[kind].split()])
+            number=int(row['trial'])
+            require(1<=number<=len(ledger) and schedule[number-1][0]==kind)
+            for key,value in row.items():
+                if key not in ('outcome','kind'):int(value)
+            results[number].append(row)
+    complete=len(ledger)==len(schedule)
+    groups=defaultdict(Counter)
+    speeds=defaultdict(list)
+    tails=defaultdict(list)
+    releases=defaultdict(list)
+    addresses=[]
+    throttled=limit_hits=killed=0
+    for number,entry in enumerate(ledger,1):
+        kind,block,workload,configuration,*arguments=schedule[number-1]
+        require([entry[k] for k in ('trial','kind','block','workload','configuration')]==list(map(str,(number,kind,block,workload,configuration))))
+        require(re.fullmatch(r'success|timeout|exit--?[0-9]+',entry['status']))
+        require((entry['oom_kills']!='')==settings['oom_kills_observable'])
+        deaths=int(entry['oom_kills']) if settings['oom_kills_observable'] else None
+        require(all(int(entry[column])>=0 for column in run.ledger_columns[6:-1]))
+        if deaths is not None:
+            require(deaths>=0)
+            killed+=deaths
+        limit_hits+=int(entry['memory_limit_hits'])
+        rows=results[number]
+        require(len(rows)==int(entry['rows']))
+        if int(entry['throttled_periods']) or int(entry['throttled_microseconds']):throttled+=1
+        if entry['status']!='success' or deaths:
+            complete=False
+            continue
+        if kind=='regions':
+            require([int(row['target']) for row in rows]==[0,32,64][:len(rows)] and len(rows)>0)
+            require(all(row['kind']=='replacement' and row['outcome'] in ('complete','fill-failed','replace-failed') for row in rows))
+            require(all(row['outcome']=='complete' for row in rows[:-1]))
+            final=rows[-1]
+            require(len(rows)==3 or final['outcome']!='complete')
+            key=workload.split('-')[0],configuration
+            collection=tails if arguments[-1] else speeds
+            collection[key]
+            if final['outcome']=='complete':
+                require(int(final['completed'])>0 and int(final['elapsed_nanoseconds'])>0)
+                if arguments[-1]:
+                    collection[key].append(int(final['allocation_percentile_99']))
+                    releases[key].append(int(final['release_percentile_99']))
+                else:collection[key].append(int(final['completed'])*1000/int(final['elapsed_nanoseconds']))
+            continue
+        for row in rows:
+            require(0<int(row['used_records'])<=int(row['peak_records'])<=int(row['records']))
+        if kind=='address':
+            require([int(row['logical_gibibytes']) for row in rows]==[8,64,512,2048])
+            addresses=rows
+            continue
+        require(all(int(row['width'])==configuration for row in rows))
+        if kind=='serialized':
+            require([int(row['chunk']) for row in rows]==[11840,8,1])
+            continue
+        require(len(rows)==1)
+        row={k:int(v) for k,v in rows[0].items()}
+        require([row[k] for k in ('processes','objects','rounds','rotate')]==arguments[:4])
+        if stage=='supplement':require(row['records']==682+arguments[4])
+        group=groups[(workload,arguments[0],configuration)]
+        if not row['request']:
+            require(row['failed_epoch']==-1 and row['completed']==row['objects'] and row['failing_workers']==0)
+            group['complete']+=1
+        else:
+            require(0<=row['failed_epoch']<=row['rounds'] and row['failing_workers']>0)
+            if row['quiet_retry']==1:group['quiet']+=1
+            elif row['largest_aligned_box_gap']<row['charge']:
+                require(row['extra_record']==0)
+                group['gap']+=1
+            elif row['extra_record']==1 and row['used_records']==row['records']:group['record']+=1
+            else:group['unknown']+=1
+    observation=f'内存不足终止计数增量为 {killed}。' if settings['oom_kills_observable'] else '内核未提供内存不足终止计数，需核对作业退出原因。'
+    quota='未设置时间上限' if settings['cpu_quota'] is None else str(settings['cpu_quota'])
+    lines=['# 嵌套槽盒集群实验结果','',folder.name,'',
+           f'容器处理器配额为 {quota}，实验绑定 8 个逻辑处理器。','',
+           f'已记录 {len(ledger)}/{len(schedule)} 次独立程序调用，其中 {throttled} 次观测到处理器限流。分配失败计入分母。未完成的执行不能用于性能结论。','',
+           f'cgroup v1 在测量窗口内记录了 {limit_hits} 次内存触限。'+observation,'',
+           '执行矩阵完整。' if complete else '**执行矩阵不完整，仅用于诊断。**','',
+           '源码清单 SHA-256 为 '+settings['manifest']+'。','']
+    if groups:
+        lines+=['## 进程内与跨进程的分配结果','','按负载、进程数、槽数递增排列。失败类型描述工作进程停稳后的状态。','',
+                '|负载|进程|槽数|完成|静止重试成功|连续区间不足|放开一条记录成功|待解释|','|---|---:|---:|---:|---:|---:|---:|---:|']
+        for key,values in sorted(groups.items()):
+            lines.append('|'+'|'.join(map(str,[*key,*(values[column] for column in ('complete','quiet','gap','record','unknown'))]))+'|')
+        if stage=='diagnose':
+            lines+=['','定序回放详见 serialized.csv。多进程失败以最先报告失败的请求为样本，停稳前其他进程可能已改变布局。']
+    if addresses:
+        lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
+        for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
+    if stage in ('regions','supplement'):
+        lines+=['','## 同预算下的 64 MiB 阶段','','按负载分组，组内按完整计时批次的吞吐中位数降序排列。slots 表示槽数，trees 表示树分区数，0 表示 64 槽。时间和延迟来自不同进程组。','',
+                '|负载|配置|完成轮数|百万次替换每秒|延迟轮数|分配延迟第 99 百分位中位数，纳秒|释放延迟第 99 百分位中位数，纳秒|','|---|---:|---:|---:|---:|---:|---:|']
+        for key in sorted(set(speeds)|set(tails),key=lambda k:(k[0],-median(speeds[k]) if len(speeds[k])==5 else 0,k[1])):
+            a,b=speeds[key],tails[key]
+            lines.append('|'+'|'.join(map(str,[*key,f'{len(a)}/5',f'{median(a):.3f}' if len(a)==5 else '—',f'{len(b)}/3',median(b) if len(b)==3 else '—',median(releases[key]) if len(b)==3 else '—']))+'|')
+    for path in files:require(path.is_file() and not path.is_symlink())
+    report=Path(folder.name+'.md')
+    archive=Path(folder.name+'.tar.gz')
+    checksum=Path(folder.name+'.sha256')
+    require(not any(p.exists() for p in (report,archive,checksum)))
+    report.write_text('\n'.join(lines)+'\n')
+    with tarfile.open(archive,'x:gz') as package:
+        for path in [*files,report]:
+            data=path.read_bytes()
+            info=tarfile.TarInfo(path.name)
+            info.size=len(data)
+            package.addfile(info,BytesIO(data))
+    checksum.write_text(''.join(digest(p)+'  '+p.name+'\n' for p in (report,archive)))
+    print('complete' if complete else 'partial',report,archive,checksum)
+
+if __name__=='__main__':inspect(Path(sys.argv[1]))

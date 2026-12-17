@@ -1,0 +1,322 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <string>
+#include <vector>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <sched.h>
+#include <boost/interprocess/managed_external_buffer.hpp>
+static unsigned char *control_memory(size_t bytes) {
+    void *memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) std::abort();
+    return static_cast<unsigned char *>(memory);
+}
+
+[[maybe_unused]] static unsigned char *shared(size_t bytes) {
+    constexpr size_t reservation = size_t{7} << 40;
+    static auto *base = static_cast<unsigned char *>(mmap(nullptr, reservation, PROT_NONE,
+                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    static size_t used = 0;
+    size_t extent = (bytes + 65535) & ~size_t{65535};
+    if (base == MAP_FAILED || extent > reservation - used) std::abort();
+    auto *start = base + used;
+    used += extent;
+    if (mmap(start, bytes, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS, -1, 0) != start)
+        std::abort();
+    return start;
+}
+extern "C" {
+#include <nestedslotboxmalloc/nestedslotboxmalloc.h>
+size_t logical_span(size_t);
+unsigned long record_usage(void *);
+unsigned long record_peak(void *);
+}
+namespace interprocess = boost::interprocess;
+using Algorithm = interprocess::rbtree_best_fit<interprocess::mutex_family,interprocess::offset_ptr<void>,8>;
+using Region = interprocess::basic_managed_external_buffer<char,Algorithm,interprocess::iset_index>;
+constexpr size_t mebibyte=1ul<<20, body_size=128*mebibyte, pool_size=4*mebibyte;
+constexpr size_t failure=UINT64_MAX;
+static void require(bool condition) { if(!condition) std::abort(); }
+static unsigned long now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static unsigned long mix(unsigned long value) {
+    value+=0x9e3779b97f4a7c15ul;
+    value=(value^(value>>30))*0xbf58476d1ce4e5b9ul;
+    value=(value^(value>>27))*0x94d049bb133111ebul;
+    return value^(value>>31);
+}
+static void bind_processor(unsigned processor) {
+    cpu_set_t mask;
+    require(!sched_getaffinity(0,sizeof(mask),&mask));
+    unsigned ordinal=0;
+    int chosen=0;
+    for(;chosen<CPU_SETSIZE;++chosen)
+        if(CPU_ISSET(chosen,&mask) && ordinal++==processor) break;
+    require(chosen<CPU_SETSIZE);
+    CPU_ZERO(&mask);
+    CPU_SET(chosen,&mask);
+    require(!sched_setaffinity(0,sizeof(mask),&mask));
+}
+struct SharedSpace {
+    unsigned count;
+    size_t width, total;
+    unsigned char *body;
+    void *head=nullptr;
+    Region trees[1024];
+    SharedSpace(unsigned regions,bool equal_total):count(regions) {
+        require(count<=1024 && !(count&(count-1)));
+        size_t metadata=nestedslotboxmalloc_metadata_size(pool_size);
+        total=body_size+((!count||equal_total)?metadata:0);
+        width=count?(total/count)&~size_t(7):body_size;
+        body=shared(total);
+        if(count) {
+            for(unsigned index=0;index<count;++index)
+                trees[index]=Region(interprocess::create_only,body+index*width,width);
+        } else {
+            head=body+body_size;
+            size_t span=logical_span(body_size);
+            require(!nestedslotboxmalloc_initialize(head,metadata,span,NESTEDSLOTBOXMALLOC_SEPARATE));
+            if(span>body_size) require(nestedslotboxmalloc_allocate(head,span-body_size)==body_size);
+        }
+    }
+    size_t allocate(size_t size,size_t sequence,size_t previous) {
+        if(!count) return nestedslotboxmalloc_allocate(head,size);
+        unsigned start=previous==failure ? mix(sequence)&(count-1) : previous/width;
+        for(unsigned distance=0;distance<count;++distance) {
+            auto &tree=trees[(start+distance)&(count-1)];
+            void *result=tree.allocate(size,std::nothrow);
+            if(result) return static_cast<unsigned char *>(result)-body;
+        }
+        return failure;
+    }
+    void release(size_t offset) {
+        if(!count) nestedslotboxmalloc_free(head,offset);
+        else trees[offset/width].deallocate(body+offset);
+    }
+    size_t consumed(size_t reserved) {
+        if(!count) return reserved+(total-body_size);
+        size_t used=total;
+        for(unsigned index=0;index<count;++index) used-=trees[index].get_free_memory();
+        return used;
+    }
+    ~SharedSpace() {
+        if(!count) {
+            if(logical_span(body_size)>body_size) nestedslotboxmalloc_free(head,body_size);
+            require(record_usage(head)==1);
+            nestedslotboxmalloc_destroy(head);
+        }
+        for(unsigned index=0;index<count;++index)
+            require(trees[index].all_memory_deallocated() && trees[index].check_sanity());
+    }
+};
+enum Sequence { mixed, boundary, varied, fixed, dense };
+static unsigned length(unsigned distribution,unsigned index) {
+    constexpr unsigned sizes[]={23,64,128,256,600,1024,2312,4096};
+    constexpr unsigned limits[]={503,504,505,511,512,513,514,1025};
+    switch(distribution) {
+        case mixed:return sizes[index%8];
+        case boundary:return limits[index%8];
+        case varied:return 8+mix(index+1234567)%4089;
+        case fixed:return 600;
+        case dense:return 504;
+        default:std::abort();
+    }
+}
+struct Object {
+    size_t offset;
+    unsigned size,identity;
+};
+static void write_object(SharedSpace &space,Object object) {
+    require(!(object.offset&7) && object.offset+object.size<=space.total);
+    unsigned char *address=space.body+object.offset;
+    std::memset(address,object.identity,object.size);
+    std::memcpy(address,&object.identity,sizeof(object.identity));
+}
+static void check_object(SharedSpace &space,Object object) {
+    unsigned char *address=space.body+object.offset;
+    require(!std::memcmp(address,&object.identity,sizeof(object.identity)));
+    for(unsigned index=sizeof(object.identity);index<object.size;++index)
+        require(address[index]==static_cast<unsigned char>(object.identity));
+}
+static size_t verify(SharedSpace &space,Object *objects,unsigned size,bool contents) {
+    size_t reserved=0;
+    std::vector<std::pair<size_t,size_t>> intervals;
+    intervals.reserve(size);
+    for(unsigned index=0;index<size;++index) {
+        Object object=objects[index];
+        if(!object.size) continue;
+        if(contents) check_object(space,object);
+        size_t capacity=space.count?object.size:nestedslotboxmalloc_allocated_size(space.head,object.offset);
+        require(capacity>=object.size && object.offset+capacity<=(space.count?space.total:body_size));
+        reserved+=capacity;
+        intervals.emplace_back(object.offset,object.offset+capacity);
+    }
+    std::sort(intervals.begin(),intervals.end());
+    for(size_t index=1;index<intervals.size();++index)
+        require(intervals[index-1].second<=intervals[index].first);
+    return reserved;
+}
+static size_t percentile(std::vector<size_t> &samples) {
+    if(samples.empty()) return 0;
+    size_t index=(samples.size()*99+99)/100-1;
+    std::nth_element(samples.begin(),samples.begin()+index,samples.end());
+    return samples[index];
+}
+constexpr unsigned maximum_objects=500000;
+struct alignas(64) Worker {
+    size_t start,finish,done;
+    unsigned failure_size;
+};
+struct Replacement {
+    pthread_barrier_t barrier;
+    Worker workers[8];
+    unsigned previous,count,generation;
+    bool finish;
+    Object objects[maximum_objects];
+    size_t allocations[maximum_objects],releases[maximum_objects];
+    void wait() {
+        int code=pthread_barrier_wait(&barrier);
+        require(code==0 || code==PTHREAD_BARRIER_SERIAL_THREAD);
+    }
+};
+struct Pattern {
+    unsigned distribution;
+    bool rotate;
+    unsigned size(unsigned index,unsigned generation) const {
+        unsigned slot=rotate?(index&~7u)+((index+generation)&7u):index;
+        return length(distribution,slot);
+    }
+};
+static void replace(SharedSpace &space, Replacement &state, unsigned workers,unsigned role,Pattern pattern,bool measured) {
+    bind_processor(role);
+    auto &worker=state.workers[role];
+    for(;;) {
+        state.wait();
+        if(state.finish) _exit(0);
+        unsigned generation=state.generation;
+        bool replacing=state.previous==state.count;
+        unsigned begin=replacing?0:state.previous;
+        worker={};
+        worker.start=now();
+        unsigned stripe=(role+generation)%workers;
+        for(unsigned group=begin+stripe*8;group<state.count && !worker.failure_size;group+=workers*8) {
+            for(unsigned index=group;index<group+8;++index) {
+                Object &object=state.objects[index];
+                if(replacing) {
+                    require(object.identity==(generation-1)*maximum_objects+index);
+                    check_object(space,object);
+                    auto before=measured?now():0;
+                    space.release(object.offset);
+                    if(measured) state.releases[index]=now()-before;
+                    object.size=0;
+                }
+                unsigned size=pattern.size(index,generation);
+                size_t identity=generation*maximum_objects+index;
+                auto before=measured?now():0;
+                size_t offset=space.allocate(size,identity,replacing?object.offset:failure);
+                if(measured) state.allocations[index]=now()-before;
+                if(offset==failure) {
+                    worker.failure_size=size;
+                    break;
+                }
+                object={offset,size,static_cast<unsigned>(identity)};
+                write_object(space,object);
+                ++worker.done;
+            }
+        }
+        worker.finish=now();
+        state.wait();
+    }
+}
+static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool measured) {
+    require(workers==8 || workers==1);
+    auto &state=*new (control_memory(sizeof(Replacement))) Replacement{};
+    pthread_barrierattr_t attributes;
+    require(!pthread_barrierattr_init(&attributes));
+    require(!pthread_barrierattr_setpshared(&attributes,PTHREAD_PROCESS_SHARED));
+    require(!pthread_barrier_init(&state.barrier,&attributes,workers+1));
+    pthread_barrierattr_destroy(&attributes);
+    pid_t processes[8];
+    for(unsigned role=0;role<workers;++role) {
+        processes[role]=fork();
+        require(processes[role]>=0);
+        if(!processes[role]) replace(space,state,workers,role,pattern,measured);
+    }
+    size_t payload=0;
+    unsigned total=0;
+    for(unsigned target:{0,32,64}) {
+        state.previous=state.count;
+        do {
+            for(unsigned item=0;item<64;++item) payload+=length(pattern.distribution,total++);
+        } while(total<2048 || payload<target*mebibyte);
+        require(total<=maximum_objects);
+        state.count=total;
+        size_t elapsed=0,completed=0,successful=0;
+        unsigned failed=0;
+        unsigned repeats=(32768+total-1)/total;
+        std::vector<size_t> allocations,releases;
+        for(unsigned epoch=0;epoch<=repeats;++epoch) {
+            if(epoch) {
+                state.previous=total;
+                ++state.generation;
+            }
+            state.wait();
+            state.wait();
+            unsigned long start=UINT64_MAX,end=0,done=0;
+            for(unsigned role=0;role<workers;++role) {
+                auto &worker=state.workers[role];
+                start=std::min(start,worker.start);
+                end=std::max(end,worker.finish);
+                done+=worker.done;
+                if(worker.failure_size) failed=worker.failure_size;
+            }
+            if(failed) {
+                successful=done;
+                break;
+            }
+            require(done==(epoch?total:total-state.previous));
+            if(!epoch) continue;
+            elapsed+=end-start;
+            completed+=total;
+            if(measured) {
+                allocations.insert(allocations.end(),state.allocations,state.allocations+total);
+                releases.insert(releases.end(),state.releases,state.releases+total);
+            }
+        }
+        auto reserved=verify(space,state.objects,total,true);
+        size_t live=0;
+        for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
+        if(!failed) require(live==payload && completed==total*repeats);
+        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu\n",
+            target,total,payload,live,reserved,space.consumed(reserved),
+            space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
+            completed,elapsed,percentile(allocations),percentile(releases),
+            failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful);
+        std::fflush(stdout);
+        if(failed) break;
+    }
+    state.finish=true;
+    state.wait();
+    for(unsigned role=0;role<workers;++role) {
+        int status;
+        require(waitpid(processes[role],&status,0)==processes[role] && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
+    require(!pthread_barrier_destroy(&state.barrier));
+    for(unsigned index=0;index<total;++index)
+        if(state.objects[index].size) space.release(state.objects[index].offset);
+}
+int main(int count,char **arguments) {
+    require(count==6);
+    SharedSpace space(std::stoul(arguments[1]),true);
+    Pattern pattern{static_cast<unsigned>(std::stoul(arguments[2])),bool(std::stoul(arguments[3]))};
+    parallel(space,std::stoul(arguments[4]),pattern,std::stoul(arguments[5]));
+}

@@ -1,0 +1,251 @@
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import resource
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import uuid4
+
+directory = Path(__file__).resolve().parent
+widths = (16, 32, 64, 128, 256, 512, 1024)
+columns = {
+    'serialized':'width chunk completed_epochs step request charge free_bytes largest_aligned_box_gap used_records peak_records records descending_fit ascending_fit one_extra_record_accepts',
+    'address':'logical_gibibytes span objects target_bytes failed_epoch completed request used_records peak_records records',
+    'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
+    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count'
+}
+patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
+def plan(stage):
+    if stage=='smoke':
+        return [('concurrent',0,'smoke',width,8,2048,2,1,0) for width in widths]+[('address',0,'logical',64)]
+    if stage=='diagnose':
+        result=[('serialized',0,'replay',width) for width in widths]
+        for block in range(1,6):
+            cases=[('concurrent',block,'rotation' if rotate else 'stable',width,workers,94720,16,rotate,0)
+                   for width in widths for workers in (1,8) for rotate in (0,1)]
+            random.Random(56000+block).shuffle(cases)
+            result.extend(cases)
+        return result
+    if stage=='supplement':
+        result=[]
+        for subset in (patterns[1:2],patterns[:1]+patterns[2:]):
+            for mode,repeats in [('elapsed',5),('latency',3)]:
+                for block in range(1,repeats+1):
+                    cases=[('regions',block,name+'-'+mode,'slots'+str(width) if width else 'trees'+str(regions),
+                            regions,size,rotate,8,int(mode=='latency'))
+                           for name,size,rotate in subset
+                           for width,regions in [(width,0) for width in widths]+[(0,count) for count in (32,64,128,256,512,1024)]]
+                    random.Random(58000+block+100*int(mode=='latency')).shuffle(cases)
+                    result.extend(cases)
+            if len(subset)==1:
+                for block in range(1,6):
+                    cases=[('concurrent',block,f'extra{extra:03d}',1024,8,94720,16,1,extra)
+                           for extra in (0,1,7,8,16,64,256)]
+                    random.Random(59000+block).shuffle(cases)
+                    result.extend(cases)
+        return result
+    result=[]
+    for mode,repeats in [('elapsed',5),('latency',3)]:
+        for block in range(1,repeats+1):
+            cases=[('regions',block,name+'-'+mode,regions,regions,size,rotate,8,int(mode=='latency'))
+                   for name,size,rotate in patterns for regions in (0,8,16,32)]
+            random.Random(57000+block+100*int(mode=='latency')).shuffle(cases)
+            result.extend(cases)
+    return result
+
+ledger_columns='trial kind block workload configuration status rows elapsed_milliseconds throttled_periods throttled_microseconds cpu_microseconds memory_limit_hits oom_kills'.split()
+
+def controller_directories(process=Path('/proc/self')):
+    memberships={}
+    for line in (process/'cgroup').read_text().splitlines():
+        _,names,member=line.split(':',2)
+        for name in names.split(','):
+            memberships[name]=Path(member)
+    required={'cpu','cpuacct','memory'}
+    directories={}
+    for line in (process/'mountinfo').read_text().splitlines():
+        description,filesystem=line.split(' - ',1)
+        kind,_,options=filesystem.split()[:3]
+        if kind!='cgroup':
+            continue
+        root,mount=(Path(re.sub(r'\\([0-7]{3})',lambda match:chr(int(match[1],8)),field))
+                    for field in description.split()[3:5])
+        for name in required.intersection(options.split(','),memberships):
+            member=memberships[name]
+            if '..' in member.parts:
+                continue
+            candidate=mount/(member.relative_to(root) if member.is_relative_to(root) else member.relative_to('/'))
+            processes=candidate/'cgroup.procs'
+            if processes.is_file() and str(os.getpid()) in processes.read_text().split():
+                directories[name]=candidate
+    missing=required-directories.keys()
+    if missing:
+        raise RuntimeError('current process not found in cgroup v1 controllers: '+', '.join(sorted(missing)))
+    return directories
+
+def read_counts(path):
+    return {name:int(value) for name,value in (line.split() for line in path.read_text().splitlines())}
+
+def counters(groups):
+    processor=read_counts(groups['cpu']/'cpu.stat')
+    memory=groups['memory']
+    return (processor['nr_throttled'],processor['throttled_time'],
+            int((groups['cpuacct']/'cpuacct.usage').read_text()),
+            int((memory/'memory.failcnt').read_text()),
+            read_counts(memory/'memory.oom_control').get('oom_kill'))
+
+def differences(before,after):
+    if (before[-1] is None)!=(after[-1] is None):
+        raise RuntimeError('memory.oom_control changed during the measurement')
+    values=[end-start for start,end in zip(before,after) if end is not None]
+    if min(values)<0:
+        raise RuntimeError('cgroup v1 counter reset during the measurement')
+    periods,throttle,usage,hits=values[:4]
+    return periods,throttle//1000,usage//1000,hits,values[4] if len(values)==5 else None
+
+def preflight():
+    if platform.system()!='Linux' or platform.machine() not in ('x86_64','aarch64'):
+        raise RuntimeError('Linux x86_64 or aarch64 required')
+    os.environ['CUDA_VISIBLE_DEVICES']=''
+    if os.getenv('LD_PRELOAD') or os.getenv('LD_AUDIT'):
+        raise RuntimeError('use uninstrumented image')
+    groups=controller_directories()
+    quota=int((groups['cpu']/'cpu.cfs_quota_us').read_text())
+    period=int((groups['cpu']/'cpu.cfs_period_us').read_text())
+    memory=int((groups['memory']/'memory.limit_in_bytes').read_text())
+    allowed=sorted(os.sched_getaffinity(0))
+    if period<=0 or (quota!=-1 and quota<8*period) or len(allowed)<8 or allowed[7]>=1024:
+        raise RuntimeError('need at least 8 allowed processors and sufficient cgroup v1 CPU time')
+    if not (3<<30)<=memory<(1<<60):
+        raise RuntimeError('need a finite cgroup v1 memory limit of at least 3 GiB')
+    if memory-int((groups['memory']/'memory.usage_in_bytes').read_text()) < 2<<30:
+        raise RuntimeError('less than 2 GiB of container memory left')
+    if read_counts(groups['memory']/'memory.oom_control')['under_oom']:
+        raise RuntimeError('memory controller is under pressure')
+    observable=counters(groups)[-1] is not None
+    processors=allowed[:8]
+    os.sched_setaffinity(0,processors)
+    if set(os.sched_getaffinity(0))!=set(processors):
+        raise RuntimeError('processor binding changed during preflight')
+    return groups,{'architecture':platform.machine(),'linux_release':'.'.join(platform.release().split('.')[:2]),
+            'cgroup_version':1,'oom_kills_observable':observable,
+            'cpu_quota':quota/period if quota!=-1 else None,'allowed_count':len(allowed),'representative_processors':len(processors),
+            'memory_limit_bytes':memory,'compiler':subprocess.check_output(['gcc','-dumpfullversion','-dumpversion'],text=True).strip(),
+            'record_index_bits':32,'allocator_commit':'5c1cb43063a1aadd8639f26c2393b10d9e46af2e',
+            'blockmalloc_commit':'781d8ce8b378bc73c83332b0e9c89ea77a2581a0'}
+
+def build(case, temporary):
+    kind,_,_,width=case[:4]
+    if kind=='regions':
+        width=int(width[5:]) if str(width).startswith('slots') else 64
+    executable=temporary/(kind+str(width))
+    if executable.exists():return executable
+    flags=['-O3','-pthread','-I../../include','-I../../../blockmalloc/include','-Wall','-Wextra','-Werror']
+    if kind=='regions':
+        flags+=['-march=native','-DNDEBUG']
+        record=temporary/f'records{width}.o'
+        driver=temporary/'regions.o'
+        if not driver.exists():
+            subprocess.run(['g++','-std=gnu++17',*flags,'-c','regions.cpp','-o',driver],check=True,timeout=120)
+        subprocess.run(['gcc','-std=gnu11',*flags,f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}',
+                        '-c','records.c','-o',record],check=True,timeout=90)
+        subprocess.run(['g++','-pthread',driver,record,'-o',executable],check=True,timeout=30)
+    else:
+        subprocess.run(['gcc','-std=c11','-D_DARWIN_C_SOURCE',*flags,f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}',
+                        kind+'.c','-o',executable],check=True,timeout=90)
+    return executable
+
+def execute(command,limit):
+    with tempfile.TemporaryFile() as output,subprocess.Popen(command,start_new_session=True,stdout=output) as process:
+        try:
+            process.wait(timeout=limit)
+            status='success' if process.returncode==0 else 'exit-'+str(process.returncode)
+        except subprocess.TimeoutExpired:
+            status='timeout'
+        finally:
+            if process.poll()!=0:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                process.wait()
+        output.seek(0)
+        return status, list(csv.reader(output.read().decode().splitlines()))
+
+def manifest():
+    paths=['run.py','accept.py','regions.cpp','records.c','concurrent.c','placement.h','address.c','serialized.c',
+           '../../include/nestedslotboxmalloc/nestedslotboxmalloc.h','../../../blockmalloc/include/blockmalloc/blockmalloc.h',
+           '../../../blockmalloc/include/blockmalloc/lock.h']
+    return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement'))
+    parser.add_argument('node',choices=('A','B','C'))
+    args=parser.parse_args()
+    os.chdir(directory)
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    groups,settings=preflight()
+    settings['manifest']=manifest()
+    if args.stage=='preflight':
+        cores=set()
+        domains=set()
+        for processor in os.sched_getaffinity(0):
+            location=Path('/sys/devices/system/cpu')/f'cpu{processor}'
+            topology=location/'topology'
+            pair=[topology/'physical_package_id',topology/'core_id']
+            if all(item.is_file() for item in pair):
+                cores.add(tuple(int(item.read_text()) for item in pair))
+            domains.update(node.name for node in location.glob('node[0-9]*'))
+        settings['observed_core_count']=len(cores) or None
+        settings['observed_numa_node_count']=len(domains) or None
+        print(json.dumps(settings,sort_keys=True,indent=2))
+        return
+    if args.stage in ('regions','supplement'):
+        macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
+        settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
+    start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    name='nestedslotboxmalloc-'+args.node+'-'+args.stage+'-'+start+'-'+uuid4().hex[:12]
+    target=Path(name)
+    target.mkdir()
+    settings.update({'stage':args.stage,'node':args.node,'start':start})
+    (target/'environment.json').write_text(json.dumps(settings,sort_keys=True,indent=2)+'\n')
+    cases=plan(args.stage)
+    print(target,len(cases),'cases',flush=True)
+    deadline=time.monotonic()+2400
+    with tempfile.TemporaryDirectory(dir=directory) as temporary,(target/'runs.csv').open('w') as log:
+        ledger=csv.writer(log)
+        ledger.writerow(ledger_columns)
+        for index,case in enumerate(cases,1):
+            if time.monotonic()>=deadline:break
+            kind,block,workload,configuration=case[:4]
+            executable=build(case,Path(temporary))
+            started=time.monotonic()
+            before=counters(groups)
+            status,rows=execute([executable,*map(str,case[4:])],max(1,min(150,deadline-started)))
+            elapsed=round((time.monotonic()-started)*1000)
+            changes=differences(before,counters(groups))
+            path=target/(kind+'.csv')
+            exists=path.exists()
+            with path.open('a') as data:
+                writer=csv.writer(data)
+                if not exists:writer.writerow(['trial',*columns[kind].split()])
+                for row in rows:
+                    if len(row)!=len(columns[kind].split()):raise ValueError('unexpected field count')
+                    writer.writerow([index,*row])
+            ledger.writerow([index,kind,block,workload,configuration,status,len(rows),elapsed,*changes])
+            log.flush()
+            print(index,status,elapsed,'ms',flush=True)
+            if changes[-1] or status!='success':break
+    print('results',target,flush=True)
+    subprocess.run([sys.executable,'accept.py',target],check=True)
+
+if __name__=='__main__':main()
