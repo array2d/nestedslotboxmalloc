@@ -125,8 +125,11 @@ def inspect(folder):
             window=rows[-(rounds or 1):]
             require(all(int(r['completed'])>0 and int(r['elapsed_nanoseconds'])>0 for r in window))
             if rounds:
-                require(all(r['objects']==r['completed'] and r['requested_bytes']==r['live_bytes'] for r in window))
-                require(all(int(r['consumed_bytes'])>=int(r['live_bytes'])>0 for r in (window if measured else [final])))
+                require(all(r['objects']==r['completed'] for r in window))
+                samples=window if measured else [final]
+                require(all(int(r['consumed_bytes'])>=int(r['live_bytes'])==int(r['requested_bytes'])>0 for r in samples))
+                if not measured:
+                    require(all(r['live_bytes']==r['capacity_bytes']==r['consumed_bytes']=='0' for r in window[:-1]))
             operations=sum(int(r['completed']) for r in window)
             if capacity:
                 capacities[configuration,target]+=1
