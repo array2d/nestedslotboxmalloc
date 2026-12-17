@@ -1,11 +1,12 @@
 \section{Which space is eligible for search?}\label{section:model}
 
-\subsection{Which holes can a successor use?}
+\subsection{Eligibility at handoff}
+To identify a loss of reusable space, we follow a producer's objects through a change of workers. We focus on groups that retain at least one live neighbor because an empty group can return to a global pool even when individual holes cannot.
 At handoff let $H$ contain the departing producer's released blocks in groups with survivors, $E(r)\subseteq H$ those matching request $r$, $P$ the free positions in the index and $A_c$ the positions worker $c$ may allocate. For fixed blocks with no further constraints the candidates are
 \begin{equation}\label{equation:grant}
 G_c(r)=E(r)\cap P\cap A_c .
 \end{equation}
-An empty intersection rules out these holes. Claims, returns and transfers change the sets. Variable runs also require alignment, length and boundary checks. Overlapping candidates cannot be summed.
+A position drops out of the intersection if the bitmap still shows it as occupied or the slab belongs to a different worker. In the database replay we change these two conditions independently and measure which positions a successor recovers (Appendix~\ref{section:handoffresults}). For variable-length runs, the successor must also satisfy alignment and box boundaries. Since two candidate runs can overlap, their lengths do not in general add up to the available capacity.
 
 For each released block $h$, let $I_h$ denote its old requested byte interval. For replacements with intervals $J_i$, define distinct and cumulative overlap
 \begin{equation}\label{equation:overlap}
@@ -25,7 +26,7 @@ Here $T$ counts distinct allocation identities with live blocks in this class. O
 
 \subsection{How a few survivors can pin many slabs}\label{section:prediction}
 
-Let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume whole-page blocks and a successor unable to use remote frees in nonempty slabs. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with survivors and $U_1$ count distinct payload page bytes through the first refill.
+The same number of survivors can confine a successor to different fractions of the original range. Keeping the first few objects in allocation order may leave most slabs completely empty. Scattering the same objects across slabs can instead leave a live neighbor beside many more holes. To quantify this effect, let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume whole-page blocks and a successor unable to use remote frees in nonempty slabs. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with survivors and $U_1$ count distinct payload page bytes through the first refill.
 
 \textit{[Derived]} A slab avoids all survivors exactly when the sample comes from the other $M-b$ blocks. By linearity of expectation and counting the slots available to the new writer,
 \begin{equation}\label{equation:pinned}

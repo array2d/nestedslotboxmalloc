@@ -7,12 +7,12 @@
 \definecolor{mist}{HTML}{E8EDF2}
 \fill[white] (0,0) rectangle (560,306);
 \node[anchor=west,font=\sffamily\bfseries] at (18,286) {One contiguous region};
-\node[anchor=east,text=slate] at (542,286) {39,056 bytes};
+\node[anchor=east,text=slate] at (542,286) {41,104 bytes};
 \draw[headblue,->,line width=1.3pt] (18,263) -- (222,263);
 \draw[bodyorange,->,line width=1.3pt] (542,263) -- (228,263);
 \fill[headblue] (18,214) rectangle (225,253);
 \fill[bodyorange] (225,214) rectangle (542,253);
-\node[text=white,font=\sffamily\bfseries] at (121.5,233.5) {Head \quad 6,288 bytes};
+\node[text=white,font=\sffamily\bfseries] at (121.5,233.5) {Head \quad 8,336 bytes};
 \node[text=white,font=\sffamily\bfseries] at (383.5,233.5) {Body \quad 32,768 bytes};
 \foreach \position in {18,225,542}{
   \draw[ink] (\position,214) -- +(0,-6);
@@ -23,7 +23,7 @@
 \draw[slate!35] (18,177) -- (542,177);
 \node[anchor=west,text=headblue,font=\sffamily\bfseries] at (18,159) {Head layout at $N=64$};
 \node[anchor=east,text=slate] at (542,159) {Offsets from $L$};
-\foreach \fieldPosition/\fieldWidth/\fieldName/\amount in {18/66/Lock + $N$/64,86/114/Access records/2048,202/74/State/80}{
+\foreach \fieldPosition/\fieldWidth/\fieldName/\amount in {18/66/Lock + $N$/64,86/114/Access records/4096,202/74/State/80}{
   \fill[bluewash] (\fieldPosition,114) rectangle +(\fieldWidth,30);
   \node at (\fieldPosition+\fieldWidth/2,129) {\fieldName};
   \node[text=slate] at (\fieldPosition+\fieldWidth/2,102) {\amount\ bytes};
@@ -41,7 +41,7 @@
 }
 \fill[headblue] (138,42) rectangle +(39,30);
 \node[text=white] at (157.5,57) {0};
-\foreach \position/\offset in {18/2192,89/2212,138/2448,178.4/2832,542/6288}{
+\foreach \position/\offset in {18/4240,89/4260,138/4496,178.4/4880,542/8336}{
   \draw[ink] (\position,42) -- +(0,-5);
   \node[text=slate] at (\position,27) {\offset};
 }

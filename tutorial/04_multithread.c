@@ -59,7 +59,7 @@ int main() {
     memset(meta, 0, META_SIZE);
     memset(data, 0, DATA_SIZE);
 
-    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE) != 0) {
+    if (nestedslotboxmalloc_initialize(meta, META_SIZE, DATA_SIZE, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0) {
         printf("[ERROR] nestedslotboxmalloc_initialize failed\n");
         return 1;
     }

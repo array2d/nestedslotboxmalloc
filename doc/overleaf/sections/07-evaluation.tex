@@ -1,13 +1,15 @@
 \section{Evaluation}\label{section:evaluation}
 
-\subsection{When does one less descent pay?}\label{section:pathtest}
+The central question is whether the fanout that minimizes traversal work also serves a shared workload well. We start with a single admissible path, introduce competing workers and then hold the number of workers fixed while varying the work required to reuse a leaf. Along the way, we distinguish three reasons a choice can fail. A width can run out of records, a sequence of releases can leave no suitable run, or a feasible width can simply cost more time than another.
 
-\textit{[Measured]} The depth series at 32 slots yielded $\alpha=6.68$~ns per descent (inclusive quartiles 6.47--6.78). The scan series at 512 slots yielded $\beta=0.86$~ns per additional word position across both searches (0.80--1.04). All counted settings followed the intended path (Section~\ref{section:pathprotocol}).
+\subsection{The cost of saving one descent}\label{section:pathtest}
 
-\textit{[Derived]} At 128~MiB the frozen slopes predict a 4.09~ns saving for a full scan at 256 versus 64 slots. \textit{[Measured]} The direction held in 18 of 21 rounds. The median saving was only 1.30~ns (1.10--1.63). Across the five held-out widths, median full-scan times were 82.95, 65.79, 73.20, 64.38 and 79.40~ns at 16, 64, 128, 256 and 1,024 slots respectively. We compute savings within rounds before taking medians.
+\textit{[Measured]} On the Core i9, descending one more level cost $\alpha=6.68$~ns with 32 slots (inclusive quartiles 6.47--6.78). Examining another word position across both searches cost $\beta=0.86$~ns with 512 slots (0.80--1.04). Separate counters confirmed that each measurement followed the intended path (Section~\ref{section:pathprotocol}).
 
-\paragraph{Where the model fails.}
-At 256 and 1,024 slots a hit on word four takes two descents and four words per search. Equation~\eqref{equation:difference} assigns them the same cost. \textit{[Measured]} Relative to 64 slots their median differences have opposite signs, $-1.30$ and $+1.52$~ns. At 1,024 slots the median first becomes positive at word three. The model predicts word nine. Even for a first-word hit, 128 and 64 slots differ by 6.51~ns at equal depth.
+\textit{[Derived]} For a 128~MiB range these slopes favor 256 slots over 64 by 4.09~ns when the search scans the entire mask. The wider box saves a descent and pays for three additional words. \textit{[Measured]} Although the wider box won 18 of 21 paired rounds, its median saving was only 1.30~ns (1.10--1.63). Across the five held-out widths of 16, 64, 128, 256 and 1,024 slots, the median full-scan times were 82.95, 65.79, 73.20, 64.38 and 79.40~ns respectively. Savings use differences within rounds.
+
+\paragraph{A counterexample at equal depth.}
+A stronger test of Equation~\eqref{equation:difference} compares two builds for which the model makes the same prediction. At 256 and 1,024 slots, a hit on the fourth word requires two descents and four words per search. \textit{[Measured]} Yet one build beat the 64-slot reference by 1.30~ns and the other lost by 1.52~ns. At 1,024 slots the median difference became positive at the third word, well before the predicted ninth. Even a first-word hit differed by 6.51~ns between 128 and 64 slots at equal depth. This last observation led us to measure the starting cost of each build before asking how much explanatory power the slope retained.
 
 \paragraph{How much does the scan slope add?}
 After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting cost for each build. Let $t_{N,q,j}$ denote mean allocation time in round $j$. For a first-word hit we measured a paired baseline on 21 new rounds (seed 54103). We then predicted costs in a separate 21-round series (seed 54104) using either the baseline alone or the baseline plus the original scan increment.
@@ -18,10 +20,10 @@ After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting 
  \widehat\Delta_N^{\,1}(q)=b_N+(q-1)\beta .
 \end{aligned}
 \end{equation}
-Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. Each setting has equal weight. The slope-free control is a post hoc comparison.
+Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. We report the pooled median and a weighted median giving each of the three widths mass $1/3$, split equally over its tested positions. The slope-free control is a post hoc comparison.
 
 \begin{table}[t]
-\caption{The scan increment reduced error only on Intel. \textit{[Measured]} Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The last row pools positions within each host.}
+\caption{The scan increment reduced error only on Intel. \textit{[Measured]} Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The All row pools 19 positions. The Equal row assigns each width one third of the mass.}
 \label{table:patherrors}
 \centering\footnotesize
 \setlength{\tabcolsep}{3pt}
@@ -36,6 +38,7 @@ $N$ & Hits & Depth & First & Both & Depth & First & Both\\
 1024 & 15 & 6.850 & 8.303 & 1.259 & 1.680 & 0.244 & 0.425\\
 \midrule
 All & 19 & 6.720 & 6.526 & 1.129 & 1.618 & 0.258 & 0.456\\
+Equal & 19 & 6.449 & 1.501 & 0.240 & 1.680 & 0.273 & 0.425\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -72,9 +75,50 @@ All & 19 & 6.720 & 6.526 & 1.129 & 1.618 & 0.258 & 0.456\\
 \label{figure:crossover}
 \end{figure}
 
-\subsection{Which fanout wins on a fresh replay?}\label{section:fanoutresults}
+\subsection{Changing tensor shapes at fixed live demand}\label{section:shapes}
 
-\textit{[Measured]} In the original screen each of the seven fanouts led at least one of 15 short cases by median validation rate. The 64-slot configuration led five, more than any other width. Equation~\eqref{equation:choice} chose the eventual leader in four cases, including three with one worker. With 16 workers on rotating mixed sizes, it chose 64 slots. That choice delivered 5.59 million replacements/s against 16.50 for 128 slots. A short calibration can select poorly even on a repeat of the same trace.
+A search that visits fewer words can still be the wrong choice if the next tensor cannot be placed. We tested the prediction above by varying the spread of the live size distribution without changing its mean. The control replaced two equal buffers with two more of the original size. The treatment replaced them with the shorter and longer buffers from Section~\ref{section:fanout}.
+
+\textit{[Theoretical test]} We ran the allocator on the Head alone with an 8~GiB logical budget, 32-bit indices and a 4~MiB pool. Each fresh trial began with 48 tensors in increasing identifier order. We paired adjacent identifiers or matched the first half against the second. After releasing both members of a pair, we requested the shorter or the longer buffer first. We verified the capacity and disjointness of all live intervals after each complete pair. This gives four changing-shape histories and two controls for each of seven widths per host. The test uses a single caller and measures feasibility without payload access, tensor copies or inference.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.232cm,y=1.39cm,font=\scriptsize]
+\foreach \v in {6,7,8}{
+ \draw[black!17] (0,\v) -- (24,\v);
+ \node[left] at (0,\v) {\v};
+}
+\foreach \x in {0,4,8,12,16,20,24}{
+ \draw[black!45] (\x,5.83)--(\x,5.78);
+ \node[below] at (\x,5.78) {\x};
+}
+\draw[black!70] (0,8.23)--(0,5.83)--(24,5.83);
+\node[rotate=90] at (-2.6,7) {Rounded demand (GiB)};
+\node at (12,5.22) {Completed shape changes (pairs)};
+\draw[black!60,dashed] (0,8)--(24,8);
+\node[above left] at (24,8) {Body limit};
+\draw[orange!80!black,thick] (0,6)--(16,8);
+\fill[orange!80!black] (16,8) circle (2pt);
+\node[above left,orange!80!black] at (11,7.375) {64 slots};
+\draw[teal!70!black,thick] (0,6)--(24,6.1875);
+\fill[teal!70!black] (24,6.1875) circle (2pt);
+\draw[blue!75!black,thick,dashed] (0,6)--(16,6.125);
+\draw[blue!75!black,thick] (16,6.125) circle (2.3pt);
+\draw[blue!75!black] (16,6.125)--(13,6.52);
+\node[left,blue!75!black] at (13,6.52) {32 slots};
+\draw[teal!70!black] (24,6.1875)--(23,6.8);
+\node[left,teal!70!black] at (23.5,6.9) {1,024 slots};
+\end{tikzpicture}
+\caption{The same rounded demand can yield different outcomes. \textit{[Derived]} The 32- and 1,024-slot curves coincide through pair 16. \textit{[Theoretical test result]} The open circle marks the last complete pair at 32 slots. Only the 1,024-slot curve continues to pair 24 among these three widths.}
+\Description{At pair 16 the 64-slot root has filled eight GiB. The 32-slot layout has used 6.125 GiB but needs a further box at pair 17. The 1,024-slot layout completes pair 24 at 6.1875 GiB.}
+\label{figure:shapes}
+\end{figure}
+
+\textit{[Theoretical test result]} The Core i9 and M4 agreed on all 42 cases per host. All unchanged-size controls completed 24 pairs. With changing shapes, 16, 32, 64 and 256 slots stopped during pair 17 in every order, whereas 128, 512 and 1,024 slots completed all 24. At the last successful step, the 32-slot build had used only 6,272~MiB, leaving 1,920~MiB of free slots. Those slots could not form another box (Figure~\ref{figure:shapes}). Changing the order within a pair could change which request failed, but could not change the number of complete pairs in this test.
+
+\subsection{Selecting a fanout on one replay and testing it on another}\label{section:fanoutresults}
+
+If the path model cannot rank builds reliably, a developer might instead try each width briefly and keep the fastest one. We tested that approach by withholding the last four rounds from the selection rule. \textit{[Measured]} In the original screen each of the seven fanouts led at least one of 15 short cases by median validation rate. The 64-slot configuration led five, more than any other width. Equation~\eqref{equation:choice} chose the eventual leader in four cases, including three with one worker. With 16 workers on rotating mixed sizes, it chose 64 slots. That choice delivered 5.59 million replacements/s against 16.50 for 128 slots. A short calibration can select poorly even on a repeat of the same trace.
 
 \paragraph{One build across cases.}
 \textit{[Derived]} To compare trace-specific and fixed choices, divide each validation rate by the highest validation rate on that case. This ratio uses a retrospective maximum, so it favors the observed leader. Each case receives equal weight.
@@ -202,7 +246,7 @@ Boxes 64 & 1.000 [1.000, 1.000] & 1050 & 150 & 25.05 & 21.98 & 10.83 & 12.73 & 2
 \end{tabular}
 \end{table*}
 
-\subsection{When does a flat index suffice?}
+\subsection{When does a flat index suffice?}\label{section:flatcontrol}
 
 \textit{[Measured]} Table~\ref{table:comparison} compares all 29 configurations in the same ten blocks. At eight processes, 32 flat regions delivered 16.03 [11.90, 17.32] million replacements/s on short rotation versus 11.77 [7.86, 15.48] for 64-slot boxes. The flat configuration failed tensor verification and has no overall ratio. Among complete process configurations the highest median ratio belonged to Cxlalloc at 1.684 [1.625, 1.798]. It also led at both pressure targets in the separate rotation experiment. Cxlalloc permits private reuse and growth beyond the initial size. A throughput ratio at matched demand cannot establish equal capacity or ownership.
 
@@ -218,72 +262,11 @@ Boxes 64 & 1.000 [1.000, 1.000] & 1050 & 150 & 25.05 & 21.98 & 10.83 & 12.73 & 2
 \paragraph{Wide requests change the comparison.}
 \textit{[Measured]} At one worker, 64-slot boxes recorded 6.37 [5.69, 7.63] million replacements/s versus 0.12 [0.09, 0.13] for Cxlalloc. At eight workers they recorded 2.57 [1.05, 4.20] versus 0.17 [0.13, 0.20]. Each epoch has only 16 replacements. The wide trace measures allocation and release, without copying or computing on tensors. Eight Boost regions leave less than 1~GiB usable per region after metadata. With 16 or 32 regions even the region span is smaller than the largest request. The single flat bitmap also failed despite having no partition boundary.
 
-\subsection{Does the wide result carry over to a decoder?}\label{section:tensorresults}
+\paragraph{A decoder trace reverses the result.}
+\textit{[Measured]} At eight rotating processes Cxlalloc led a full decoder replay at 47.83 million pairs/s. The fastest box width, 1,024, reached 16.34. Only 128 of 3,808 pairs per stream survive a step. Changing their lifetime or the order of allocation and release changes the ranking. Five traces gave five different leading widths among the boxes (Appendix~\ref{section:replays}, Table~\ref{table:dynamic}).
 
-\textit{[Measured]} Cxlalloc led the process configurations on the complete decoder trace for all four assignments. At eight rotating workers it sustained 47.83 million pairs/s. The fastest box width was 1,024 at 16.34 million/s (Table~\ref{table:dynamic}). The earlier wide trace would have suggested a different ranking.
-
-\begin{table*}[t]
-\caption{Cxlalloc leads the decoder replay among processes. The 64-slot build leads Cxlalloc on both wide sequences. \textit{[Measured]} Millions of completed allocation and release pairs per second at eight rotating workers, ordered within groups by decreasing decoder median. Brackets give inclusive quartiles over seven trials. The two wide columns change the order within a stream. The last two columns include synchronization gaps on the same wide runs. F marks an allocation failure, X an abnormal exit and U an unsupported size. We withhold rates on any incomplete configuration.}
-\label{table:dynamic}
-\centering\small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lrrrrrrr@{}}
-\toprule
-& \multicolumn{3}{c}{Decoder and variants} & \multicolumn{2}{c}{Wide, first action} & \multicolumn{2}{c}{With gaps, first action}\\
-\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
-Implementation & Decoder $\downarrow$ [Q1, Q3] & Cache & Retained & Release & Allocate & Release & Allocate\\
-\midrule
-\multicolumn{8}{@{}l}{\emph{Separate processes}}\\
-Cxlalloc & 47.83 [43.95, 48.45] & 15.40 & 7.76 & 0.301 & 0.267 & 0.249 & 0.213\\
-Boxes 1024 & 16.34 [14.66, 17.10] & 10.04 & 6.43 & 3.35 & 3.32 & 1.17 & 1.20\\
-Boxes 512 & 14.94 [14.36, 16.01] & 9.88 & 8.54 & 3.41 & 3.49 & 1.19 & 1.16\\
-Boxes 256 & 14.61 [14.33, 14.88] & 10.65 & 4.05 & 3.81 & 0.715 & 1.23 & 0.234\\
-Boxes 64 & 14.07 [12.85, 14.56] & 11.20 & 6.22 & 3.56 & 0.940 & 1.25 & 0.298\\
-Boxes 128 & 12.25 [11.29, 12.91] & 1.22 & 1.62 & F & F & F & F\\
-Boxes 32 & 12.08 [11.54, 12.14] & 10.11 & 5.90 & 1.64 & 2.73 & 0.610 & 1.04\\
-Boxes 16 & 7.72 [7.67, 7.89] & 10.70 & 8.71 & F & F & F & F\\
-Bitmap 16 & 7.35 [6.80, 7.44] & 1.71 & 0.458 & F & F & F & F\\
-Bitmap 8 & 7.28 [7.02, 7.43] & 1.50 & 0.410 & F & F & F & F\\
-Bitmap 32 & 7.21 [6.77, 7.23] & 1.78 & 0.269 & F & F & F & F\\
-Bitmap 4 & 5.87 [5.69, 5.93] & 0.793 & 0.448 & F & F & F & F\\
-Boost trees 8 & 5.17 [5.03, 5.24] & 1.13 & 1.38 & F & F & F & F\\
-Boost trees 32 & 5.04 [4.82, 5.20] & 2.97 & 1.83 & F & F & F & F\\
-Boost trees 16 & 4.93 [4.64, 5.20] & 1.21 & 1.52 & F & F & F & F\\
-Boost trees 4 & 4.90 [4.81, 4.98] & 0.977 & 1.01 & 0.653 & 0.416 & 0.470 & 0.316\\
-Bitmap 2 & 2.62 [2.57, 2.76] & 0.509 & 0.203 & F & F & F & F\\
-Lightning & 2.25 [2.22, 2.30] & 0.239 & 0.179 & X & X & X & X\\
-Boost trees 2 & 1.94 [1.92, 1.95] & 0.919 & 0.727 & 0.277 & 0.280 & 0.239 & 0.242\\
-Boost sequential & 1.75 [1.68, 1.78] & 0.959 & 0.431 & 0.207 & 0.296 & 0.172 & 0.255\\
-Bitmap 1 & 1.11 [1.08, 1.16] & 0.240 & 0.041 & F & F & F & F\\
-Binary buddy & 1.07 [1.06, 1.08] & 0.906 & 0.519 & 0.495 & 0.385 & 0.344 & 0.304\\
-Boost tree & 0.904 [0.889, 0.909] & 0.440 & 0.238 & 0.157 & 0.173 & 0.140 & 0.155\\
-nOS-V & X & 9.59 & 7.32 & U & U & U & U\\
-\midrule
-\multicolumn{8}{@{}l}{\emph{Threads in one process}}\\
-TCMalloc & 57.24 [54.26, 64.52] & 16.28 & 5.78 & 0.954 & 0.667 & 0.616 & 0.421\\
-jemalloc & 44.70 [40.96, 50.51] & 4.86 & 3.86 & 1.13 & 0.374 & 0.668 & 0.216\\
-glibc malloc & 32.99 [31.77, 33.79] & 1.97 & 2.16 & 0.365 & 0.334 & 0.286 & 0.276\\
-mimalloc & 15.39 [13.71, 15.68] & 5.02 & 3.34 & 0.046 & 0.034 & 0.040 & 0.029\\
-Boxes 64 & 14.53 [13.71, 14.65] & 11.36 & 7.69 & 4.06 & 3.95 & 1.35 & 1.30\\
-\bottomrule
-\end{tabular}
-\end{table*}
-
-\paragraph{Which objects change hands?}
-\textit{[Measured]} Of 3,808 pairs per captured stream, 3,680 begin and end within a step. The 128 cache pairs survive to the next step. They account for 3.36\% of pairs and 24.42\% of requested bytes. Even with rotation most releases in the complete trace remain local. At eight workers the local and rotating medians were 46.09 and 47.83 million pairs/s for Cxlalloc and 14.57 and 14.07 for 64-slot boxes. On cache pairs alone the corresponding rates were 6.93 and 15.40 for Cxlalloc and 10.16 and 11.20 for boxes. Remote release alone does not predict the ordering.
-
-\paragraph{How long does the old storage live?}
-\textit{[Measured]} Delaying cache release by four steps increased the peak requested bytes in a serial traversal of 16 streams from 5,291,008 to 25,722,880. At eight rotating workers the median leader among boxes changed from 64 slots to 16. With delayed release, the quartiles for 16 slots (5.06--9.09 million pairs/s) overlap those for Cxlalloc (5.23--10.75). With 16 rotating workers, 64-slot boxes reached 3.96 [1.71, 6.46] versus 1.19 [0.84, 1.50] for Cxlalloc. Without that synthetic delay, Cxlalloc led the same 64-slot build 5.48 to 3.89.
-
-\paragraph{What does allocation order change?}
-\textit{[Measured]} At eight rotating workers the five active-rate columns in Table~\ref{table:dynamic} have five different median-leading box widths. On wide sequences the leader changed from 256 slots with release first to 512 with allocation first. These are descriptive maxima over all seven trials. This comparison has no separate selection phase.
-
-For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.301 [0.280, 0.315] for Cxlalloc. The median allocation and release 99th percentiles were 2,489 and 1,412~ns versus 145,963 and 153,623~ns. Including gaps narrowed the advantage from $11.8\times$ to $5.0\times$ (1.249 versus 0.249 million pairs/s). Allocating first reduced the corresponding rates with gaps to 0.298 and 0.213 million pairs/s. Their ranges overlap (0.224--1.414 and 0.051--0.240). An application that copies to a new tensor cannot assume the release-first gain.
-
-\paragraph{Incomplete replays.}
-\textit{[Measured]} Of 580 configurations, 480 completed. Allocation failed in 83, including five that passed verification. Eight exceeded the nOS-V size limit. Three nOS-V decoder checks and six Lightning wide checks exited abnormally. All seven box widths completed the three decoder variants. At eight rotating workers, 16 and 128 slots failed both wide orders, as did all flat bitmaps. A high rate for the short wide trace does not guarantee completion under repeated resizing.
-
-\subsection{How much space can a new thread reach?}\label{section:owners}
+\subsection{How ownership changes the space available to a successor}
+Cxlalloc led the decoder replay, where most objects died within the step that allocated them. To study what happens when the allocating workers pause, we changed the question from how quickly those workers can reuse their own storage to how much a new worker can claim in the same address range.\label{section:owners}
 
 \textit{[Measured]} We varied the number of producers while holding the live payload constant. In one Linux process, $T$ threads shared 256 equal requests round-robin on a fresh heap and paused outside the allocator. A new identity then requested enough objects to bring the live payload to 128~MiB. We counted the successor's payload inside the 128~MiB Body for boxes and inside a window of the same length starting at Cxlalloc's lowest initial address. Cxlalloc could extend beyond the window. Every request succeeded.
 
@@ -318,56 +301,11 @@ For 64 slots, releasing first gave 3.56 [1.89, 4.00] million pairs/s versus 0.30
 
 Joining producers while keeping their objects live gave identical results. When producers freed all objects before exiting, both allocators placed all 128~MiB inside. The 360 trials isolate a temporary loss of shareable space for a new identity. The metric says nothing about resident memory, permanent leakage or throughput.
 
-\subsection{Which positions can the successor use?}\label{section:handoffresults}
-\textit{[Measured]} Restoring positions before transfer changed the linked slab count from 23 to 49. We fixed membership before intervention. All 24 instrumented runs agreed on 15,068 pre-handoff offsets and slab identifiers. Of the 28 slabs in $T$, two were already linked. The other 21 linked slabs formed $O$.
+\paragraph{A database handoff.}
+\textit{[Measured]} In a separate SQLite replay we independently restored free positions and transferred the right to allocate from their slabs. The successor recovered all 2,578 selected positions only with both changes. Its smallest tested six-of-six memory limit then fell from 39 to 27~MiB. This controlled change to Cxlalloc required quiescence (Appendix~\ref{section:handoffresults}). The same replay completed at 22~MiB for boxes and 21~MiB for Boost tree best fit in a separate scan.
 
-\begin{table*}[t]
-\caption{Only restoration with transfer of $T$ recovered the selected positions. \textit{[Measured]} Experimental Cxlalloc. Rows follow the smallest tested six-of-six limit, then median peak at 192~MiB, both ascending. Each of the five middle columns counts completions out of six at the indicated limit in MiB. All settings failed at 24 and 25 and completed at 40 and 192. At 28, 29, 36 and 37 the counts matched 32. All three offset traces per setting agreed on the new 4~KiB pages and reused positions.}
-\label{table:handoff}
-\centering\small
-\begin{tabular}{@{}llrrrrrrrrr@{}}
-\toprule
-Restored & Slabs to C & 26 & 27 & 32 & 38 & 39 & Limit (MiB) & Peak at 192 (MiB) & New pages & Reused\\
-\midrule
-Yes & $T\cup O$ &0&6&6&6&6&27&27.20&100&2,578\\
-Yes & $T$       &0&6&6&6&6&27&27.35&106&2,578\\
-Yes & $O$       &0&0&0&5&6&39&38.14&2,917&0\\
-No  & $O$       &0&0&0&4&6&39&38.20&2,917&0\\
-No  & $T\cup O$ &0&0&0&5&6&39&38.58&3,016&0\\
-Yes & None      &0&0&0&0&6&39&38.70&3,051&0\\
-No  & None      &0&0&0&0&6&39&38.77&3,051&0\\
-No  & $T$       &0&0&0&0&6&39&38.92&3,150&0\\
-\bottomrule
-\end{tabular}
-\end{table*}
-
-\textit{[Measured]} Each of the 2,578 selected requests was 2,312 bytes in a 4,096-byte class. C made 120,797 requests. Only restoration with transfer of $T$ enabled reuse of the selected positions. Every position was used in both such settings. One position received eight requests of 2,248 bytes each, leaving 64 old bytes uncovered. Equation~\eqref{equation:overlap} gives $D=5{,}960{,}272$ distinct bytes and $R=65{,}590{,}992$ bytes with repeats. The eligible cohort represents one class despite the variable input.
-
-\begin{table}[t]
-\caption{Unseen slabs account for most avoided first touches. \textit{[Measured]} New payload pages with all 49 slabs assigned to C, sorted by reduction. Unseen slabs had no prior payload. Other prior slabs exclude $T$ and $O$.}
-\label{table:intervention}
-\centering\small
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Slabs & Unrestored & Restored & Reduction\\
-\midrule
-Unseen & 2,818 & 0 & 2,818\\
-Target $T$ & 99 & 1 & 98\\
-Other linked $O$ & 0 & 0 & 0\\
-Other prior & 99 & 99 & 0\\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textit{[Measured]} Holding all 49 identifiers fixed, restoration reduced new pages from 3,016 to 100. Of the 2,916 fewer first touches, 2,818 were in previously unseen slabs and 98 in $T$ (Table~\ref{table:intervention}). With only $T$ transferred, the counts fell from 3,150 to 106. These differences include subsequent placement decisions. They cannot be read as a one-to-one saving per hole or as physical memory charges.
-
-\textit{[Measured]} Of 624 budget trials, 242 completed and 382 ended in control-group memory kills. With either transfer set containing $T$, restoration reduced the observed six-of-six limit from 39 to 27~MiB (Table~\ref{table:handoff}). Some settings completed five trials at 38~MiB. This criterion describes the sampled grid. In the separate scan the corresponding limits were 21 for Boost tree best fit, 22 for Nested Slot Boxes and 39 for original Cxlalloc. The 6~MiB gap between 27 and 21 remains unexplained.
-
-\paragraph{How much did C's requests overlap the released intervals?}
-\textit{[Measured]} Nine unmodified replays tracked the same 2,578 intervals totaling 5,960,336 requested bytes. All three runs per library agreed. With Boost tree best fit and Nested Slot Boxes, C's requests intersected every selected interval. Distinct coverage $D$ was 5,954,696 and 5,953,344 bytes respectively, with cumulative coverage $R$ of 82,343,440 and 74,466,192 bytes. Neither count in Equation~\eqref{equation:overlap} measures bytes written. Payload page counts stayed at 3,738 and 3,981 respectively after handoff. With original Cxlalloc, C's requests missed every selected interval and added 3,051 pages to the previous 5,217.
-
-\paragraph{Within-design control.}
-\textit{[Measured]} We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting nonempty boxes to their creator forces the new writer to use a mean of 212 new addresses (192--224) over 24 random masks at $N=64$ and 1,728 (1,504--2,016) at $N=256$. Retaining a prefix requires zero and 96 respectively. Removing the restriction yields zero in every first refill.
+\paragraph{When a new writer touches the pages.}
+\textit{[Measured]} In a staged handoff two writers alternated while a third process retained the same number of objects at the front of each size group or at random positions. At a 32~MiB process-group limit, Cxlalloc completed all 24 prefix trials but no random trial. Both Boost policies and boxes completed all 24 trials per layout. The Boost policies also had lower median peaks than boxes at 128~MiB. In the uncapped random trials Cxlalloc spent less time allocating and freeing than boxes, but more time writing the replacements. The timing order reversed under prefix retention and did not carry over to the M4. Appendix~\ref{section:refill} separates the first write from subsequent access.
 
 \subsection{How does concurrency change the ranking?}
 
@@ -427,7 +365,7 @@ We repeated the test with one common driver object linked to separate adapters a
 \draw[treecolor,thick,dashed] (10.6,-0.72)--(11.4,-0.72) node[right]{Boost, 16 regions};
 \fill[treecolor] (10.95,-0.77) rectangle (11.05,-0.67);
 \end{tikzpicture}
-\caption{Boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Points show medians over five timing and three separate latency trials. The dotted line marks the 112~MiB live-request target. All eight box runs stopped during filling, before timing that stage.}
+\caption{Boxes had higher rates but slower tail allocations from 32 through 96~MiB. \textit{[Measured]} Eight workers, rotating mixed sizes, hashed tree starts. We time 16 epochs initially, two at 32~MiB and only the first epoch at each larger target. Throughput includes checking and writing data (median of five trials). Allocation latency excludes both. We take the 99th percentile of calls at each target per trial, then the median over three trials. The dotted line marks the 112~MiB live-request target. All eight box runs stopped during filling, before timing that stage.}
 \Description{The box rate starts at 9.23 million replacements per second and stays near six from 32 to 96 MiB. Its allocation tail rises above nine microseconds. The tree continues through 128 MiB.}
 \label{figure:pressure}
 \end{figure*}
@@ -456,19 +394,240 @@ Variable & 3.810 & 2.487 & 1.948 & $1.53\times$\\
 \end{tabular}
 \end{table}
 
-\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. We did not measure hinted call latencies. The designs differ in placement, indexing and locking.
+\textit{[Measured]} Starting in the just-released region raised the 16-region median from 3.612 to 6.579 for stable mixed sizes and from 3.569 to 3.913 under rotation. Table~\ref{table:hint} compares the second build with its own box runs. With the hint, doubling from 8 to 16 regions still raised the rotating rate by 32\%. This first comparison omitted hinted call latencies. The designs differ in placement, indexing and locking.
 
 \paragraph{Latency and search.}
 \textit{[Measured]} Figure~\ref{figure:pressure} shows why the completion rate alone can mislead. At 64~MiB with rotating sizes the median trial 99th percentiles for allocation and release were 11,170 and 280~ns for boxes versus 5,804 and 5,911~ns for 16 trees. Leaving each object's length unchanged reduced the box allocation percentile to 212~ns. In the separate counted runs both size orders had a median of four box visits per allocation. Their 99th percentiles were 4 for stable sizes and 958 for rotation. The slowest 1\% of rotating allocations accounted for a median 40.82\% of visits. This association does not isolate time spent searching.
 
-\paragraph{Why the 112~MiB fill stopped.}\label{section:fragmentation}
+\subsection{Transferring a choice across hosts and request histories}\label{section:transfer}
+\paragraph{Two independent hosts.}
+The rotating rate was still increasing when we stopped doubling the number of trees. We therefore extended the sweep and asked whether a choice made on one host would survive a fresh measurement on another. We repeated the release-hint comparison on two dual-socket Xeon Platinum 8336C hosts A and B (Linux 5.4, GCC 13.3, Boost 1.83, \texttt{-O3 -march=native}). Each ran eight processes on eight distinct cores in one memory domain, with 4~KiB pages, 48~KiB L1 data and 1.25~MiB L2 per core, and a 54~MiB last-level cache shared by 32 cores per socket. The hosts did not share a mapping. We retained a 128~MiB Body and 4~MiB record pool plus control fields. Each tree received the same total byte budget. When the legal span exceeded the Body, one live allocation covered the upper tail. We varied $N$ from 16 to 1,024 and the tree partition count from 32 to 1,024, both by powers of two. Trees started at the released partition and could search all others.
+
+We grew each fresh instance from 2,048 objects through 32 and 64~MiB. At each stage we replaced the live set enough times to cover at least 32,768 replacements. At 64~MiB one pass sufficed. For each of five size sequences, each randomized block ran every configuration once. Five blocks timed whole replacements including checking old contents and writing new data. Three separate blocks timed individual calls. A failed fill counted against completion and earned no rate. Only 16 slots failed, on the boundary sequence in all eight blocks per host. The other 1,024 of 1,040 trials completed.
+
+\begin{table}[t]
+\caption{Rotating 63,168 objects at 64~MiB. \textit{[Measured]} Rows follow host A throughput descending. Rates include checks and writes (median of five trials, millions of replacements/s). Each latency covers a single allocator call without payload access. We take its 99th percentile per trial, then the median over three trials, in microseconds. $N$ counts slots and $R$ counts tree partitions.}
+\label{table:transfer}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ &\multicolumn{2}{c}{Rate}&\multicolumn{2}{c}{Allocate}&\multicolumn{2}{c}{Free}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+ & A & B & A & B & A & B\\
+\midrule
+$N=128$ & 6.496 & 6.628 & 3.273 & 3.394 & 0.475 & 0.480\\
+$N=256$ & 6.070 & 6.063 & 3.364 & 3.446 & 0.505 & 0.523\\
+$N=64$ & 5.716 & 5.616 & 11.862 & 11.718 & 0.441 & 0.452\\
+$N=16$ & 4.932 & 4.881 & 13.051 & 12.899 & 0.936 & 0.919\\
+$R=1024$ & 4.249 & 4.256 & 2.933 & 2.940 & 2.601 & 2.638\\
+$R=512$ & 4.245 & 4.264 & 3.382 & 3.622 & 2.863 & 2.989\\
+$R=256$ & 4.053 & 4.000 & 4.103 & 4.120 & 4.341 & 4.218\\
+$N=512$ & 4.013 & 4.161 & 12.442 & 12.401 & 0.416 & 0.435\\
+$R=128$ & 3.765 & 3.747 & 5.575 & 5.513 & 6.886 & 6.864\\
+$R=64$ & 3.370 & 3.335 & 7.169 & 7.215 & 7.475 & 7.549\\
+$R=32$ & 2.803 & 2.778 & 7.854 & 7.889 & 9.058 & 9.030\\
+$N=32$ & 1.942 & 1.899 & 61.900 & 64.135 & 0.731 & 0.721\\
+$N=1024$ & 1.026 & 1.055 & 156.286 & 144.718 & 0.343 & 0.345\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{How strong is the control?}
+\textit{[Measured]} For rotating sizes, the median of the five paired 64-slot to 32-partition throughput ratios was 2.066 on A and 2.034 on B. Against each host's fastest observed tree it fell to 1.335 and 1.321 (Table~\ref{table:transfer}). The 512- and 1,024-partition median rates differed by under 0.3\% on both hosts. At the boundary sequence, 64 slots led the box widths but its paired ratios against 1,024 partitions were 0.991 and 0.992. The experiment compares implementations. It cannot attribute the gap to recursion alone.
+
+\paragraph{Transferring a choice.}
+We ranked widths and partition counts separately by median rotating rate in the first three timing blocks, requiring three completions. We evaluated each selected pair on the other host's five blocks. Both hosts selected 128 slots. A selected 1,024 partitions and B selected 512. Using A's choices on B gave a median paired ratio of 1.555 (range 1.023--1.594). The reverse gave 1.510 (1.456--1.779). The two directions reuse observations. The 128-slot build charged 73.76~MiB including the reserved Head, compared with 64.78--64.84~MiB for the selected trees. These measurements account for allocator space. Resident memory can differ.
+
+\textit{[Derived]} Summing only the timed 64~MiB windows for the 21 width trials costs 463~ms on A and 455~ms on B. Running the selected width twice more brings the total to 21.53 and 21.77 times the time of running fixed 64 in those last two blocks. This excludes build time, warmup and tree selection. Even holding the worker count fixed, the median paired rate of 128 relative to 64 fell from 1.155 and 1.151 under rotation to 0.334 and 0.340 for fixed 600-byte replacements. Thus the choice transferred across these hosts more readily than across these two request histories.
+
+\paragraph{What survives stronger partitioning?}
+We first repeated the two selected trees and both box widths for 32 rounds on one mapping per trial. A round changes owners and rotates groups of eight sizes across 63,168 or 94,720 objects. This gives four complete size cycles. All 240 trials completed. The 128-slot rate relative to 1,024 trees ranged from 1.483 to 1.515 by median paired ratio across hosts and targets.
+
+We then doubled the partition count twice and reran all six configurations together. Each host and target used ten randomized timing blocks, five independent latency blocks and three additional counting blocks for trees only. A fresh process group grew through 32~MiB and, for larger targets, 64~MiB before reaching the target. We timed 32 rounds there, excluding barriers and boundary checks. For the latency runs one clock interval covers checking the old object, freeing it, allocating its replacement and writing the new bytes. We took nearest-rank percentiles per round, then medians over rounds and over trials. The 32 rounds within a trial share history.
+
+\begin{table*}[t]
+\caption{With the original search, 128 slots delivered higher throughput at the same budget while 4,096 trees supported a larger live set. \textit{[Measured]} Rows within target and host follow decreasing throughput in millions of replacements/s. Latency includes the check, release, allocation and write. We take each percentile per round, then the median across 32 rounds and finally across five trials. The last column gives the largest target in MiB completed three times on a separate grid. Charge includes the reserved Head or tree overhead and gives the median of trial maxima at round boundaries. The rate ratio is the median of ten paired 128-slot/tree ratios. Brackets give ranks 2 and 9, a per-comparison 97.85\% median interval under independent continuous sampling.}
+\label{table:sustained}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rllrrrrrr@{}}
+\toprule
+MiB & Host & Index & Rate $\downarrow$ & Paired ratio [ranks] & $p_{99}$ ($\mu$s) & $p_{99.9}$ ($\mu$s) & Charge (MiB) & Grid (MiB)\\
+\midrule
+64&A&128 slots&7.764&---&3.038&5.006&73.762&104\\
+  & &4,096 trees&6.124&1.266 [1.251, 1.327]&3.013&7.122&65.434&116\\
+64&B&128 slots&7.725&---&2.974&5.078&73.762&104\\
+  & &4,096 trees&6.117&1.261 [1.256, 1.290]&3.028&7.069&65.434&116\\
+\midrule
+96&A&128 slots&7.589&---&3.163&6.579&108.607&104\\
+  & &4,096 trees&6.042&1.263 [1.255, 1.283]&3.054&5.575&97.766&116\\
+96&B&128 slots&7.516&---&3.110&5.324&108.607&104\\
+  & &4,096 trees&6.024&1.270 [1.212, 1.274]&3.029&6.051&97.767&116\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{[Measured]} All 408 timing, latency and counting trials completed. At 512, 1,024, 2,048 and 4,096 partitions the four host--target median tree rates ranged over 4.738--4.956, 5.183--5.391, 5.677--5.768 and 6.024--6.124 million/s respectively. The 128-slot build beat 4,096 partitions in all 40 timing pairs (Table~\ref{table:sustained}). Tree throughput was still increasing at the endpoint. At 96~MiB the tree had a lower 99th percentile on both hosts. The 99.9th percentile favored a different design on each host.
+
+Initial tree overhead rose from 104,592 to 821,392 bytes across this sweep. At 96~MiB the median number of extra partitions visited per replacement rose from below 0.0002 to 0.075 on each host. We tested targets from 104 through 128~MiB in steps of 4, each on three fresh mappings per host after growing through 96~MiB. There were 120 refusals in 252 trials. The highest points with three complete 32-round trials were 104~MiB at both box widths and 124, 120, 120 and 116~MiB in increasing partition order on both hosts. These are grid observations. At 96~MiB the faster box configuration charged 10.84~MiB more than 4,096 trees.
+
+\paragraph{Why does 128 lose at 600 bytes?}
+\label{section:searchcontrol}
+The width that performed well under rotation lost much of its throughput when every request was for 600 bytes. The size calculation in Figure~\ref{figure:rounding} suggests two possible costs. A worker may search through many leaves that have some space left but cannot take another object, and it may have to dismantle a leaf each time it frees an object. To separate these costs, we first varied how a worker finds a leaf. At 64~MiB we ran four rounds in each of five timing, three latency and three separate counted blocks per host. We crossed 64 and 128 slots with four policies and four sequences (fixed 512, 520 or 600 bytes and rotating mixed sizes). We held the record pool, locks and object checks fixed. Candidate counts include open children at every level.
+
+\textit{[Measured]} For fixed 600 bytes on A, 128 slots delivered 4.51 million/s against 14.62 for 64 slots. Starting at the first leaf of the hinted parent gave 4.53. Bypassing the early prefix rejection gave 1.79. Trying to create a leaf before scanning existing leaves when a parent slot was available raised the rate to 6.56. The median probe count per replacement fell from 146.65 to 4.26, with one new leaf per replacement under either policy. The allocation tail fell from 1.33 to 0.66~$\mu$s and the release tail rose from 0.79 to 1.00~$\mu$s. On B the rate rose from 4.51 to 6.52 million/s.
+
+\textit{[Derived]} Each 600-byte object leaves 53 of 128 slots free, too few for another such object. A 512-byte object leaves exactly enough for a second. \textit{[Measured]} At 512 bytes the original 128-slot build on A needed only 3.35 probes and delivered 19.02 million/s. Under mixed rotation, creating earlier increased new children per replacement on A from 0.058 to 0.613. The paired throughput ratio fell to 0.706 on A and 0.731 on B. Earlier creation also changes placement. The intervention measures the combined effect of that policy on search and placement. It leaves another cost intact. At 128 slots, releasing the only 600-byte object closes its leaf. With a fixed registration count $r$, Equation~\eqref{equation:visits} gives $r-1$ visits for that closure alone.
+\paragraph{How much do idle records cost?}
+Equation~\eqref{equation:visits} suggests a way to vary the work of closing a box while keeping actual competition for slots fixed. A process that has stopped allocating may leave a registered record behind. The releaser still has to examine that record even if it no longer protects an offset.
+
+\textit{[Measured]} On the M4 we assigned eight processes distinct access records and set 8, 16 or 32 registration bits. Extra records stayed idle. The port used a shared atomic barrier, a 1~GiB address reservation and no processor binding. We crossed the two original widths and early creation at 128 slots with fixed 512, fixed 600 and mixed rotation. All 351 runs completed four rounds at 64~MiB each (ten randomized timing blocks and three separate counting blocks per case).
+
+At 600 bytes each replacement closed one box at 128 slots and none at 64. Raising registrations from 8 to 32 increased visits per closure from 7 to 31. Median paired throughput ratios (32 over 8, second and ninth order statistics in brackets) were 0.959 [0.908, 1.004] for ordinary search at 128 slots and 0.903 [0.872, 0.998] with early creation. At 512 bytes and under rotation all six ranges included one. These comparisons are exploratory. Even at eight registrations, early creation delivered only 0.739 [0.660, 0.824] of the 64-slot rate at 600 bytes. Extra idle readers explain only part of the gap. The cost of closing a leaf with eight active readers remains coupled to placement and creation.
+
+\textit{[Measured]} We repeated the protocol on hosts A and B, where all 702 additional trials completed. At 600 bytes the 32-to-8 ratios were 0.827 [0.819, 0.840] and 0.831 [0.812, 0.852] for ordinary 128-slot search, and 0.737 and 0.744 with early creation. At 64 slots they were 1.006 and 1.009. At 512 bytes all six Linux intervals included one. Under mixed rotation the two early-creation ratios fell to 0.875 and 0.882. Registration history matters most here when a replacement closes a box.
+
+\subsection{Can identical rounding give different outcomes?}\label{section:tensorbudget}
+
+A bitmap can avoid scanning long runs of occupied words by maintaining a directory. We gave each of 64 independently locked partitions a binary tree over its bitmap words. An entry stores the lengths of the free prefix, free suffix and longest free run. Joining the left suffix to the right prefix detects a run across a word boundary. A search can skip an entire subtree, but every change must update the affected words and their ancestors.
+
+\paragraph{Two ways to match space.}
+For each 64 allocation units the bitmap uses 16 bytes for availability and object starts, and 24 for the directory. Locks and cursors add 4,096 bytes. For a usable range of $B$ bytes we gave each box configuration exactly the external index budget of the 8~KiB bitmap, including the box header,
+\[
+ M(B)=40B/524{,}288+4{,}096\quad\text{bytes}.
+\]
+We reserved any excess logical span at the high end. We also tested 64 and 512~KiB units, which shrink the bitmap index. At 512~GiB the finest bitmap and the boxes each use 41,947,136 index bytes, while the coarsest bitmap uses 659,456. These are mapping sizes, independent of how many pages the run touches.
+
+\paragraph{One shared pool for changing shapes.}
+Eight processes shared one pool on each host from Section~\ref{section:transfer}. We indexed streams from zero and numbered the initial fill $e=0$. At refill $e>0$, every odd stream replaced its buffers. Even stream $2j$ replaced its buffers only when $j+e$ was even. Phase $2e-1$ released all buffers due for replacement before phase $2e$ allocated new ones. A final phase drained all streams. Process $(i+p)\bmod 8$ handled stream $i$ in phase $p$, so a different process always performed the release. Each worker visited its streams in increasing order. We ran eight refills at 8 and 64~GiB and four at 512~GiB.
+
+Every filled stream requested exactly 32~MiB. Even streams modeled cache storage. When $\lfloor e/2\rfloor$ was even they requested one 24~MiB block, one 3.5~MiB block and three 1.5~MiB blocks, in that order. Otherwise they requested two 7~MiB, three 3.5~MiB and five 1.5~MiB blocks. Streams skipped at a refill kept their previous lists.
+
+For each odd stream, draw $b$ uniformly from $\{1,2,4,8\}$ and an integer $t$ uniformly from $[128,4096/b-128]$. Request two tensors in order, with $bt$ and $4096-bt$ rows. Each row contains 4,096 two-byte elements. We used Python's \texttt{Random} with seed $58022+$ block number, drawing in fill order and then stream order with \texttt{choice} and \texttt{randint}. This synthetic replay omits inference and payload transfers.
+
+\textit{[Derived]} Every request lies between 1 and 31~MiB. At $N=256$ they all use slots of $8\cdot256^2=524{,}288$ bytes. The coarsest bitmap therefore charges the same number of bytes for \emph{every} request. In the 8~GiB pool its 64 partitions even coincide with the 64 possible 128~MiB boxes at that level. At larger capacities the bitmap partitions grow while those boxes remain 128~MiB.
+
+\begin{table*}[t]
+\centering
+\caption{Mixed tensor replay. \textit{[Measured]} Rows increase by usable capacity, requested occupancy after refill and host. Each rate is the median of five complete histories in millions of allocation--release pairs per second, including fill, barriers and drain. A fraction replaces the rate if any history fails. All box widths have the index budget of the 8~KiB bitmap. Bold marks the highest complete rate in each row.}
+\label{table:tensorbudget}
+\small
+\begin{tabular}{rrcrrrrrr}
+\toprule
+ & & &\multicolumn{3}{c}{Slots per box}&\multicolumn{3}{c}{Bitmap unit (KiB)}\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+GiB & Requested & Host & 64 & 128 & 256 & 8 & 64 & 512\\
+\midrule
+8 & 50\% & A & 1.759 & 2.238 & 3.252 & 2.955 & 3.546 & \textbf{3.777}\\
+8 & 50\% & B & 1.732 & 2.224 & 3.213 & 3.034 & 3.524 & \textbf{3.840}\\
+8 & 75\% & A & 1.952 & $2/5$ & \textbf{3.988} & 2.054 & 2.580 & 3.049\\
+8 & 75\% & B & 1.959 & $2/5$ & \textbf{3.970} & 2.097 & 2.659 & 3.168\\
+64 & 75\% & A & 2.468 & 3.168 & \textbf{6.047} & 2.671 & 3.477 & 4.155\\
+64 & 75\% & B & 2.424 & 3.159 & \textbf{6.192} & 2.658 & 3.700 & 4.330\\
+512 & 75\% & A & 2.405 & 2.988 & \textbf{6.818} & 3.548 & 4.946 & 5.900\\
+512 & 75\% & B & 2.394 & 2.972 & \textbf{6.789} & 3.538 & 4.983 & 5.940\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Where the ranking changes.}
+\textit{[Measured]} We chose 256 slots for closer study after an exploratory sweep and used five fresh input seeds per setting, randomizing configuration order within each block. The hosts shared seeds. We timed from the first worker starting the fill to the last worker finishing the drain. Separate runs sampled contents and checked live intervals. At 75\% requested occupancy the 256-slot build beat all three directories on each seed at each capacity on both hosts (Table~\ref{table:tensorbudget}). Dividing median rates gives factors of 1.89--2.33 against the equal-budget directory and 1.14--1.46 against the directory with equal rounding. At 50\% in 8~GiB the latter beat the boxes on all five seeds per host.
+
+We increased the 8~GiB target to 230, 232, 234, 236, 238 and 240 streams. Out of five timing runs per target, the 256-slot build completed 5, 5, 4, 1, 0 and 0 on A and 5, 4, 4, 4, 0 and 0 on B. Both coarser directories completed all of them. The finest missed one at 240 streams on A. The separate latency trials also encountered rejections. For example, at 230 streams on A, one of three such trials failed at 256 slots despite five complete timing runs. At 238 streams (92.97\%) the boxes and the coarsest directory faced identical rounded sizes and boundaries, yet only the directory completed. The order in which workers acquire space can change the holes left for later requests. We did not capture a common stopped layout, so this comparison cannot identify the cause of any individual rejection.
+
+\paragraph{How much failure can we predict?}
+\textit{[Derived and measured]} We reconstructed the intended live histogram after each fill, including fills a run never reached. Each host had ten capacity and occupancy settings, five timed inputs and three widths, giving 150 combinations. Rounded bytes alone exclude 45. Equation~\eqref{equation:packing} excludes another 15, all at 64 slots with 230--234 streams in steps of two. All 60 failed on both hosts. The matched record budget excludes no further combination. Among the 90 left, 18 failed on A and 16 on B. Those counts use the entire planned history. Using just the initial fill ruled out 30 combinations, leaving 48 failures on A and 46 on B. With the first two refills included, the screen excluded 45 combinations. With three it excluded all 60. We obtained these prefix lengths retrospectively. A later change of shape can invalidate any choice that passes an early check.
+
+For a separate 512~GiB audit we changed only the record pool to 4, 8 or 16~MiB. Across the target histograms, Equation~\eqref{equation:recordbound} requires at least 34,337, 16,282 and 3,109 records at 64, 128 and 256 slots respectively. At 64 slots even the first fill needs 21,848 records, more than the 21,620 available in 8~MiB. The bound rules out five of the nine settings on each host. All five exhausted the pool and the other four completed on both hosts.
+
+\subsection{How much does the starting offset matter?}\label{section:placementresults}
+
+Consider the same 7~GiB live set with a quarter of the streams replaced in each round, allocating in increasing size order. \textit{[Measured]} When we always replaced the same cohort, all three policies finished 18 of 18 histories. When the cohort rotated, recent finished eight and spread finished none. Grouped completed all 18. The per-process sizes and their order were unchanged. Which objects remained between rounds changed the holes that the next allocation could use.
+
+\begin{table}[t]
+\centering
+\caption{Complete histories on the Core i9, in descending order of total completions. The three columns count the 20 varying-workload configurations, 16 lifetime controls and four pressure cases of Section~\ref{section:placementprotocol}.}
+\label{table:placement}
+\small
+\setlength{\tabcolsep}{3.3pt}
+\begin{tabular}{lrrrr}
+\toprule
+Rule & Workload & Lifetime & Pressure & Total\\
+ & /360 & /288 & /72 & /720\\
+\midrule
+Grouped & 360 & 286 & 49 & \textbf{695}\\
+Recent & 341 & 208 & 0 & 549\\
+Spread & 175 & 211 & 0 & 386\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across the 720 inputs, grouped finished every history that either control completed (Table~\ref{table:placement}). It gained 146 completions over recent and 309 over spread. However, even the direction of the difference between the two controls depends on ordering. With three rotating cohorts replaced, recent beat spread six to zero in increasing size order, while spread beat recent fifteen to zero under random order. Every request targeted the same level in both cases.
+
+\paragraph{Cost on completed histories.}
+For each configuration we take the median of the paired ratios of grouped throughput to control throughput. We report the median across configurations, resampling those medians 5,000 times for a descriptive 95\% interval. \textit{[Measured]} Against recent, 28 configurations qualified and the ratio was 0.939 [0.918, 0.972]. Against spread, 18 qualified and the ratio was 1.039 [0.990, 1.077]. The two sets differ. On the first comparison, grouping traded about 6\% of throughput for a higher completion count across the full suite.
+
+\paragraph{Where grouped search still fails.}
+The two lifetime failures occurred under random order with one rotating cohort replaced. At 248 streams, both pressure histories requested 7.75~GiB. Grouped completed all 18 unsplit inputs but only one mixed input. Even a good starting point cannot join runs separated by live objects. In the 120 separate checks, 90 histories completed and all 30 rejected requests failed again at quiescence. The retry excludes a momentary busy lock as the sole explanation at that point. It does not distinguish a shortage of records from a shortage of usable runs.
+
+\subsection{Can one bit skip an expensive search?}\label{section:exclusiontest}
+Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. We therefore paired the original search with the exclusion test of Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
+
+\begin{table}[t]
+\caption{The two builds differ most on large fixed requests. Both the entrance traversal and the leaf test changed between builds. \textit{[Measured]} Median paired rate with the new build divided by the original rate. Hosts follow the 600-byte ratio in decreasing order. Brackets give the second and ninth order statistics for the 600-byte pairs. The last two columns give mixed rotation by width.}
+\label{table:exclusion}
+\centering\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& 600 B $\downarrow$ [ranks] & 504 B & \multicolumn{2}{c}{Rotation}\\
+Host & $N=128$ & $N=64$ & $N=64$ & $N=128$\\
+\midrule
+M4 & 1.489 [1.286, 1.548] & 1.166 & 0.994 & 1.053\\
+A & 1.420 [1.383, 1.468] & 1.157 & 0.991 & 1.026\\
+B & 1.420 [1.401, 1.436] & 1.152 & 0.995 & 1.038\\
+Core i9 & 1.312 [1.186, 1.544] & 1.099 & 0.934 & 1.033\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} At 600 bytes and 128 slots the new build won all 40 timing pairs. Across the four hosts, even the smallest second-ranked ratio was 1.186 (Core i9). On A we timed the entire replacement including checks and writes. Taking the 99.9th percentile per round, then medians over four rounds and five trials, the estimate fell from 10.88 to 7.71~$\mu$s. Even with the change, 128 slots lost to 64 on all four hosts. On A the new builds delivered 6.392 versus 12.071 million/s while charging 68.016 versus 113.252~MiB. These charges add rounded object lengths to the reserved Head. They measure neither residency nor the number of further 600-byte requests that will fit (Section~\ref{section:companions}).
+
+\textit{[Measured]} Separate counted builds assigned eight fixed records on the M4 and Core i9. We counted candidates reaching individual inspection after word filtering. For 600 bytes and 128 slots the median probes per replacement over three eight-process trials fell from 139.02 to 2.07 and from 147.60 to 2.37. Both builds still closed one leaf and scanned seven records per replacement. At 504 bytes and 64 slots, probes fell from 67.62 to 2.05 and from 70.76 to 2.20.
+
+\paragraph{Negative control.}
+At 512 bytes and 128 slots the object occupies exactly half a leaf, so exclusion cannot fire. Yet the new build achieved ratios of 1.373 and 1.395 on A and B. The timing difference between builds therefore cannot be attributed solely to skipped probes. At 64 slots the Core i9 mixed ratio was 0.934 [0.920, 1.009], with only two wins in ten. Its boundary and variable ratios were 0.948 and 0.958. The evidence supports a reduction in futile probes for specific sizes. It gives no general throughput guarantee.
+
+\paragraph{Isolating the effect of using the bit.}
+To hold the traversal and bitmap maintenance fixed, we changed how one executable uses the word it reads. A mask set before the workers start either preserves every exclusion bit or clears them all. Both settings still read the word for eligible requests. On the M4 and Core i9 we fixed eight access records for eight workers. At each of 64 and 128 slots we ran four workloads for four rounds each. Three used constant lengths of 504, 512 or 600 bytes and the fourth rotated mixed lengths. For each width and workload we alternated the order within ten timing pairs. A second executable counted probes in three separate pairs. All 416 trials completed.
+
+\textit{[Measured]} With 128 slots and 600-byte objects, applying the mask reduced median candidate inspections per replacement from 138.68 to 2.14 on the M4 and from 152.10 to 2.40 on the Core i9. It raised throughput in all 20 pairs. The median paired ratios were 1.491 [1.426, 1.576] and 1.425 [1.327, 1.530], with ranks 2 and 9 in brackets. At 512 bytes the same comparison gave 0.983 [0.951, 1.051] and 1.013 [0.995, 1.205]. At 64 slots, 504-byte requests benefited on both hosts (1.135 and 1.192). Under mixed rotation all four intervals included one. The benefit thus depends on how often a request encounters leaves it can rule out. This intervention does not price maintaining the bitmap or explain the earlier half-leaf difference on A and B.
+
+\subsection{Distinguishing record exhaustion from fragmentation}
+A failed allocation alone cannot tell us which resource ran out. If the record bound already exceeds the pool, the target is impossible under any placement. When the bound leaves room, we can instead inspect the stopped layout and change the number of available records without moving a single survivor.
+
+\paragraph{A capacity test that rules out a width.}
+\textit{[Derived]} At 520 bytes each object needs 65 of 128 slots. The 64~MiB target requires 129,088 objects, hence at least as many leaves, 1,009 level-two boxes, eight level-three boxes and one root. With 16 inline leaves and 24 per extra record, Equation~\eqref{equation:recordbound} gives
+\[
+1+8+1{,}009+\left\lceil\frac{129{,}088-16\cdot1{,}009}{24}\right\rceil
+=5{,}724.
+\]
+Only $\lfloor2^{22}/770\rfloor=5{,}447$ records fit. \textit{[Measured]} All 88 trials at this width and size failed during fill with exactly 5,447 occupied records. All 88 at 64 slots completed. This additional case lies outside the original 147 checks. The bound rules out the target without predicting the first failing request.
+
+\paragraph{Can more records rescue a failed run?}
+A separate test rotated 94,720 objects (about 96~MiB) for up to 16 rounds. With eight processes, 64 through 512 slots finished five trials each per host. Widths 16, 32 and 1,024 finished none. All widths finished with unchanged lengths. At 1,024 slots a single process also completed all ten rotating trials across hosts.
+
+We chose the 1,024-slot build for an intervention because it completed the serial runs yet failed under competition. We withheld one additional record in each trial, leaving the stated capacity available to workers. After the first failure, workers stopped at failure or round end. We checked live intervals, retried the failed request twice and then returned the withheld record for one more attempt. Across seven capacities, five trials and two hosts, all 70 runs stopped on a 4,096-byte request. All 140 retries before the record return failed. At 682 and 683 usable records, an 8,192-byte gap remained and returning one record rescued the request in all 20 runs. At 689, the pool was full and the largest aligned gap within a box was too short. With 690, 698, 746 or 938 records, only 689 were in use and the longest gap was 4,072--4,088 bytes. Returning the diagnostic record failed in all 50 trials with at least 689 records. A successful retry establishes local feasibility in the stopped layout. It gives no guarantee about completing the next round.
+
+\subsection{A failure with records to spare}\label{section:fragmentation}
 \textit{[Measured]} Under mixed rotation, boxes completed 96~MiB but stopped while filling toward 112~MiB (Figure~\ref{figure:pressure}). All five tree configurations reached 128~MiB. Under variable rotation the 16-region tree completed only one of five timing trials at 128~MiB.
 
 \textit{[Derived]} The 112~MiB target calls for 110,528 objects. Each group of eight requests totals 8,503 bytes and occupies 9,176 after rounding (Equation~\eqref{equation:rounding}). A complete fill would occupy 120.90~MiB of the 128~MiB Body. Rounding alone leaves 7.10~MiB.
 
 \textit{[Measured]} In the diagnostic repeats, all 16 rotating runs stopped on 4,096-byte requests. At the barrier, 7.17~MiB remained free with one worker and 12.60--13.48~MiB with eight. Peak record use never exceeded 6,496 of 10,810. In every run the longest free run in any level-two box was seven 512-byte slots. The request needed eight. All 16 retries failed. All 32 stable-size and fill-only controls reached the target.
 
-The stopped layouts establish external fragmentation. Proposition~\ref{proposition:fragmentation} explains why shared access cannot guarantee a fit. It does not predict the failure threshold or rule out a better placement for this workload.
+With the workers stopped, the allocator thus had enough free bytes and records but no place for the next object. Proposition~\ref{proposition:fragmentation} explains why shared access cannot guarantee a fit. It does not predict the failure threshold or rule out a better placement for this workload.
 
 \paragraph{Dispersed survivors.}
 \textit{[Measured]} In the separate three-process test with dispersed survivors, the first failed mixed request left 116.26~MiB live in boxes and 130.80~MiB in 16 trees. Even limiting the trees to 128~MiB in a separate run allowed 126.84~MiB. Boxes could not place a 4,096-byte run despite 2.54~MiB of unused slots and 4,161 of 10,810 records in use. The failed search made 8,322 visits over two passes.
@@ -479,58 +638,43 @@ The stopped layouts establish external fragmentation. Proposition~\ref{propositi
  P_{\min}(n)=1+\lceil p/64\rceil+p+
  \left\lceil\frac{[n-16p]_+}{24}\right\rceil .
 \end{equation}
-The pool holds $\lfloor 2^{22}/(384+4)\rfloor=10{,}810$ records. At $n=229{,}376$ the bound is $1+56+3{,}584+7{,}168=10{,}809$. One more object requires another level-two box and another level-three box, raising the minimum to 10,811.
+The pool holds $\lfloor 2^{22}/(384+4)\rfloor=10{,}810$ records. Fill 56 of the root's 64 slots with level-three boxes. Give each 64 level-two boxes, each with 64 leaves. This places one 504-byte object in each of $56\cdot64^2=229{,}376$ leaves. Every level-two box holds 16 leaves inline and two groups of 24 in extra records. The construction uses $1+56+3{,}584+7{,}168=10{,}809$ records. One more object requires another level-two and level-three box, raising the minimum to 10,811. Hence the exact maximum is 110.25~MiB of requests.
 
-\textit{[Measured]} Both retention layouts reached 229,376 objects before the next 504-byte request failed. Each layout had one counted trial. \textit{[Derived]} This placement and the next-object bound establish an exact maximum of 110.25~MiB of requests for this configuration. Other histories can fail sooner. In contrast, a 600-byte request occupies 1,024 bytes in a level-two box. The 128~MiB Body holds at most 131,072 such objects, requiring only 4,161 records in a dense layout. \textit{[Measured]} Both layouts reached that count, or 75~MiB of requests.
+\textit{[Measured]} Both retention layouts reached 229,376 objects before the next 504-byte request failed, one trial per layout. Other histories can fail sooner.
 
-\subsection{Does survivor placement predict completion?}\label{section:budget}
-\textit{[Measured]} At 32~MiB, both Boost policies, boxes and buddy completed all 24 mixed trials per layout. Cxlalloc completed all prefix trials but lost every random trial to a group kill after four refills. Lightning never completed the initial fill. All trials at 64 and 128~MiB completed. These 72 kills among 720 trials measure service survival, not library errors.
+\textit{[Derived]} The same object-count limit holds for any mixture of 257--504 byte requests in this layout. Each needs 33--63 slots and thus a distinct leaf. Replacing each 504-byte run in the witness placement by a shorter run in the same leaf preserves the tree and the record count. This gives a witness for every such multiset. An arbitrary insertion history can still fail sooner. \textit{[Measured]} On the M4, three fresh serial fills with constant 257, constant 504 and $257+(83i\bmod248)$ bytes for object $i$ each placed 229,376 objects in distinct leaves using 10,809 records. The next request failed in each fill. All three returned to a single root after release.
 
-\begin{figure}[t]
-\centering
-\resizebox{\linewidth}{!}{\input{page-reuse.tex}}
-\caption{Scattering survivors widened the gap in peak charge over successive refills. \textit{[Measured]} Each point is a median over budget seeds 101--112 under the 128~MiB limit. Round zero is the initial fill. Solid lines show random retention and dashed lines show prefix retention. The dotted line marks the separate 32~MiB test.}
-\Description{The random Cxlalloc series rises from 10.48 to 48.08 MiB across eight refills. The corresponding Nested Slot Boxes series rises from 11.79 to 17.29 MiB. Both prefix medians stay below 20 MiB.}
-\label{figure:charge}
-\end{figure}
+\paragraph{Which objects can use the spare bytes?}\label{section:companions}
+The smaller charge for 600 bytes at 128 slots might suggest that this width can hold more such objects. Keeping the same 128~MiB usable range and 4~MiB record pool reveals the opposite. Let $x$ count 600-byte objects and $y$ count 424-byte objects. We ask for the largest feasible $x$ at a given $y$, allowing any legal static placement.
 
-\textit{[Measured]} At 128~MiB, Cxlalloc started below boxes in random peak charge (Figure~\ref{figure:charge}). By refill eight, random retention exceeded prefix by 28.96~MiB for Cxlalloc and 5.13~MiB for boxes. Median random peaks in the two series (MiB) were 10.64 and 10.63 for Boost sequential fit, 10.92 and 10.93 for Boost tree best fit, 17.29 and 17.35 for boxes, 20.52 and 20.28 for buddy, 47.81 and 48.00 for Lightning and 48.08 and 48.07 for Cxlalloc.
+\textit{[Derived]} With 64 slots each 600-byte object takes two 512-byte slots. Each 424-byte object needs a leaf of its own. Thus $2x+y\le262{,}144$. Place the larger objects consecutively in pairs of slots and the smaller ones in the remaining slots. For $0\le y\le87{,}381$, the leaves occupy at most 1,367 consecutive level-two boxes. Even allowing two extra records per such box, $4{,}161+2(1{,}367)$ records fit in the pool.
 
-\subsection{What did the next writer pay?}
+With 128 slots a single 600-byte object leaves room for exactly one 424-byte companion in a 1,024-byte leaf. The usable range covers eight level-three slots of the root. Let $c\le8$ count the level-three boxes. There are at most $128c$ level-two boxes. Each can house 16, 40, 64, 88, 112 or 128 leaves at a cost of $r=1,\ldots,6$ records including its own. The number of leaves in any such box therefore satisfies $\ell(r)\le16r+32$. The root and its $c$ children use $1+c$ of the 5,447 records, so
+\begin{equation}\label{equation:companionbound}
+ x\le16(5{,}447-1-c)+32(128c)\le119{,}776.
+\end{equation}
+Using 318 full level-two boxes and 706 with 112 leaves attains this bound. The layout costs $9+318(6)+706(5)=5{,}447$ records. Each companion uses the free prefix of an existing leaf. Over the stated range the two maxima are therefore
+\begin{equation}\label{equation:companioncurve}
+\begin{aligned}
+ x_{64}(y)&=\lfloor(262{,}144-y)/2\rfloor,\\
+ x_{128}(y)&=119{,}776.
+\end{aligned}
+\end{equation}
+With no companions the narrower boxes hold 131,072 objects. The two widths tie at $y=22{,}591$ and $22{,}592$. From $22{,}593$ onward the wider boxes lead within this range.
 
-\begin{table*}[t]
-\caption{Nested Slot Boxes had the lowest median mixed refill time, while Boost sequential fit covered the fewest payload pages. \textit{[Measured]} Six-allocator series, random survivors, seeds 301--312. Rows follow $T$ ascending. Brackets give the inclusive lower and upper quartiles. Page coverage is $U_8$ from Equation~\eqref{equation:union}.}
-\label{table:six}
-\centering\small
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-Allocator & $T$ (ns/object) & Quartiles (ns/object) & $T_v$ (ns/object) & $U_8$ (MiB)\\
-\midrule
-Nested Slot Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
-Cxlalloc & 376.54 & [297.72, 647.97] & 501.36 & 43.39\\
-Boost tree best fit & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
-Binary buddy & 468.11 & [362.31, 827.21] & 588.00 & 9.47\\
-Lightning & 761.13 & [732.38, 842.67] & 871.63 & 14.81\\
-Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
-\bottomrule
-\end{tabular}
-\end{table*}
+\textit{[Measured]} We constructed both layouts through public calls with only the Head mapped, reserving the high suffix of the 2~GiB root at 128 slots. To stop at 112 leaves we temporarily filled the last 16 slots of each partial box with one 16~KiB object. We released these placeholders before inserting companions. We tested $y=0$, 16,384, each count from 22,590 through 22,593, 32,768, 65,536 and 87,381. All 36 constructions across the M4 and Core i9 reached the corresponding bound with disjoint intervals and rejected one further 600-byte request. The construction establishes reachability. Other arrival orders can fail earlier.
 
-\textit{[Measured]} Boxes beat Cxlalloc in 10 of 12 mixed pairs with overlapping quartiles (Table~\ref{table:six}) and led all three single-size random workloads by median refill time.
+\subsection{Residency of a shared mapping}\label{section:pages}
+The union of payload intervals in Appendix~\ref{section:refill} tells us which pages the application addressed over the course of a run. A page may remain resident after its object has been freed, and a large virtual mapping may contain many pages that have never been touched. To distinguish these quantities we sampled the mapping directly while the workers were stopped between rounds.
 
-\textit{[Measured]} For mixed random retention boxes won 26 of 32 paired trials on $T$. Their median saving was 36.81\% (ranks 10 and 23 were 16.05\% and 43.53\%). For prefix retention they won 8 of 32 with a median saving of $-19.31\%$. Random 600-byte trials also reversed order when verification was included, from 11.39\% on $T$ to $-3.55\%$ on $T_v$.
+\textit{[Measured protocol]} In a separate pilot on the Core i9 we mapped an 8~GiB usable Body plus a 64~MiB record pool and prefix. Each tree build received the same total. Linux supplied a shared, size-sealed memory file before the fork. Eight workers rotated requests doubling from 128~KiB through 16~MiB. After the first fill a different worker checked each prior object, freed it, allocated its replacement and marked every 4~KiB plus the final byte. Two rounds shared a mapping. We checked all final markers and interval disjointness. A call to \texttt{mincore} outside each timed round counted resident pages over the entire mapping, including metadata and previously used pages.
 
-\textit{[Measured]} In mixed random trials median release and allocation costs were 53.98 and 72.08~ns for boxes against 30.90 and 21.96~ns for Cxlalloc. Writing took 126.30 versus 329.73~ns. Phase medians need not sum to the median total.
-
-\subsection{Does the advantage survive a rewrite?}
-\textit{[Measured]} For random 4,096-byte requests the median first write took 380.40~ns per replacement with boxes and 2,116.96 with Cxlalloc. Immediate rewrites took 267.82 and 214.43~ns respectively. Median minor faults across eight refills fell from 2,016 and 15,104 to zero for both. Cxlalloc also had the lower mixed rewrite median. Rewriting changes cache and translation state as well as faults. The control implicates first access without isolating the cost of a fault.
-
-\subsection{What carries across machines?}
-
-\textit{[Measured]} Mixed random median $U_8$ stayed at 14.50~MiB for boxes and 44.03~MiB for Cxlalloc on both hosts. On the Apple M4 the paired time saving was $-1.86\%$ (ranks 10 and 23 at $-6.39\%$ and $4.07\%$). Only footprint order persisted.
+\textit{[Measured]} All nine trials completed with 1,600 live objects requesting 6.226~GiB. Even though the live demand stayed fixed, the median of the two-round maximum residency reached 7.375~GiB at 64 slots, 7.108~GiB at 128 slots and 7.976~GiB with 64 shared trees. Over three trials per configuration the corresponding median replacement rates were 12,686 (range 12,002--13,499), 12,954 (12,572--13,018) and 11,590 (10,457--11,663) per second. These rates include page faults and a number of marker checks proportional to object size. The overlap between the box ranges and the small trial count limit what the pilot can establish about their relative speed. Appendix~\ref{section:theoretical} separately tests offsets without a Body.
 
 \subsection{Correctness checks}\label{section:failures}
 
 \textit{[Measured]} At every supported $N$ (powers of two from 16 to 1,024), A filled all but one root slot and filled a child there. B freed its middle object. C obtained that exact run while A waited. We checked neighboring capacities. The suite passed on Linux and macOS.
 
-\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cover rejection of insertions into an empty box. They do not test immediate reuse of a just-retired leaf record or reopening during a traversal. They cannot prove progress.
+\textit{[Measured]} In a three-level, 64-slot tree a process paused inside a non-root box before locking it. Another freed its sole 600-byte object. Pipes resumed the first after unlock but before closure, or after closure before scanning readers. Direct placement (600 bytes) and child creation (23 bytes) rejected the empty box in all 192 attempts (24 per combination on Linux x86-64 and macOS Arm64). After detachment we found and freed every replacement with expected capacity 1,024 or 24 bytes. These schedules cover rejection of insertions into an empty box.
+
+\textit{[Measured]} We added eight schedules with explicit rendezvous points and fixed access-record assignments. Two paused a sibling traversal after it found an open entrance. A releaser closed it and either reused its record as another parent or reopened the entrance with a different record. Three schedules closed the last two leaves sharing a page, then released the two detachments in either order or together. We checked that the first ordered detachment retained the page and that the retired record became a different parent. Three more schedules registered a reader after the scan snapshot, delayed publication after registration or stopped the scanner on a published offset. The registration tests call the internal entrance protocol directly. On the M4 and on hosts A and B, all 24 repetitions per schedule preserved the 16 surviving objects and left only the root after cleanup (576 checks with the original search). The exclusion build passed another 192 checks each on the M4 and Core i9. An earlier prototype retained an entrance word while a traversal paused and missed a newly published child on resumption. We discarded it. These checks cover selected interleavings. They cannot prove memory safety or progress.

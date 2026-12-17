@@ -1,5 +1,9 @@
 \section{Implementation and experiments}\label{section:experiments}
 
+We begin with a decision a developer can make before deploying the allocator. Given a representative trace and a memory budget, can a few trial runs identify a fanout that will perform well on a fresh replay? We then remove sources of variation one at a time. A single available hole fixes the search path, a fixed size histogram separates the effect of replacement order from total demand, and a fixed number of active processes lets us vary the cost of scanning inactive records.
+
+We use the original prefix-based search for the fanout, placement and tree comparisons. Section~\ref{section:exclusiontest} pairs that build with a later build using Equation~\eqref{equation:exclude}. The large mapping pilot and the comparison with run directories in Section~\ref{section:tensorbudget} use the later build. Both earlier builds used a single recent offset per access record. Only the placement experiment in Section~\ref{section:placementresults} uses the new record layout. Its three policies have identical record sizes. Each run initializes fresh metadata. A Head initialized by the original build lacks the new marks and cannot be shared across builds. Appendix~\ref{section:replays} supplies the tensor and database protocols.
+
 \subsection{Choosing a fanout before replay}\label{section:choice}
 
 \paragraph{Decision rule.}
@@ -11,13 +15,13 @@ For a trace $x$ and a fresh arena, let $n_e$ be the replacement count and $t_e$ 
    \operatorname{median}_{j=1:3} R_{Nj}(x).
 \end{aligned}
 \end{equation}
-The feasible set $\mathcal F_{1:3}$ contains widths passing a separate payload check and all three selection runs. We freeze the choice before evaluating trials 4--7. We compare its median rate with that of the fastest observed width completing validation. A failed selection remains a failure. Ties favor smaller $N$. This objective maximizes completed replacements per second for a specified trace and budget. It assigns no value to a high rate on an unfinished prefix. We report tail latency separately.
+To keep a fast but incomplete run from winning, we define eligibility before calculating the rate. The feasible set $\mathcal F_{1:3}$ contains widths passing a separate payload check and all three selection runs. We freeze the choice before evaluating trials 4--7. We compare its median rate with that of the fastest observed width completing validation. A failed selection remains a failure. Ties favor smaller $N$. This objective maximizes completed replacements per second for a specified trace and budget. We evaluate tail latency separately because the resulting choice need not serve a latency-sensitive client well.
 
 \paragraph{Equal usable range.}
 \textit{[Measured protocol]} Throughput trials use 32-bit record indices. We compile seven widths $N=16,32,64,128,256,512,1024$. At 128~MiB the logical root depths in this order are $6,5,4,4,3,3,3$. We map only the usable range, reserve the high tail with a single allocation before filling, and check its offset. The 16-, 64- and 256-slot roots are exact. All use a separate 4~MiB record pool plus prefix. Changing $N$ changes the number of records that fit. We exclude reservations, initialization and the first fill from rates.
 
 \paragraph{One index or several.}
-Two flat bitmaps indicate free eight-byte units and object starts. A release recovers length from the next start, free unit or region end. A next-fit scan starts at a shared cursor and wraps, carrying runs across words but never across regions. Release moves the cursor to the hole. We test 1, 2, 4, 8, 16 and 32 equal regions, each with a process-shared mutex and cursor in 64 bytes. At 128~MiB both bitmaps together occupy 4~MiB. Even 32 controls fit in the 2,192-byte prefix allowance. At 8~GiB the maps take 256~MiB, so that comparison fixes Body size only.
+Two flat bitmaps indicate free eight-byte units and object starts. A release recovers length from the next start, free unit or region end. A next-fit scan starts at a shared cursor and wraps, carrying runs across words but never across regions. Release moves the cursor to the hole. We test 1, 2, 4, 8, 16 and 32 equal regions, each with a process-shared mutex and cursor in 64 bytes. At 128~MiB both bitmaps together occupy 4~MiB. Even 32 controls fit in the historical 2,192-byte prefix allowance. At 8~GiB the maps take 256~MiB, so that comparison fixes Body size only.
 
 We include both Boost policies and 2 to 32 independently locked eight-byte-aligned Boost best-fit trees. For partitioned indexes, the first fill multiplies object number by 11400714819323198485 modulo $2^{64}$ and takes the upper 32 bits modulo the region count. Replacements first try the region just released. Any worker can search the remaining regions cyclically. Buddy, Cxlalloc, Lightning and nOS-V use their native policies with the same initial arena argument. Some charge metadata inside the range, others allocate outside it or can grow. We list four process heaps and a 64-slot control with threads separately.
 
@@ -51,51 +55,13 @@ The calibration and validation orders use seeds 54101 and 54102. Each of 21 roun
 
 For a second host we repeated the four stages in Section~\ref{section:pathtest} on an Apple M4 using Apple Clang 21, the same optimization flags and shared mappings, without processor pinning. We kept the same seeds, counts, validation checks and timed loop. Each host fitted its own slopes. This comparison changes the compiler, operating system and scheduling along with the processor.
 
-\subsection{Dynamic tensor lifetimes}\label{section:tensorprotocol}
-
-\paragraph{Capture.}
-\textit{[Measured protocol]} We recorded one single-threaded CPU forward sequence with PyTorch 2.7.1 and Transformers 4.48.3. A randomly initialized LlamaModel has two layers, width 256, feed-forward width 512, four attention heads and two key--value heads. We used 32-bit floats, scaled dot-product attention, seed 5201, inference mode and a batch of one. After a three-step warmup we ran a 128-token prompt followed by 31 calls with the first prompt token each time, then dropped the cache. Model construction and input creation preceded profiling.
-
-We paired profiler memory events by live address and size, then replaced addresses with allocation numbers. At each step boundary we identified the four live key and value storage buffers by address and length. Two captures gave identical normalized events. The \emph{decoder} trace includes all reported allocations, including temporaries. The \emph{cache} trace keeps just the identified pairs. The synthetic \emph{retained} trace delays each cache release by four steps, preserving the original order of events that coincide.
-
-\paragraph{Large objects.}
-We extended the wide sequence of Section~\ref{section:choice} to 128 steps. Each of 16 streams starts at its own cyclic shift of the eight sizes, advances once per step and drains at the end. A stream either releases the old object first or allocates the new one first. The latter order models a caller that still needs the source. The sequences have identical requests. We omit the copy.
-
-\paragraph{Assignment.}
-All five traces use 16 streams. For the three decoder variants we replicate the captured sequence across streams. We synchronize after each step. Stream $s$ runs on worker $(s+h_t)\bmod w$ at step $t$. For $w=1,8$ local workers $h_t=0$. For $w=8,16$ rotating workers we draw shifts from 0 through 15 with seed 5201, starting at zero and excluding matches modulo eight with steps $t-1$ and $t-5$ when present. Every object spanning steps then changes hands. The eight-worker control holds the stream count, sizes and lifetimes fixed while changing assignment. It also changes locality.
-
-\paragraph{Measurement.}
-We use all 29 configurations from Section~\ref{section:choice}, with 128~MiB for decoder variants and 8~GiB for wide traces. A separate pass checks live intervals at step boundaries, complete drain and contents at release. It checks every byte through 512~KiB and eight bytes at each of three positions (start, middle and end) above that size. Unsupported requests and failed checks preclude timing. We randomize conditions and implementations within each round using seed 5201.
-
-A fresh trial includes fill and drain, repeating the decoder or wide sequence twice or either cache sequence 16 times in the same heap. One pair means one allocation and its matching release. We divide completed pairs by the sum of step spans from earliest start to latest finish. This includes replay bookkeeping and scheduling within steps. A second rate uses the entire interval from first start to final finish, including the gaps between steps. We report medians of seven payload-free trials and inclusive quartiles. Three separate trials time calls individually. We take the median of trial-wide nearest-rank 99th percentiles separately for allocation and release. We withhold rates for any incomplete configuration.
-
-\subsection{Controlled handoff in a database trace}
-We traced SQLite 3.37.2~\cite{sqlite} with 2,048-byte pages, full auto-vacuum and values of $64+((1103515245i+12345)\bmod 6000)$ bytes for keys $i=1,\ldots,2048$. The 135,865 allocations and matching releases peaked at 15,036,600 requested bytes. For all 41 resizes we allocated anew and copied and checked the common prefix before releasing the original. We assigned processes during replay only.
-
-A fills the table. B keeps every fourth key. Both pause. C alternates eight refills with seven deletions, then drains the trace. A, B, C and the coordinator use logical processors 2--5 respectively.
-
-\paragraph{Fixing the slabs before intervention.}
-In an experimental Cxlalloc build we identify each slab by heap and index. Let $T$ contain slabs with holes from A released by B, still owned by A with surviving neighbors. Let $O$ contain the remaining slabs linked on A's or B's size-class lists. We snapshot both sets before changing any bitmap. Three independent switches control restoration of the selected bits, transfer of $T$ to C and transfer of $O$ to C. Each of eight configurations follows the same steps.
-\begin{enumerate}
-\item If restoring, A sets each selected free bit, adjusts its remote counter and relinks a formerly full slab.
-\item Drain the sized lists and assign every slab in $T\cup O$ to its chosen owner in identifier order. A transferred slab with no visible free bit changes owner but stays off the allocation list. Leave global unsized stacks alone.
-\item Check C's ownership at every selected position. Stop A and B before replaying C's first request.
-\end{enumerate}
-The intervention requires cooperative quiescence and omits recovery. Nested Slot Boxes needs no such transfer.
-
-\paragraph{Sampling.}
-For each setting, three instrumented runs at 192~MiB record offsets and slab identities. Budget trials omit these logs and use fixed arrays for 10,421 offset slots and slab sets of up to 512 identifiers each. They track no page sets. We run six repetitions at each integer limit from 24 through 29 and 36 through 40~MiB, plus 32 and 192~MiB. We rotate configuration order and reverse the limit order on alternating repetitions. An earlier seven-configuration scan used the same trace, four limits near each pilot boundary, 32 and 192~MiB, with six repetitions. It supplies the unmodified-library controls. Generated code differs, so we compare completion and memory here.
-
-\paragraph{Matching objects across implementations.}
-In three additional replays per unmodified library at 192~MiB we match the same logical objects allocated by A and freed by B. We verify that their requested intervals are vacant at handoff and apply Equation~\eqref{equation:overlap} to C's requests using each allocator's own offsets.
-
 \subsection{Concurrent replacement}\label{section:replacement}
-Each worker checks, releases, replaces and writes its predecessor's objects. We sum epochs from earliest start to latest finish, excluding fills, intervening checks and teardown. Separate trials record nearest-rank call percentiles. We pin workers consecutively from logical processor zero.
+The previous screen excluded payload accesses so that the timing reflected the allocator and replay machinery. To measure the work involved in passing a buffer to another process, we now include both the old contents and the new write. Each worker checks the objects it inherited, releases them, allocates their replacements and writes the new generation. We time each epoch from the earliest start to the latest finish, excluding the initial fill, checks between epochs and teardown. We measure nearest-rank call percentiles in separate trials and pin workers consecutively from logical processor zero.
 
 In the six-library screen, 1, 2, 4, 8 or 16 workers rotate stripes of 2,048 objects for eight epochs. Lengths stay fixed at 600 bytes or repeat the \emph{mixed} sequence 23, 64, 128, 256, 600, 1,024, 2,312 and 4,096 bytes. We divide 16,384 by the median elapsed seconds of six services under a 512~MiB group limit. We rotate library order and alternate timed and instrumented trials.
 
 \subsection{Shared regions under pressure}\label{section:pressure}
-We give each design 138,414,224 bytes, including the box Head. The alternative divides this budget into 1, 2, 4, 8 or 16 equal regions rounded down to eight-byte boundaries, each with a separate Boost.Interprocess 1.74 best-fit tree and process-shared mutex. Both provide eight-byte alignment. Every worker can search every region. A request cannot span trees. The initial region is the low bits of a SplitMix64 hash of $500000g+i$, where $g$ is the generation and $i$ the zero-based object index. Search wraps in increasing order. Boxes retain the last released offset in a shared access record. A follow-up gives trees the just-released region as their first choice on replacement.
+A single locked tree forces requests for unrelated sizes to compete for the same lock. To test how much this explains, we hold the total budget at 138,414,224 bytes, including the box Head, and divide the alternative into 1, 2, 4, 8 or 16 equal regions rounded down to eight-byte boundaries, each with a separate Boost.Interprocess 1.74 best-fit tree and process-shared mutex. Both provide eight-byte alignment. Every worker can search every region. A request cannot span trees. The initial region is the low bits of a SplitMix64 hash of $500000g+i$, where $g$ is the generation and $i$ the zero-based object index. Search wraps in increasing order. Boxes retain the last released offset in a shared access record. A follow-up gives trees the just-released region as their first choice on replacement.
 
 The Body stays fixed at 128~MiB. Eight workers start with 2,048 objects and add batches of 64 until live requests reach successive targets of 32, 64, 80, 96, 112, 120 and 128~MiB. At each stage we replace the entire set for the fewest whole epochs giving at least 32,768 replacements. We check contents and disjoint intervals and stop on the first failed fill or replacement. We report a median rate only if all five timed trials finish the stage. Three separate trials measure call latency. A one-worker control uses three timed trials.
 
@@ -107,33 +73,23 @@ At one and eight workers we ran eight trials per history up to 112~MiB with rota
 \paragraph{First failure without competition.}
 A fills to 64~MiB of requests rounded up to a batch of 32 objects. B retains the first quarter overall or the first eight of every 32. Both pause while C continues the sequence up to the first failed allocation. The counted run records pool exhaustion. Five uninstrumented repetitions check the endpoint, except for a 504-byte diagnostic run once per layout. Here we measure allocator capacity. No service memory limit defines failure.
 
-\subsection{One fixed live set, two survivor layouts}
+\subsection{Separating placement from object lifetime}\label{section:placementprotocol}
 
-In a staged control two writers alternate. A third process verifies all live words and frees short-lived objects between fills. Pipes separate phases. The mixed batch comprises 4,096, 3,456, 512 and 64 requests for 512, 600, 4,096 and 32,768 bytes respectively. Single-size batches contain 16,384, 13,952 or 2,048 objects of the first three sizes. Each refill retains an additional $1/64$ of the original count per size. We select the first eligible indices (prefix) or sample uniformly without replacement (random). All allocators receive the same indices and refill in index order. We verify generations, disjoint intervals and survivor fingerprints. Eight refills leave $1/8$ retained.
+We selected grouped search in exploratory runs, then compared three starting rules on fresh inputs on the Core i9-9900KF. \emph{Recent} updates a single offset on every allocation and release. \emph{Spread} advances one box after allocation. \emph{Grouped} follows Equation~\eqref{equation:rewind}. All three use the same run search, locking protocol, 32-bit indices and 128-byte access records. Each run starts with an 8~GiB usable Body and a 659,456-byte Head, including the 4,240-byte prefix. For $N=256$ we reserve the upper 24~GiB of a legal 32~GiB span, leaving space for 64 level-three boxes. The pool holds 426 records.
 
-\paragraph{Accounting.}
-For budget trials a fresh Linux control group includes workers and coordinator. We disable swap, limit group memory and retain out-of-memory kills as failures. The sampled peak includes newly charged shared pages, private memory, metadata and kernel charges. For page size $p$, let $P(o,r)$ be the pages intersecting $[o,o+r)$ and $L_j$ the live objects at batch $j$. Cumulative payload coverage is
-\begin{equation}\label{equation:union}
-U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
-\end{equation}
-We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
+\paragraph{Changing shapes.}
+Our first 20 configurations use the stream generator from Section~\ref{section:tensorbudget}. A stream requests 32~MiB. We run the mixed and unsplit histories with 192, 216, 224, 232 or 240 streams, eight processes and $N=256$. We add one split with 192 or 224 streams, two splits with 128, and a control of eight equal 4~MiB objects with 224. Unsplit also runs with one process at 192 streams and with four or sixteen at 224. At 192 streams and eight processes we add unsplit with $N=64,128$ and equal objects with $N=64$. Four pressure cases extend mixed and unsplit to 244 and 248 streams.
 
-\paragraph{Time per replacement.}
-For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
-\begin{equation}\label{equation:time}
-T=\frac{\sum_{t=1}^{8}(F_t+A_t+W_t)}{\sum_{t=1}^{8}n_t},\qquad
-T_v=T+\frac{\sum_{t=1}^{8}V_t}{\sum_{t=1}^{8}n_t}.
-\end{equation}
-Verification reads survivors too. Neither metric includes the initial batch, analysis, teardown or process creation. A separate control repeats the write immediately on the same addresses and samples per-process minor faults with \nolinkurl{getrusage} around each phase.
+\paragraph{Changing the identities of survivors.}
+The remaining 16 configurations use eight processes and 224 streams in four equal cohorts, with $N=256$. Each cohort repeats the same list of 56 shapes. A stream has six one-slot objects and two more of lengths $u$ and $58-u$ slots, where $u$ is uniform on the integers from 1 to 57. Each slot spans 512~KiB. We keep these shapes fixed across eight rounds. Each round replaces either one or three cohorts, always the same cohorts or a cyclically advancing set. Within each process the allocation order follows stream order, a random permutation, increasing size or decreasing size.
+
+With replacement fraction $q$, the mean lifetime is $9/(1+8q)$ resident phases. This follows by dividing the total object-phases by the number of objects created. Cohort width is a multiple of eight. Changing which cohorts survive therefore preserves the per-process sequence of request and release sizes at fixed order and $q$. We checked these sequences directly. Interleaving across processes remains uncontrolled.
+
+\paragraph{Paired outcomes.}
+For each configuration we replay the same input under all three rules, balancing execution position across 18 trials (seeds 1001--1018). Completion requires the initial fill, all eight release and refill rounds and the final drain. A failed request ends the history. We time entire histories including synchronization, without payload access. We compare throughput only for configurations where both rules complete all 18 inputs. A separate run per configuration and rule (seed 1019) checks payload markers, live intervals and release counts, and retries rejected requests at quiescence.
 
 \subsection{Systems and comparison boundaries}\label{section:systems}
 
 We use an Intel Core i9-9900KF with eight cores, sixteen hardware threads, 4,096-byte pages, Ubuntu 22.04.5 and Linux 6.8.0-149. GNU C and C++ 11.4 use \nolinkurl{-O3}, adding \nolinkurl{-march=native -DNDEBUG} for fanout, dynamic tensor, staged, concurrent and pressure tests. The staged workers can migrate. We use coherent local memory without explicit page population and, outside the fanout, dynamic tensor, regional and cache comparisons, a 128~MiB Body or initial heap argument. Unless specified, Nested Slot Boxes uses $N=64$ and a separate 4~MiB pool plus prefix. Cxlalloc uses its own reservations and shared-memory backend at \texttt{eba659a2}. Initial capacity cannot equalize group charges.
 
 In the memory tests binary buddy uses an eight-byte unit, external metadata and a process-shared mutex~\cite{buddy}. Boost uses managed external buffers~\cite{boost}. The extracted Lightning allocator retains logging with 65,536 table entries and two index corrections~\cite{lightning}. We exclude store lookup and sealing.
-
-\subsection{Provenance and statistics}\label{section:provenance}
-
-The \nolinkurl{shared-lifetime} budget series use mixed sizes, both layouts and six allocators. Seeds 101--112 cover 32, 64 and 128~MiB. Seeds 121--132 repeat 32 and 128~MiB. Uncapped trials cover four workloads, using seeds 301--312 for all six with random survivors and 101--132 for boxes and Cxlalloc with both layouts. The macOS subset uses mixed random retention. Rewrite controls use seeds 113--132 at 128~MiB, both layouts, mixed and 4,096-byte requests.
-
-We report medians with inclusive quartiles or ranges. Paired savings are the median of $100(1-T_{\mathrm{boxes}}/T_{\mathrm{Cxlalloc}})$ across seeds, with ranks 10 and 23 of 32 for spread. Prefix seeds repeat placement. Series sharing seeds are dependent.

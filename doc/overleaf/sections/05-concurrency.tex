@@ -1,5 +1,7 @@
 \section{Concurrency and reclamation}\label{section:allocation}
 
+A worker that has found a suitable box should be able to change its slots without locking every ancestor. This would be straightforward if the tree never shrank. Once an empty box can disappear, a traversal also has to prevent a concurrent release from recycling a record that it is about to read. We handle these two tasks separately. A lock serializes changes within a box, and a published offset protects the path that leads to it.
+
 \subsection{One lock bit per box}
 
 \textit{[Derived]} Slot zero cannot be an interior slot. Either it is free, it names a child, or an object starts there. While holding the box lock a process can reconstruct its logical start bit using
@@ -10,7 +12,7 @@ The start map stores $S_1,\ldots,S_{N-1}$ and a lock bit at position zero. An ac
 
 \subsection{Protecting a path without locking its ancestors}
 
-\textit{[Cited]} Each operation borrows one of 32 process-shared access records under its mutex. On Linux the first probe uses the logical processor number. After a full round of unsuccessful probes the caller waits. Record $a$ holds a recent offset, a protected Body offset $p_a$ and a completed-change counter. Zero is valid. The value $2^{64}-1$ means no protection. The borrower reads the registration mask with relaxed ordering and sets its bit by fetch-or if clear. The bit stays set for the arena's lifetime.
+\textit{[Cited]} Each operation borrows one of 32 process-shared access records under its mutex. On Linux the first probe uses the logical processor number. After a full round of unsuccessful probes the caller waits. Record $a$ holds the search offsets from Section~\ref{section:starts}, a protected Body offset $p_a$ and a completed-change counter. Zero is valid. The value $2^{64}-1$ means no protection. The borrower reads the registration mask with relaxed ordering and sets its bit by fetch-or if clear. The bit stays set for the arena's lifetime.
 
 Let $I_i$ be the half-open Body interval of slot $i$ in parent $P$. The bit $J_i$ reserves that slot for a child and $O_i$ opens its entrance. The registration fetch-or, entrance tests and updates, offset publications and scan loads below are sequentially consistent. On a failed pass or exit the caller clears $p_a$ with a release store.
 
@@ -46,13 +48,16 @@ Let $I_i$ be the half-open Body interval of slot $i$ in parent $P$. The bit $J_i
 On the protected path the scan itself tests $O_i$. A sibling found by the scan requires a second test after publishing its base. Only the protected test permits reading a child index or locating a leaf. If the entrance closed and reopened before this test, the traversal uses the new link. Before switching branches the traversal stops using the old branch. The new offset remains inside every ancestor still in use.
 
 \paragraph{Placement.}
-For level $k$ and length $m$ from Equation~\eqref{equation:rounding}, a pass visits open children in cyclic order from the recent offset and applies Equation~\eqref{equation:prefix} before entering a leaf. At level $k$ the lock holder recomputes the run, marks its slots occupied and records its start. If descent fails above $k$, the lock holder can instead construct a missing path in a low free slot. It initializes the first object before clearing $F_i$, setting $J_i$ and opening $O_i$ by fetch-or on the entrance word. The pool mutex protects record checkout and return, including rollback of unpublished records. Both insertion paths count rejection of an empty non-root box as contention.
+For level $k$ and length $m$ from Equation~\eqref{equation:rounding}, a pass visits open children in cyclic order from the selected search offset and applies Equation~\eqref{equation:prefix} before entering a leaf. At level $k$ the lock holder recomputes the run, marks its slots occupied and records its start. If descent fails above $k$, the lock holder can instead construct a missing path in a low free slot. It initializes the first object before clearing $F_i$, setting $J_i$ and opening $O_i$ by fetch-or on the entrance word. The pool mutex protects record checkout and return, including rollback of unpublished records. Both insertion paths count rejection of an empty non-root box as contention.
+
+\paragraph{Maintaining the exclusion bit.}
+The variant in Section~\ref{section:exclusiontest} searches the open word $O$ masked by $\neg L$ only at a level-two parent and only for $m>N/2$ leaf slots. It reloads the open word at each new selection. An initial large claim sets the bit before publishing the leaf. A later large claim sets it after claiming the run and before returning the offset. Release clears it under the leaf lock before returning the large object's slots, even if smaller objects remain. All updates use atomic word operations. Concurrent searches read $L$ with relaxed ordering. A missed mark costs a probe and a stale mark can skip a leaf during a pass. The bit never authorizes access or a claim. Entrance validation and the locked run test still apply.
 
 \paragraph{What an unlocked scan can decide.}
 Each word of the free mask $F$ is atomic. A direct claim without a usable prefix bound first scans these words with relaxed loads. Writers change them with relaxed stores under the box lock. A search can combine words from different instants. A false positive only leads to a lock attempt. After acquiring the lock the caller discards the speculative result and recomputes the run before changing any bit. The release of the lock publishes the updates to the next acquirer. A false negative can skip a box for this pass without observing contention.
 
 \paragraph{When a search stops.}
-A successful allocation or release updates its recent offset and publishes a counter increment with a release store. After failed pass $j$ the caller clears its protection and sums the access counters using separate acquire loads. Write $c_{a,j}$ for the sampled value of record $a$ and $b_j$ for the flag set by observed contention or a child transition. The stopping test for an admissible request is
+A successful operation that changes the placement updates the borrowed record under its mutex and publishes a counter increment with a release store. After failed pass $j$ the caller clears its protection and sums the access counters using separate acquire loads. Write $c_{a,j}$ for the sampled value of record $a$ and $b_j$ for the flag set by observed contention or a child transition. The stopping test for an admissible request is
 \begin{equation}\label{equation:stop}
  C_j=\sum_{a=1}^{32} c_{a,j}\pmod{2^{64}},\quad
  j>1\ \land\ \neg b_j\ \land\ C_j=C_{j-1}.
@@ -78,7 +83,7 @@ V=\sum_{i=1}^{h}(r_i-1)\leq31h,\qquad h\leq K-1 .
 
 For two live objects, consider the deepest box common to their paths. Their runs there are disjoint, they enter distinct children, or one object lies outside the child that contains the other. Every descendant stays inside its parent slot. Induction on depth then gives disjoint intervals in the Body. Changing the local base in Equation~\eqref{equation:address} preserves this property.
 
-\textit{[Derived]} Lookup descends at most $K$ levels. Release can retrace at most $K-1$ parent links. At fixed $N$, one placement pass can visit all $M$ active boxes. Its traversal cost is $O(M)$, excluding synchronization delays. Neither waiting nor the number of retries has a finite bound. A size query gives a snapshot. The application must synchronize Body reads and writes and prevent a stale offset from outliving its object.
+\textit{[Derived]} An offset determines a unique path, so lookup visits at most $K$ levels and release retraces at most $K-1$ parent links. A placement request supplies only a length. When many boxes have holes but none has a long enough run, a single pass can visit all $M$ active boxes. This gives $O(M)$ traversal cost at fixed $N$, excluding synchronization delays. The protocol bounds neither waiting time nor the number of retries. A query reports the capacity observed while the box is locked, leaving the application responsible for synchronizing later access to the object.
 
 \subsection{Failure contract}
 

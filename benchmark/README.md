@@ -2,6 +2,99 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
+## Choosing an allocator for a size distribution
+
+Two distributions matter. The allocation trace counts a temporary tensor every time it appears. A snapshot counts each live tensor once, so a persistent cache can dominate occupancy even if most calls request small buffers. The next owner and the order of releases can change the outcome for the same histogram.
+
+The [allocator selection guide](../README.md#choosing-an-allocator) groups designs by who can reuse free space. The [handoff test](cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs) varies the number of producers at a fixed size. The experiment below holds live demand constant and varies the size distribution.
+
+### Placement in new runs
+
+New runs use [grouped bin packing](../README.md#choose-a-placement-policy) without looking ahead at request sizes. The historical tables and the H024 workload at `915249b` used earlier search rules. Cluster reports identify the allocator header by its SHA-256 digest.
+
+We replayed 40 configurations on a Core i9-9900KF with 8 GiB usable Body and 659,456 bytes of Head. The controls used the same padded records as the new implementation. Recent shares one offset across sizes and updates it on both allocation and release. Spread advances one box on allocation. Grouped bin packing uses one offset per power-of-two range of slot counts and rewinds on release.
+
+**Complete histories, ordered by total completed ↓.** Each configuration has 18 paired runs. The 20 application-derived configurations vary shapes, occupancy, fanout or process count. The 16 controls vary object lifetime, order and release fraction. Four further cases request 7.625 or 7.75 GiB.
+
+| Search | Original traces / 360 | Controlled / 288 | High pressure / 72 | Total / 720 ↓ |
+|---|---:|---:|---:|---:|
+| Grouped bin packing | 360 | 286 | 49 | 695 |
+| Recent | 341 | 208 | 0 | 549 |
+| Spread | 175 | 211 | 0 | 386 |
+
+Across the 28 configurations where grouped and recent completed every trial, the median of the per-configuration median throughput ratios was 0.939. The higher completion rate came at a throughput cost. In the 7.75 GiB mixed case even grouped search completed only 1/18. See the [protocol](../doc/overleaf/sections/06-implementation.tex) and [results](../doc/overleaf/sections/07-evaluation.tex).
+
+On a Linux cluster worker with cgroup v1, use `python3 run.py tensorplacement A` from `benchmark/cluster`. The stage schedules 2,160 timing histories and 120 separate checks. The three configurations use the same Head budget and record stride. Join `runs.csv` and `tensorbudget.csv` by trial. Pair policies within the same pattern, stream count, fanout, worker count and block, checking `trace_digest`. A complete trial has `failed_request` equal to zero. Divide `released` by `wall_nanoseconds` in seconds. Compare rates only for configurations where both policies complete all 18 timed blocks. Our local run executed this matrix directly on Ubuntu without the cluster controller.
+
+Use `python3 run.py tensorpressure A` for paired payload checks on the same input. Four shared allocators replay ten seeds at each of 75%, 87.5%, 93.75% and 96.875% requested occupancy in 8 GiB. Each seed runs once for timing and once with payload checks, giving 320 invocations per host. The report counts a pair only when both runs finish. It reports throughput only for ten complete pairs. The trace fixes the requests and their worker assignments. The operating system can interleave them differently in each run.
+
+### A constant number of bytes with changing tensor shapes
+
+Run `python3 benchmark/fanout-selection/run.py shape-distribution` with the [fanout build dependencies](#reproduce-the-fanout-study). This deterministic Head-only test uses a single caller against an 8 GiB logical range and a 4 MiB record pool. It measures placement feasibility without mapping a Body or timing inference.
+
+Initially 48 tensors of shape `[16384, 4096]` at two bytes per element occupy 6 GiB of requested space. Free a pair and change its first dimensions to 16383 and 16385. Each completed pair still requests 256 MiB. We pair adjacent identifiers or the two halves of the array and test both orders, with unchanged lengths as the control. All 42 cases agreed between a Core i9 and an Apple M4. The controls completed all 24 pairs.
+
+| Slots per box ↑ | Completed pairs in all four changing histories | Rounded MiB at last complete pair |
+|---:|---:|---:|
+| 16 | 16 | 8192 |
+| 32 | 16 | 6272 |
+| 64 | 16 | 8192 |
+| 128 | 24 | 6528 |
+| 256 | 16 | 8192 |
+| 512 | 24 | 6192 |
+| 1024 | 24 | 6336 |
+
+At 32 and 1024 slots the rounded sizes agree at every step. For 32 slots, pair 17 would require 33 boxes where only 32 exist. For 1024 slots the same runs share one root. This difference survives both replacement orders. The [paper](../doc/overleaf/sections/04-design.tex) derives the packing bound.
+
+### When smaller objects fit the gaps
+
+Run `python3 benchmark/fanout-selection/run.py companion-capacity`. With 128 MiB of usable Body and a 4 MiB record pool, each row asks how many 600-byte objects can coexist with a fixed number of 424-byte objects. Rows follow the companion count in ascending order. These are attainable capacities with chosen insertion orders. Both machines reproduced every row using only the Head. The test checks disjoint intervals and rejection of one extra 600-byte object.
+
+| Live 424-byte objects ↑ | Maximum 600-byte objects at 64 slots | Maximum 600-byte objects at 128 slots |
+|---:|---:|---:|
+| 0 | 131,072 | 119,776 |
+| 16,384 | 122,880 | 119,776 |
+| 22,590 | 119,777 | 119,776 |
+| 22,591 | 119,776 | 119,776 |
+| 22,592 | 119,776 | 119,776 |
+| 22,593 | 119,775 | 119,776 |
+| 32,768 | 114,688 | 119,776 |
+| 65,536 | 98,304 | 119,776 |
+| 87,381 | 87,381 | 119,776 |
+
+At 64 slots the two sizes need two and one 512-byte slots respectively. At 128 slots the two objects share a 1,024-byte leaf. The 4 MiB record pool caps the number of such leaves at 119,776 in this layout. The [derivation and construction](../doc/overleaf/sections/07-evaluation.tex) explain why a lower rounded charge can coexist with a lower capacity for a single size. These counts do not measure resident memory.
+
+### Isolating the leaf filter
+
+Run `python3 run.py filter A` from [cluster](cluster) on the Linux setup below. Both settings maintain and read the same bitmap. A runtime mask controls whether the bits exclude candidates. We use one timing executable per slot count and a separate executable for counters. Each pair alternates which setting runs first across ten timing blocks and three counting blocks. Eight workers use eight access records and rotate the live set four times at 64 MiB. Use this comparison to distinguish the effect of applying the bitmap from the effect of replacing the entire search implementation.
+
+The 128-slot case puts 512 bytes exactly at the half-leaf threshold. A run of that size cannot trigger the filter. At 600 bytes the same leaf can hold only one such object. At 64 slots the corresponding test uses 504 bytes. Mixed rotation checks whether the effect carries over to other sizes.
+
+## Large shared mappings on Linux
+
+[Experiment runner](cluster/run.py) · [Mapping and access protocol](cluster/regions.cpp) · [Result checks](cluster/accept.py)
+
+For 64 slots a complete Body has $8 \times 64^k$ bytes. Levels 4, 5, 6 and 7 give 128 MiB, 8 GiB, 512 GiB and 32 TiB. At level 6 each root slot spans 8 GiB. A full population of minimum-size objects would need about 18.284 GiB of Head with 32-bit indices. The experiment below uses much larger objects and a 64 MiB record pool. A successful mapping alone establishes no resident capacity.
+
+The parent uses `memfd_create`, sets the length with `ftruncate`, seals it against resizing, then calls `mmap` with `MAP_SHARED` before forking eight workers. Each process sees one contiguous virtual range. Physical pages can be scattered. The descriptor can close after mapping. The mapping uses Linux shared memory without a named file on the container's `/dev/shm` mount. The host and container still need room for populated pages and page tables. The test leaves page size policy and memory placement to Linux.
+
+| Usable Body in GiB ↑ | Logical root at 64 slots | Logical root at 128 slots | Shared tree partitions | Requested fraction | Trials per configuration |
+|---:|---:|---:|---|---:|---:|
+| 8 | 8 GiB | 256 GiB | 64 | 75% | 3 |
+| 64 | 512 GiB | 256 GiB | 64, 512 | 75% | 3 |
+| 512 | 512 GiB | 32 TiB | 64, 512, 4096 | 75% | 3 |
+| 1024 | 32 TiB | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+| 1536 | 32 TiB | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+| 1792 | — | 32 TiB | 64, 512, 4096 | 93.75% | 1 |
+
+The driver excludes a high suffix with one allocation before the trial. The root slot above 512 GiB spans 512 GiB at 64 slots and 256 GiB at 128 slots. This makes 1792 GiB available only at 128 slots under this protocol. All configurations at each size map the same total budget, including the Head allowance. The trees start at the previous release and have at least 128 MiB per partition.
+
+From `benchmark/cluster`, use `python3 run.py preflight A`, then run `python3 run.py scale A` and `python3 run.py extent A` separately on a dedicated Linux host with cgroup v1, 4 KiB pages and sibling blockmalloc 0.2.1. Use B for a second independent host. Before every trial both container headroom and system available memory must cover the Body, another 1/32 for overhead and 64 GiB of reserve. The driver stops at an insufficient budget. Keep incomplete trials and allocator refusals in the report.
+
+Requests double from 128 KiB to 16 MiB. Round the live target up to groups of 64 objects (255 MiB). After the initial fill, a different worker checks each old object, frees it, allocates the next size and writes a marker every 4096 bytes plus the last byte. Two rotations share a mapping. The coordinator checks live extents and final markers. Each round ends with an untimed `mincore` sample. This includes metadata and released pages still resident. It differs from both requested bytes and the allocator charge. Elapsed time includes marker checks, page faults and writes. The single trials at 1024 GiB and above test capacity only.
+
+Join `runs.csv` and `pages.csv` by trial. Mapping errors use exit code 70. A failed fill or replacement records the rejected request and partial work. The paper's Head-only address tests use a separate protocol.
+
 ## Dynamic tensor allocation and release
 
 [Replay driver](dynamic-tensor/main.cpp) · [Capture, schedule and report](dynamic-tensor/run.py) · [Raw observations](results.csv) · [Paper protocol](../doc/overleaf/sections/06-implementation.tex)
@@ -29,6 +122,60 @@ Each trial replays 16 streams against one heap. The table is ordered by the numb
 - **Decoder** replays the full profiler sequence, including temporary workspaces. **Cache** selects the four observed storage buffers per step. **Retained** synthetically delays those releases by four steps. Each stream gets an independent copy of the event identifiers.
 - **Wide** uses synthetic sizes in bytes of 1,024, 32,768, 131,072, 2,228,224, 4,194,304, 16,777,216, 134,348,800 and 1,073,741,824. Each stream starts at a different phase modulo eight and cycles for 128 steps. A stream releases its old object before or after allocating its successor. Both runs include the initial fill and final drain. Neither copies data.
 - **Local** keeps each stream on the same worker. **Rotate** applies a seeded shift to stream numbers at each step. Shifts differ modulo eight from those one and five steps earlier. Every cross-step pair then changes hands. Both eight-worker assignments replay the same events. Changing assignment also changes cache locality.
+
+### Process handoff with changing shapes
+
+The [cluster scheduler](cluster/run.py) generates allocator requests without loading a model. The [tensor driver](dynamic-tensor/main.cpp) forks real processes into one shared pool. Each stream has 32 MiB of live requests at the end of a refill. A phase boundary separates releases from the next allocations. Fixed assignment keeps the stream on the same worker. Rotation advances the worker by one per phase, so even a long-lived buffer allocated on an even phase is released by a different worker on an odd phase. All workers participate in barriers. Completion does not establish progress with a suspended worker.
+
+At 8 GiB, 128, 192, 230 and 240 live streams request 50%, 75%, 89.84% and 93.75% of the pool. The main comparison uses eight workers. The mixed history at 75% also runs on one and eight workers with fixed assignment and sixteen with rotation. The following table orders histories by name.
+
+| History | Request sequence |
+| --- | --- |
+| cache | Whole blocks of 1.5, 3.5, 7 and 24 MiB, derived from four model configurations. The mixture changes every two refills. |
+| largefirst | Each pair uses two bytes per element, 4,096 columns, batch size 1, 2, 4 or 8 and a random split of 4,096 rows across the batch. The larger request comes first. |
+| mixed | Even streams retain cache blocks for two refills with staggered replacement. Odd streams change activation shapes on every refill. |
+| shifted | Replace two 16 MiB tensors with lengths 2,047 and 2,049 instead of 2,048. Each pair still requests 32 MiB. Every stream changes once. |
+| smallfirst | The same pairs and order of streams as largefirst, with the smaller request first in each pair. |
+| steady | Repeat the shifted schedule with lengths held at 2,048. |
+
+For 192 shifted streams the final requested size is 6 GiB. Rounding alone would charge 6.375 GiB at fanout 64 and 9 GiB at 128. The second layout cannot complete in 8 GiB. Additional failures can arise before a rounding bound is reached. Arrival order within a phase is concurrent. The archive identifies the ordered input by its SHA-256 digest.
+
+The comparison includes seven box fanouts, Boost sequential fit, one and 64 Boost trees, and flat bitmaps with one and 64 partitions. Each bitmap runs both cursor search and a directory tracking the free prefix, suffix and longest run. A directory query can join a suffix and prefix across adjacent words inside a partition. All requests are multiples of 8 KiB. The cache-only test also runs 512 KiB units. These trials fix the nominal address range. Boxes have a separate 4 MiB record pool plus the header, bitmap storage is external, and Boost charges metadata inside the range. Do not infer equal total memory costs.
+
+Each 8 GiB group uses one audit, five timing trials and three latency trials. The audit checks markers at the beginning, middle and end of large buffers, disjoint live intervals at completed phase boundaries and a final drain. It measures the intersection of new requested intervals with just-released intervals and retries one rejected request after all workers have stopped allocating. This measures address reuse, not physical page residency. Timings include initial fill and final release. Active throughput excludes barriers. The archive also preserves elapsed time including the gaps. Report completion separately and compare rates only across complete sets. The 64 and 512 GiB groups use a single audit and timing trial per configuration for feasibility.
+
+On the existing Linux cgroup v1 hosts, run from the cluster directory with blockmalloc in a sibling checkout. Each host runs independently. The small stage requires 16 allowed logical processors and the larger stage requires eight. Use the same sources for both machines and preserve incomplete archives.
+
+```sh
+cd benchmark/cluster
+python3 run.py preflight A
+python3 run.py tensor A
+python3 run.py tensorlarge A
+```
+
+### Matching the external index budget
+
+The tensorbudget stage holds the usable data range fixed and matches external allocation metadata to a 64-partition bitmap with 8 KiB units. Its two maps use 16 bytes per 64 units, its directory uses two 12-byte entries per word and each partition has a 64-byte lock and cursor record. For a range of $B$ bytes the index budget is $40 B / 524288 + 4096$ bytes. The box header comes out of this budget. This comparison counts mapped allocator metadata, excluding the common trace, worker bookkeeping and operating system page tables. It does not measure resident bytes.
+
+Each matched run compares 64, 128 and 256 slots with the bitmap. Two additional bitmaps trade coarser units of 64 and 512 KiB for smaller indexes. All use the same mixed input. The audit uses the previous seed. Timing uses five fresh seeds and latency uses the first three of those seeds at 8 and 64 GiB. At 512 GiB a further nine audit runs vary the box record pool alone across 4, 8 and 16 MiB at each fanout. The last sample records the high-water mark and records still in use before any quiet retry or failure cleanup.
+
+Run `python3 run.py tensorbudget A` from the cluster directory on node A, substituting B on the second node. Each node executes 531 cases. Report success counts separately from rates and keep the larger-bitmap-unit results separate from the equal-index comparison.
+
+### Holding the placement boundaries fixed
+
+Run `python3 run.py tensorlevels A` from the same directory and repeat on B. Each host schedules 2,486 cases. The stage reuses the tensorbudget output columns. Use `wall_nanoseconds` for throughput, including synchronization. Report the median only for ten complete timing trials (blocks 201–210). Retain the completion count for every setting. Block 200 audits contents. Separate latency trials use blocks 201–203 at 8 and 64 GiB. The two hosts reuse inputs.
+
+For a 256-slot box with 512 KiB slots, the occupancy mask spans four 64-bit words and the box spans 128 MiB. The direct bitmap scans the same four words starting from a cursor. The directory bitmap also maintains free-run summaries. Each uses 64, 512 or 4,096 partitions for an 8, 64 or 512 GiB pool respectively. The original 64-partition directories remain in the comparison. A second set of direct and directory bitmaps uses 64 KiB units. Report actual index sizes separately. The doubled Head is a capacity intervention only.
+
+The mixed history uses fresh seeds. Three additional histories keep the same stream order, lifetimes, object identifiers, eight objects per stream and 32 MiB of live requests per stream after refill. Each stream begins with two triples followed by a pair. A triple starts as three 512 KiB objects. Splitting it replaces those objects with $64r$, $64(8-r)$ and 1,024 KiB, drawing $r$ uniformly from 1 through 7. The last pair splits 29 MiB at a uniformly drawn internal multiple of 512 KiB. Every history consumes the same random draws. With 256 slots, all requested lengths fit exactly at their selected levels.
+
+| History | Split triples per stream ↑ | Objects below 512 KiB | Minimum extra child boxes per stream at 256 slots |
+| --- | ---: | ---: | ---: |
+| unsplit | 0 | 0 | 0 |
+| onepair | 1 | 2 | 1 |
+| twopairs | 2 | 4 | 2 |
+
+For an 8 GiB usable pool, $g$ streams and $p$ split triples per stream, a full refill requires at least $1+\lceil g/4\rceil+pg$ records. The root reserves the excess span. Each 128 MiB box holds at most four streams by volume, and the smaller objects jointly need at least $pg$ children. The matched Head holds 427 records. With two splits, 189 streams already need 427 and 190 need 429. The test also includes both 50% and 75% demand and a 238-stream mixed control. A passing bound does not imply a placement history will succeed.
 
 ### Eight workers with handoff
 
@@ -394,15 +541,15 @@ $$
 
 Here $P$ counts records, $S$ is the aligned record pool and $H_0$ is the fixed prefix from `nestedslotboxmalloc_metadata_size(0)`. For the block header $h$, try 2, 4 and 8 bytes in order. Select the first whose provisional capacity $\lfloor S/(D+2)\rfloor$ is below $2^{13}$, below $2^{29}$ or unrestricted, respectively. This follows `blocks_init` in blockmalloc 0.2.1. The signed index admits $2^{8d-1}$ records including index zero. The calculation covers the final dense tree with no pending reclamation.
 
-**Derived sizes for 64 slots, ordered by depth.** Head includes the 2,192-byte Linux prefix. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
+**Derived sizes for 64 slots, ordered by depth.** Head includes the current 4,240-byte Linux prefix. The archived trials below used the earlier layout. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
 
 | Depth ↑ | Logical Body | Records, 32-bit | Head, 32-bit | Head / Body | Records, 64-bit | Head, 64-bit | Head / Body |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 512 B | 1 | 2.523 KiB | 504.688% | 1 | 2.773 KiB | 554.688% |
-| 2 | 32 KiB | 3 | 3.273 KiB | 10.229% | 2 | 3.398 KiB | 10.620% |
-| 3 | 2 MiB | 193 | 74.898 KiB | 3.657% | 129 | 83.023 KiB | 4.054% |
-| 4 | 128 MiB | 12,353 | 4.573 MiB | 3.573% | 8,257 | 5.073 MiB | 3.963% |
-| 5 | 8 GiB | 790,593 | 292.542 MiB | 3.571% | 528,449 | 324.558 MiB | 3.962% |
+| 1 | 512 B | 1 | 4.523 KiB | 904.688% | 1 | 4.773 KiB | 954.688% |
+| 2 | 32 KiB | 3 | 5.273 KiB | 16.479% | 2 | 5.398 KiB | 16.870% |
+| 3 | 2 MiB | 193 | 76.898 KiB | 3.755% | 129 | 85.023 KiB | 4.152% |
+| 4 | 128 MiB | 12,353 | 4.575 MiB | 3.574% | 8,257 | 5.075 MiB | 3.965% |
+| 5 | 8 GiB | 790,593 | 292.544 MiB | 3.571% | 528,449 | 324.560 MiB | 3.962% |
 | 6 | 512 GiB | 50,597,953 | 18.284 GiB | 3.571% | 33,820,737 | 20.285 GiB | 3.962% |
 | 7 | 32 TiB | 3,238,268,993 | Index limit | — | 2,164,527,169 | 1.276 TiB | 3.986% |
 | 8 | 2 PiB | 207,249,215,553 | Index limit | — | 138,529,738,817 | 81.643 TiB | 3.986% |

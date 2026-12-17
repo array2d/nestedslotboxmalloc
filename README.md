@@ -6,7 +6,41 @@ Nested Slot Boxes is a header-only C11 allocator for shared memory. The supplied
 
 The Head holds shared allocation state. The Body contains only application data. Pass a byte offset across processes even when each maps the Body at a different address. The application owns the data and decides when the last reader has finished. The allocator never moves live objects or reserves free space for a particular worker.
 
-[Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Dynamic tensors](benchmark/README.md#dynamic-tensor-allocation-and-release) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+[Choosing an allocator](#choosing-an-allocator) · [Paper and figures](doc/README.md) · [Choosing a fanout](benchmark/README.md#choosing-a-fanout) · [Dynamic tensors](benchmark/README.md#dynamic-tensor-allocation-and-release) · [Use the allocator](#use-the-allocator) · [Allocation and release animations](#allocation-and-release-in-motion) · [Concurrent handoff](benchmark/process-handoff/README.md) · [Reproduce the study](benchmark/README.md#repeated-refill-under-a-fixed-budget)
+
+## Choosing an allocator
+
+**Who needs the next free block?** A thread that repeatedly allocates small objects benefits from keeping a few blocks close at hand. If a producer goes idle and another process needs those blocks, the same policy can leave usable space out of reach. Then ask which sizes stay live together. A few long-lived tensors can determine whether the next allocation fits even when most calls request small buffers.
+
+### Threads in one process
+
+These general-purpose heaps serve ordinary single-process programs, including multithreaded ones. Our [thread benchmarks](benchmark/README.md#dynamic-tensor-allocation-and-release) use each heap within one process. Rows in both tables follow allocator name.
+
+| Allocator | Workload to try | How it reuses space |
+| --- | --- | --- |
+| glibc malloc | General Linux applications using the system heap | Per-thread caches serve small requests, with arenas behind them. |
+| jemalloc | Concurrent services with recurring size classes | Thread caches and multiple arenas reduce contention. |
+| mimalloc | Frequent small allocations, including frees by another thread | Thread-local heaps use page-local free lists and collect remote frees. |
+| TCMalloc (gperftools) | Many short-lived objects of similar sizes | The tested version caches small objects per thread and transfers batches to and from central lists. |
+
+### Processes sharing a memory pool
+
+| Allocator or index | Workload to try | What to check |
+| --- | --- | --- |
+| Binary buddy | Buffers close to powers of two | Free buddies can merge into a larger block. Crossing a size boundary can nearly double the space charged. |
+| Boost sequential fit | A small live set with a short free list | It touched few pages in the refill test. Searching a long list can be expensive. |
+| Boost tree best fit | Mixed lengths with little space to spare | It sustained a larger live set than boxes in our rotation test. Each request must fit in one partition. |
+| [Cxlalloc](benchmark/cxlalloc-vs-nestedslotboxmalloc.md) | Shared objects with frequent reuse by the allocating thread | The tested version serves up to 512 KiB from thread-owned slabs. Another process can free an object, yet a new owner may be unable to reuse that hole while neighbors remain live. |
+| Flat bitmap | Fixed-size cache blocks or short runs of equal units | One bit can track a unit. Long requests need consecutive free bits. |
+| Lightning | Shared allocation where logging is required | The tested design adds logging to a buddy allocator. We did not test recovery. |
+| **Nested Slot Boxes** | Tensor buffers passed between processes in a fixed pool | No thread or process owns a reserve of free space. Any worker can claim a suitable run, but the run must fit inside one box. |
+| nOS-V | Small, bounded requests in a shared runtime | Check the maximum request size. Our largest tensor buffers exceeded the tested implementation's limit. |
+
+**What does sharing change?** In the [producer experiment](benchmark/cxlalloc-vs-nestedslotboxmalloc.md#how-many-threads-hold-partially-filled-slabs), 256 threads each kept one 4 KiB object live and paused. A new thread placed another 127 MiB inside the original 128 MiB window with Nested Slot Boxes. Cxlalloc served all the new requests outside that window. Neither allocator had to move a live object.
+
+**When do tensor sizes fit exactly?** With 64 slots per box, one slot spans $8 \times 64^n$ bytes for $n=0,1,2,\ldots$ up to the root. A buffer that occupies 1 through 63 whole slots at its chosen level needs no padding. For example, a tensor of shape `[16384, 4096]` with two bytes per element occupies exactly one 128 MiB slot. Adding one row requests just 8 KiB more but requires a second 128 MiB slot. Removing one row from another tensor leaves it in its original slot.
+
+In the [changing-shape experiment](benchmark/README.md#a-constant-number-of-bytes-with-changing-tensor-shapes), we repeated this change across 24 pairs in an 8 GiB logical pool. Each completed pair kept total demand at 6 GiB. Four of seven slot counts failed on pair 17. In the [full decoder replay](benchmark/README.md#dynamic-tensor-allocation-and-release), Cxlalloc led the shared allocators. Use the sizes that coexist in your application and the order in which they change hands to choose a design.
 
 ## What happens when a few objects stay live?
 
@@ -36,6 +70,10 @@ A blue `nodehead` describes an orange `nodebody`. The lower orange row magnifies
 | B | 600 (1,024) | Two 512-byte slots in the root | 31,744 |
 
 The allocator chooses the smallest slot width that fits a request in at most $N-1$ slots and [rounds up to a multiple of that width](doc/overleaf/extra/request-rounding.svg). For B, 75 eight-byte slots would be required, so the allocator uses two 512-byte slots. At $N=128$, the same request fits in 75 leaf slots (600 bytes).
+
+The search reads open children one bitmap word at a time. At level two, a second bitmap marks leaves containing an object that takes more than half the slots. Two such objects cannot fit in the same leaf. Large requests skip these leaves, while smaller requests can still use their remaining space. Releasing the large object clears its bit even when smaller objects survive. The bitmap fits in the existing record. Closing an empty box still waits for protected traversals.
+
+The remaining 424 bytes can fit another object at 128 slots. If every request is for 600 bytes, those bytes cannot help, and the extra leaf records reduce capacity. In our [two-size experiment](benchmark/README.md#when-smaller-objects-fit-the-gaps), adding 424-byte objects reverses which slot count holds more 600-byte objects.
 
 ### Allocation and release in motion
 
@@ -106,7 +144,7 @@ Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both
 
 When developing the two repositories together, run `./ci/deps.sh ../blockmalloc` to stage both headers from the local checkout. Repeat after changing either header.
 
-Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Set `NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE` to `int32_t` (default) or `int64_t` with the same compiler or CMake option syntax. For example, use `-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int64_t` when more than $2^{31}$ pool records are needed. Every process sharing a Head must use matching settings. A mismatched build rejects the Head before traversal. The four-argument initializer and 64-bit Body offsets are unchanged.
+Choose `NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE` from `16, 32, 64, 128, 256, 512, 1024`. For example, pass `-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=128` to the C compiler or to CMake at configuration time. Set `NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE` to `int32_t` (default) or `int64_t` with the same compiler or CMake option syntax. For example, use `-DNESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=int64_t` when more than $2^{31}$ pool records are needed. Every process sharing a Head must use matching settings. A mismatched build rejects the Head before traversal. Body offsets remain 64 bits wide.
 
 At 64 slots a leaf covers 512 bytes in either build. Its two masks take 16 bytes. A pool record holds multiple leaf descriptions or describes an internal box. Its size is 384 bytes with 32-bit indices and 640 bytes with 64-bit indices, plus a separate pool header per record. See [Head sizing for eight-byte objects](benchmark/README.md#head-size-for-eight-byte-objects) before selecting the index type.
 
@@ -140,7 +178,7 @@ contiguous  A 23 (24) at 488    B 600 (1024) at 31744    replacement at 504
 
 ## Choose a layout
 
-Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` once on a fresh, zeroed, eight-byte-aligned Head. Success returns `0`, failure returns `-1`. Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the Head length on the target platform.
+Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout, placement)` once on a fresh, zeroed, eight-byte-aligned Head. Success returns `0`, failure returns `-1`. Use `nestedslotboxmalloc_metadata_size(node_pool_size)` to compute the Head length on the target platform.
 
 | Layout | `memory_size` | Body location |
 | --- | --- | --- |
@@ -148,6 +186,16 @@ Call `nestedslotboxmalloc_initialize(memory, memory_size, body_size, layout)` on
 | `NESTEDSLOTBOXMALLOC_SEPARATE` | Head length | Independent mapping supplied by the application |
 
 In contiguous mode the Head occupies the low prefix and the Body occupies the high suffix. Each process computes its local Body base as `(uint8_t *)memory + (memory_size - body_size)`. Only the creator initializes the Head. See the [two-layout example](tutorial/01_basic.c) and [cross-process handoff](tutorial/05_multiprocess.c).
+
+## Choose a placement policy
+
+Pass `NESTEDSLOTBOXMALLOC_BIN_PACKING` for general use. The examples and benchmarks use this policy. The creator sets the fifth argument once for the whole arena. There is no need to predict the smallest or largest request.
+
+After rounding, an object occupies $m$ consecutive slots in its target box. Each shared access record remembers one starting offset for each group $g=\lfloor\log_2 m\rfloor$. With 64 slots, the six groups cover 1, 2–3, 4–7, 8–15, 16–31 and 32–63 slots. A successful allocation updates only its group's starting point. Releasing an object moves any higher starting points in the borrowed record back to the freed offset.
+
+For example, a 512 KiB buffer and a 28.5 MiB buffer use the same level at 256 slots, but occupy 1 and 57 slots respectively. Separating their starting points lets a stream of small allocations leave the larger search in place. No group owns a box. Every process can still search all eligible space.
+
+`NESTEDSLOTBOXMALLOC_SPREAD` advances a single starting point to the next box at the allocation level, wrapping at the end of the Body. A release resets that starting point to the freed offset. Select this policy when replaying your workload shows a benefit. [Placement measurements](benchmark/README.md#placement-in-new-runs) show why the number of levels alone cannot decide.
 
 ## Share an object safely
 
@@ -168,6 +216,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
+[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, both policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
-**Migration.** The `nestedslotbox:range` Head cannot reopen earlier arenas, including `nestedslotbox:width` and the layout at `78b704c`. Recompute the Head size on the target platform. Stop writers, read live objects with the original library and copy them into a newly initialized arena. Update published offsets before switching users. Rebuild the library and callers together. Both memory layouts use the same four-argument initializer.
+**Migration.** Rebuild all callers and the library together. The new initializer requires five arguments. The package and shared-library versions are unchanged, so the dynamic loader cannot detect an old caller. Create a fresh Head with the new library. The 32-bit and 64-bit record indices use `nestedslotbox:pack4` and `nestedslotbox:pack8` respectively. To migrate live data, stop writers, read the original arena with the old build, copy the objects into the new arena and update published offsets before switching users.
