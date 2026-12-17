@@ -22,7 +22,7 @@ columns = {
     'serialized':'width chunk completed_epochs step request charge free_bytes largest_aligned_box_gap used_records peak_records records descending_fit ascending_fit one_extra_record_accepts',
     'address':'logical_gibibytes span objects target_bytes failed_epoch completed request used_records peak_records records',
     'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
-    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index'
+    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index candidate_probes prefix_exclusions bitmap_searches child_creations'
 }
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
 def plan(stage):
@@ -35,6 +35,17 @@ def plan(stage):
                    for width in widths for workers in (1,8) for rotate in (0,1)]
             random.Random(56000+block).shuffle(cases)
             result.extend(cases)
+        return result
+    if stage=='search':
+        result=[]
+        for mode,repeats in [('elapsed',5),('latency',3),('counts',3)]:
+            for block in range(1,repeats+1):
+                cases=[('regions',block,f'{name}-{mode}',f'slots{width}.{policy}',0,distribution,rotate,8,int(mode=='latency'),64,4)
+                       for name,distribution,rotate in [('fixed600',3,0),('fixed512',5,0),('fixed520',6,0),('rotation',0,1)]
+                       for width in (64,128)
+                       for policy in ('original','scan','create','order')]
+                random.Random(62000+block+100*repeats+int(mode=='counts')).shuffle(cases)
+                result.extend(cases)
         return result
     if stage=='sustained':
         result=[]
@@ -154,11 +165,44 @@ def preflight():
             'record_index_bits':32,'allocator_commit':'5c1cb43063a1aadd8639f26c2393b10d9e46af2e',
             'blockmalloc_commit':'781d8ce8b378bc73c83332b0e9c89ea77a2581a0'}
 
+def experimental_header(temporary,policy,counted):
+    source=(directory/'../../include/nestedslotboxmalloc/nestedslotboxmalloc.h').read_text()
+    def change(anchor,replacement):
+        nonlocal source
+        if source.count(anchor)!=1:raise ValueError('allocator source changed')
+        source=source.replace(anchor,replacement)
+    if policy=='scan':
+        change('uint8_t minimum = nestedslotboxmalloc_prefix_groups(usage.multiple);','uint8_t minimum = 0;')
+    if policy=='order':
+        change('uint64_t hint = context.access->recent_offset;',
+               'uint64_t hint = context.access->recent_offset & ~(8ull * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE * NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE - 1);')
+    if policy=='create':
+        anchor='    unsigned preferred = nestedslotboxmalloc_slot_index(box->level, hint);'
+        change(anchor,"""    if (box->level == 2 && nestedslotboxmalloc_next_slot(box->slots.free_mask, 0,
+            NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE, memory_order_relaxed) < NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE) {
+        uint64_t fresh = nestedslotboxmalloc_create_child(context, box, usage);
+        if (fresh != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) return fresh;
+    }
+"""+anchor)
+    if counted:
+        for anchor,field in [('uint8_t minimum_groups) {','candidate_probes'),
+                             ('nestedslotboxmalloc_find_slot_run(const nestedslotboxmalloc_slots *slots, unsigned length) {','bitmap_searches')]:
+            change(anchor,anchor+'\n    ++'+field+';')
+        change('< minimum_groups) return false;', '< minimum_groups) { ++prefix_exclusions; return false; }')
+        anchor='    nestedslotboxmalloc_publish_child(parent, slot);'
+        change(anchor,'    ++child_creations;\n'+anchor)
+    path=temporary/'nestedslotboxmalloc/nestedslotboxmalloc.h'
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(source)
+
 def build(case, temporary):
-    kind,_,_,width=case[:4]
+    kind,_,workload,width=case[:4]
+    policy=''
+    counted=workload.endswith('-counts')
     if kind=='regions':
-        width=int(width[5:]) if str(width).startswith('slots') else 64
-    executable=temporary/(kind+str(width))
+        name,_,policy=str(width).partition('.')
+        width=int(name[5:]) if name.startswith('slots') else 64
+    executable=temporary/(kind+str(width)+policy+('counts' if counted else ''))
     if executable.exists():return executable
     flags=['-O3','-pthread','-I../../include','-I../../../blockmalloc/include','-Wall','-Wextra','-Werror']
     if kind=='regions':
@@ -167,6 +211,9 @@ def build(case, temporary):
         driver=temporary/'regions.o'
         if not driver.exists():
             subprocess.run(['g++','-std=gnu++17',*flags,'-c','regions.cpp','-o',driver],check=True,timeout=120)
+        if policy:
+            experimental_header(temporary,policy,counted)
+            flags.insert(0,'-I'+str(temporary))
         subprocess.run(['gcc','-std=gnu11',*flags,f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}',
                         '-c','records.c','-o',record],check=True,timeout=90)
         subprocess.run(['g++','-pthread',driver,record,'-o',executable],check=True,timeout=30)
@@ -198,7 +245,7 @@ def manifest():
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement','sustained'))
+    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement','sustained','search'))
     parser.add_argument('node',choices=('A','B','C'))
     args=parser.parse_args()
     os.chdir(directory)
@@ -219,7 +266,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained'):
+    if args.stage in ('regions','supplement','sustained','search'):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')

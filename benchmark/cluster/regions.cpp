@@ -36,6 +36,7 @@ static unsigned char *control_memory(size_t bytes) {
 extern "C" {
 #include <nestedslotboxmalloc/nestedslotboxmalloc.h>
 size_t logical_span(size_t);
+extern unsigned long candidate_probes, prefix_exclusions, bitmap_searches, child_creations;
 unsigned long record_usage(void *);
 unsigned long record_peak(void *);
 }
@@ -128,6 +129,8 @@ static unsigned length(unsigned distribution,unsigned index) {
         case varied:return 8+mix(index+1234567)%4089;
         case fixed:return 600;
         case dense:return 504;
+        case 5:return 512;
+        case 6:return 520;
         default:std::abort();
     }
 }
@@ -175,6 +178,7 @@ constexpr unsigned maximum_objects=500000;
 struct alignas(64) Worker {
     size_t start,finish,done;
     unsigned failure_size,failure_index;
+    unsigned long probes,exclusions,searches,creations;
 };
 struct Replacement {
     pthread_barrier_t barrier;
@@ -206,6 +210,7 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
         bool replacing=state.previous==state.count;
         unsigned begin=replacing?0:state.previous;
         worker={};
+        candidate_probes=prefix_exclusions=bitmap_searches=child_creations=0;
         worker.start=now();
         unsigned stripe=(role+generation)%workers;
         for(unsigned group=begin+stripe*8;group<state.count && !worker.failure_size;group+=workers*8) {
@@ -235,6 +240,10 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
             }
         }
         worker.finish=now();
+        worker.probes=candidate_probes;
+        worker.exclusions=prefix_exclusions;
+        worker.searches=bitmap_searches;
+        worker.creations=child_creations;
         state.wait();
     }
 }
@@ -274,11 +283,16 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
             state.wait();
             state.wait();
             unsigned long start=UINT64_MAX,end=0,done=0,first_failure=UINT64_MAX;
+            unsigned long probes=0,exclusions=0,searches=0,creations=0;
             for(unsigned role=0;role<workers;++role) {
                 auto &worker=state.workers[role];
                 start=std::min(start,worker.start);
                 end=std::max(end,worker.finish);
                 done+=worker.done;
+                probes+=worker.probes;
+                exclusions+=worker.exclusions;
+                searches+=worker.searches;
+                creations+=worker.creations;
                 if(worker.failure_size && worker.finish<first_failure) {
                     first_failure=worker.finish;
                     failed=worker.failure_size;
@@ -298,11 +312,11 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
                     for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
                     if(!failed) require(live==payload);
                 }
-                std::printf("epoch,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%zu,%zu,%s,%u,%lu,%u,%u\n",
+                std::printf("epoch,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%zu,%zu,%s,%u,%lu,%u,%u,%lu,%lu,%lu,%lu\n",
                     target,total,payload,live,reserved,inspect?space.consumed(reserved):0,
                     space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
                     failed?0ul:done,end-start,failed?0:percentile(allocations),failed?0:percentile(releases),
-                    failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index);
+                    failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index,probes,exclusions,searches,creations);
                 std::fflush(stdout);
                 if(failed) break;
                 continue;
@@ -325,7 +339,7 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
         size_t live=0;
         for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
         if(!failed) require(live==payload && completed==total*repeats);
-        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu,0,%u\n",
+        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu,0,%u,0,0,0,0\n",
             target,total,payload,live,reserved,space.consumed(reserved),
             space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
             completed,elapsed,percentile(allocations),percentile(releases),

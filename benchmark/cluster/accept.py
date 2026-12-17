@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
     stage=settings['stage']
-    require(stage in ('smoke','diagnose','regions','supplement','sustained') and settings['node'] in ('A','B','C'))
+    require(stage in ('smoke','diagnose','regions','supplement','sustained','search') and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
@@ -87,6 +87,12 @@ def inspect(folder):
             require([(int(r['target']),int(r['epoch'])) for r in rows]==expected[:len(rows)])
             require(all(r['kind']==('epoch' if int(r['epoch']) else 'replacement') for r in rows))
             key=workload.split('-')[0],configuration
+            if workload.endswith('-counts'):
+                require(all(int(r['prefix_exclusions'])<=int(r['candidate_probes']) for r in rows))
+                if configuration=='slots128.original' and workload=='fixed600-counts' and final['outcome']=='complete':
+                    require(int(final['candidate_probes'])>0)
+                continue
+            require(all(not any(int(r[c]) for c in ('candidate_probes','prefix_exclusions','bitmap_searches','child_creations')) for r in rows))
             collection=tails if measured else speeds
             collection[key]
             if final['outcome']=='complete':
@@ -149,8 +155,10 @@ def inspect(folder):
     if addresses:
         lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
         for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
-    if stage in ('regions','supplement','sustained'):
+    if stage in ('regions','supplement','sustained','search'):
         timing_count,latency_count=(10,5) if stage=='sustained' else (5,3)
+        if stage=='search':
+            lines+=['','固定 512、520、600 字节和混合轮换各做四轮。original 为原版，scan 关闭入口前缀排除，order 从叶组首个位置开始，create 优先尝试新叶。独立计数批只用于分析候选、排除、位图搜索和新建数量。']
         if stage=='sustained':
             lines+=['','每批在同一映射内连续替换 32 轮，速率按全部完成数除以总计时时长。延迟为每轮第 99 百分位的批内中位数，再跨批取中位数。只统计完整批。计时批只在末轮或失败时核对空间，中间轮的空间零值表示未采样。']
         lines+=['','## 同预算下的替换实验' ,'','按负载分组，组内按完整计时批次的吞吐中位数降序排列。slots 表示槽数，trees 表示树分区数，0 表示 64 槽。时间和延迟来自不同进程组。','',
