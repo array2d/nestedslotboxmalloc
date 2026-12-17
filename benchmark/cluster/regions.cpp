@@ -174,7 +174,7 @@ static size_t percentile(std::vector<size_t> &samples) {
 constexpr unsigned maximum_objects=500000;
 struct alignas(64) Worker {
     size_t start,finish,done;
-    unsigned failure_size;
+    unsigned failure_size,failure_index;
 };
 struct Replacement {
     pthread_barrier_t barrier;
@@ -226,6 +226,7 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
                 if(measured) state.allocations[index]=now()-before;
                 if(offset==failure) {
                     worker.failure_size=size;
+                    worker.failure_index=index;
                     break;
                 }
                 object={offset,size,static_cast<unsigned>(identity)};
@@ -237,7 +238,7 @@ static void replace(SharedSpace &space, Replacement &state, unsigned workers,uns
         state.wait();
     }
 }
-static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool measured) {
+static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool measured,unsigned goal,unsigned rounds) {
     require(workers==8 || workers==1);
     auto &state=*new (control_memory(sizeof(Replacement))) Replacement{};
     pthread_barrierattr_t attributes;
@@ -253,7 +254,8 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
     }
     size_t payload=0;
     unsigned total=0;
-    for(unsigned target:{0,32,64}) {
+    for(unsigned target:{0,32,64,96}) {
+        if(target>goal) break;
         state.previous=state.count;
         do {
             for(unsigned item=0;item<64;++item) payload+=length(pattern.distribution,total++);
@@ -261,8 +263,8 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
         require(total<=maximum_objects);
         state.count=total;
         size_t elapsed=0,completed=0,successful=0;
-        unsigned failed=0;
-        unsigned repeats=(32768+total-1)/total;
+        unsigned failed=0,failed_index=0;
+        unsigned repeats=rounds && target==goal?rounds:(32768+total-1)/total;
         std::vector<size_t> allocations,releases;
         for(unsigned epoch=0;epoch<=repeats;++epoch) {
             if(epoch) {
@@ -271,13 +273,39 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
             }
             state.wait();
             state.wait();
-            unsigned long start=UINT64_MAX,end=0,done=0;
+            unsigned long start=UINT64_MAX,end=0,done=0,first_failure=UINT64_MAX;
             for(unsigned role=0;role<workers;++role) {
                 auto &worker=state.workers[role];
                 start=std::min(start,worker.start);
                 end=std::max(end,worker.finish);
                 done+=worker.done;
-                if(worker.failure_size) failed=worker.failure_size;
+                if(worker.failure_size && worker.finish<first_failure) {
+                    first_failure=worker.finish;
+                    failed=worker.failure_size;
+                    failed_index=worker.failure_index;
+                }
+            }
+            if(rounds && target==goal && epoch) {
+                if(!failed) require(done==total);
+                if(measured && !failed) {
+                    allocations.assign(state.allocations,state.allocations+total);
+                    releases.assign(state.releases,state.releases+total);
+                }
+                bool inspect=measured || failed || epoch==rounds;
+                size_t reserved=inspect?verify(space,state.objects,total,true):0;
+                size_t live=0;
+                if(inspect) {
+                    for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
+                    if(!failed) require(live==payload);
+                }
+                std::printf("epoch,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%lu,%lu,%zu,%zu,%s,%u,%lu,%u,%u\n",
+                    target,total,payload,live,reserved,inspect?space.consumed(reserved):0,
+                    space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
+                    failed?0ul:done,end-start,failed?0:percentile(allocations),failed?0:percentile(releases),
+                    failed?"replace-failed":"complete",failed,failed?done:0ul,epoch,failed_index);
+                std::fflush(stdout);
+                if(failed) break;
+                continue;
             }
             if(failed) {
                 successful=done;
@@ -292,15 +320,16 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
                 releases.insert(releases.end(),state.releases,state.releases+total);
             }
         }
+        if(rounds && target==goal && state.previous==total) break;
         auto reserved=verify(space,state.objects,total,true);
         size_t live=0;
         for(unsigned index=0;index<total;++index) live+=state.objects[index].size;
         if(!failed) require(live==payload && completed==total*repeats);
-        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu\n",
+        std::printf("replacement,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%s,%u,%zu,0,%u\n",
             target,total,payload,live,reserved,space.consumed(reserved),
             space.count?0:record_usage(space.head),space.count?0:record_peak(space.head),
             completed,elapsed,percentile(allocations),percentile(releases),
-            failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful);
+            failed?(state.previous==total?"replace-failed":"fill-failed"):"complete",failed,successful,failed_index);
         std::fflush(stdout);
         if(failed) break;
     }
@@ -315,8 +344,9 @@ static void parallel(SharedSpace &space,unsigned workers,Pattern pattern,bool me
         if(state.objects[index].size) space.release(state.objects[index].offset);
 }
 int main(int count,char **arguments) {
-    require(count==6);
+    require(count==8);
     SharedSpace space(std::stoul(arguments[1]),true);
     Pattern pattern{static_cast<unsigned>(std::stoul(arguments[2])),bool(std::stoul(arguments[3]))};
-    parallel(space,std::stoul(arguments[4]),pattern,std::stoul(arguments[5]));
+    parallel(space,std::stoul(arguments[4]),pattern,std::stoul(arguments[5]),
+             std::stoul(arguments[6]),std::stoul(arguments[7]));
 }

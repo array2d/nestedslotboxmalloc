@@ -26,7 +26,7 @@ def inspect(folder):
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
     stage=settings['stage']
-    require(stage in ('smoke','diagnose','regions','supplement') and settings['node'] in ('A','B','C'))
+    require(stage in ('smoke','diagnose','regions','supplement','sustained') and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
     require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
@@ -76,20 +76,34 @@ def inspect(folder):
             complete=False
             continue
         if kind=='regions':
-            require([int(row['target']) for row in rows]==[0,32,64][:len(rows)] and len(rows)>0)
-            require(all(row['kind']=='replacement' and row['outcome'] in ('complete','fill-failed','replace-failed') for row in rows))
-            require(all(row['outcome']=='complete' for row in rows[:-1]))
+            measured,target,rounds=arguments[-3:]
+            expected=[(0,0),(32,0)]+([(64,0)] if target==96 else [])
+            expected+=[(target,epoch) for epoch in range(1,rounds+1)] if rounds else [(target,0)]
+            require(rows and all(row['outcome']=='complete' for row in rows[:-1]))
             final=rows[-1]
-            require(len(rows)==3 or final['outcome']!='complete')
+            require(final['outcome'] in ('complete','fill-failed','replace-failed'))
+            if final['outcome']=='fill-failed' and int(final['target'])==target:
+                expected[len(rows)-1]=(target,0)
+            require([(int(r['target']),int(r['epoch'])) for r in rows]==expected[:len(rows)])
+            require(all(r['kind']==('epoch' if int(r['epoch']) else 'replacement') for r in rows))
             key=workload.split('-')[0],configuration
-            collection=tails if arguments[-1] else speeds
+            collection=tails if measured else speeds
             collection[key]
             if final['outcome']=='complete':
-                require(int(final['completed'])>0 and int(final['elapsed_nanoseconds'])>0)
-                if arguments[-1]:
-                    collection[key].append(int(final['allocation_percentile_99']))
-                    releases[key].append(int(final['release_percentile_99']))
-                else:collection[key].append(int(final['completed'])*1000/int(final['elapsed_nanoseconds']))
+                require(len(rows)==len(expected))
+                window=rows[-(rounds or 1):]
+                require(all(int(r['completed'])>0 and int(r['elapsed_nanoseconds'])>0 for r in window))
+                if rounds:
+                    require(all(r['objects']==r['completed'] for r in window))
+                    require(all(int(r['consumed_bytes'])>0 for r in (window if measured else [final])))
+                if measured:
+                    require(all(int(r['allocation_percentile_99'])>0 and int(r['release_percentile_99'])>0 for r in window))
+                    collection[key].append(median(int(r['allocation_percentile_99']) for r in window))
+                    releases[key].append(median(int(r['release_percentile_99']) for r in window))
+                else:
+                    collection[key].append(sum(int(r['completed']) for r in window)*1000/sum(int(r['elapsed_nanoseconds']) for r in window))
+            else:
+                require(int(final['failed_request'])>0 and 0<=int(final['failed_index'])<int(final['objects']))
             continue
         for row in rows:
             require(0<int(row['used_records'])<=int(row['peak_records'])<=int(row['records']))
@@ -135,12 +149,15 @@ def inspect(folder):
     if addresses:
         lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
         for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
-    if stage in ('regions','supplement'):
-        lines+=['','## 同预算下的 64 MiB 阶段','','按负载分组，组内按完整计时批次的吞吐中位数降序排列。slots 表示槽数，trees 表示树分区数，0 表示 64 槽。时间和延迟来自不同进程组。','',
+    if stage in ('regions','supplement','sustained'):
+        timing_count,latency_count=(10,5) if stage=='sustained' else (5,3)
+        if stage=='sustained':
+            lines+=['','每批在同一映射内连续替换 32 轮，速率按全部完成数除以总计时时长。延迟为每轮第 99 百分位的批内中位数，再跨批取中位数。只统计完整批。计时批只在末轮或失败时核对空间，中间轮的空间零值表示未采样。']
+        lines+=['','## 同预算下的替换实验' ,'','按负载分组，组内按完整计时批次的吞吐中位数降序排列。slots 表示槽数，trees 表示树分区数，0 表示 64 槽。时间和延迟来自不同进程组。','',
                 '|负载|配置|完成轮数|百万次替换每秒|延迟轮数|分配延迟第 99 百分位中位数，纳秒|释放延迟第 99 百分位中位数，纳秒|','|---|---:|---:|---:|---:|---:|---:|']
-        for key in sorted(set(speeds)|set(tails),key=lambda k:(k[0],-median(speeds[k]) if len(speeds[k])==5 else 0,k[1])):
+        for key in sorted(set(speeds)|set(tails),key=lambda k:(k[0],-median(speeds[k]) if len(speeds[k])==timing_count else 0,k[1])):
             a,b=speeds[key],tails[key]
-            lines.append('|'+'|'.join(map(str,[*key,f'{len(a)}/5',f'{median(a):.3f}' if len(a)==5 else '—',f'{len(b)}/3',median(b) if len(b)==3 else '—',median(releases[key]) if len(b)==3 else '—']))+'|')
+            lines.append('|'+'|'.join(map(str,[*key,f'{len(a)}/{timing_count}',f'{median(a):.3f}' if len(a)==timing_count else '—',f'{len(b)}/{latency_count}',median(b) if len(b)==latency_count else '—',median(releases[key]) if len(b)==latency_count else '—']))+'|')
     for path in files:require(path.is_file() and not path.is_symlink())
     report=Path(folder.name+'.md')
     archive=Path(folder.name+'.tar.gz')

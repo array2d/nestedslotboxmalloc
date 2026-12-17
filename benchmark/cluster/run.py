@@ -22,7 +22,7 @@ columns = {
     'serialized':'width chunk completed_epochs step request charge free_bytes largest_aligned_box_gap used_records peak_records records descending_fit ascending_fit one_extra_record_accepts',
     'address':'logical_gibibytes span objects target_bytes failed_epoch completed request used_records peak_records records',
     'concurrent':'width processes objects rounds rotate failed_epoch completed failing_workers request charge free_bytes largest_aligned_box_gap used_records peak_records records quiet_retry extra_record',
-    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count'
+    'regions':'kind target objects requested_bytes live_bytes capacity_bytes consumed_bytes used_records peak_records completed elapsed_nanoseconds allocation_percentile_99 release_percentile_99 outcome failed_request partial_count epoch failed_index'
 }
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
 def plan(stage):
@@ -36,13 +36,23 @@ def plan(stage):
             random.Random(56000+block).shuffle(cases)
             result.extend(cases)
         return result
+    if stage=='sustained':
+        result=[]
+        for mode,repeats in [('elapsed',10),('latency',5)]:
+            for block in range(1,repeats+1):
+                cases=[('regions',block,f'rotation{target}-{mode}',configuration,partitions,0,1,8,int(mode=='latency'),target,32)
+                       for target in (64,96)
+                       for configuration,partitions in [('slots64',0),('slots128',0),('trees512',512),('trees1024',1024)]]
+                random.Random(61000+block+100*int(mode=='latency')).shuffle(cases)
+                result.extend(cases)
+        return result
     if stage=='supplement':
         result=[]
         for subset in (patterns[1:2],patterns[:1]+patterns[2:]):
             for mode,repeats in [('elapsed',5),('latency',3)]:
                 for block in range(1,repeats+1):
                     cases=[('regions',block,name+'-'+mode,'slots'+str(width) if width else 'trees'+str(regions),
-                            regions,size,rotate,8,int(mode=='latency'))
+                            regions,size,rotate,8,int(mode=='latency'),64,0)
                            for name,size,rotate in subset
                            for width,regions in [(width,0) for width in widths]+[(0,count) for count in (32,64,128,256,512,1024)]]
                     random.Random(58000+block+100*int(mode=='latency')).shuffle(cases)
@@ -57,7 +67,7 @@ def plan(stage):
     result=[]
     for mode,repeats in [('elapsed',5),('latency',3)]:
         for block in range(1,repeats+1):
-            cases=[('regions',block,name+'-'+mode,regions,regions,size,rotate,8,int(mode=='latency'))
+            cases=[('regions',block,name+'-'+mode,regions,regions,size,rotate,8,int(mode=='latency'),64,0)
                    for name,size,rotate in patterns for regions in (0,8,16,32)]
             random.Random(57000+block+100*int(mode=='latency')).shuffle(cases)
             result.extend(cases)
@@ -188,7 +198,7 @@ def manifest():
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement'))
+    parser.add_argument('stage',choices=('preflight','smoke','diagnose','regions','supplement','sustained'))
     parser.add_argument('node',choices=('A','B','C'))
     args=parser.parse_args()
     os.chdir(directory)
@@ -209,7 +219,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement'):
+    if args.stage in ('regions','supplement','sustained'):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
