@@ -1,3 +1,10 @@
+nestedslotboxmalloc (0.2.1-1) unstable; urgency=medium
+
+  * Add layout and placement arguments to the initializer.
+  * Use shared library ABI 2 and rebuild callers for the new Head layout.
+
+ -- miaobyte <miaobyte.ai@gmail.com>  Thu, 17 Dec 2026 10:04:09 -0500
+
 nestedslotboxmalloc (0.2.0-1) unstable; urgency=medium
 
   * Rename the library and manage one nested slot box per Body.
