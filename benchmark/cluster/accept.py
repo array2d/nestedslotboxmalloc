@@ -21,20 +21,81 @@ def read(path):
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
+def check_tensor(case, row, cache):
+    _, block, _, _, pattern, size, groups, workers, _, mode = case
+    key = pattern, groups, block
+    if key not in cache:
+        trace, objects, phases = run.tensor_trace(*key)
+        counts = [0] * phases
+        released = [0] * phases
+        requested = [set() for _ in range(phases)]
+        for event in trace.splitlines()[2:]:
+            step, _, identity, length = map(int, event.split())
+            if identity > 0:
+                requested[step].add(length)
+                if step: counts[step] += length
+            else:
+                released[step] += 1
+        cache[key] = sha256(trace).hexdigest(), objects, phases, counts, released, requested
+    digest_value, objects, phases, counts, released, requested = cache[key]
+    require(row['trace_digest'] == digest_value)
+    values = {k: int(v) for k, v in row.items() if k != 'trace_digest'}
+    require(min(values.values()) >= 0)
+    require([values[k] for k in ('workers', 'body_mebibytes', 'live_bytes', 'objects', 'phases')] ==
+            [workers, size * 1024, groups << 25, objects, phases])
+    completed = values['completed_phases']
+    failure = values['failed_request']
+    require((not failure and completed == phases) or (0 <= completed < phases and failure in requested[completed]))
+    require(values['released'] == sum(released[:completed]))
+    require(0 < values['elapsed_nanoseconds'] <= values['wall_nanoseconds'])
+    require(values['reused_bytes'] <= values['replaced_bytes'] ==
+            (sum(counts[:completed]) if mode == 'audit' else 0))
+    require(values['quiet_retry'] <= int(bool(failure) and mode == 'audit'))
+    for column in ('allocation_percentile_99', 'release_percentile_99'):
+        require(bool(values[column]) == (mode == 'latency' and not failure))
+    return values
+
+
+def tensor_report(samples, stage):
+    lines = ['## 多进程张量分配回放', '',
+             '每行是一个配置。按容量、轨迹、占用、进程和交接方式分组，组内按完整计时批次数和吞吐中位数降序。'
+             '吞吐单位为每秒申请释放对数，含初填和清空，去除阶段间隔。'
+             '旧字节覆盖为校验批中各轮新请求与上轮刚释放区间的交集占比。'
+             '只有完整通过对应模式的所有批次才报告该项。容量拒绝保留在分母中。', '',
+             '|可用 GiB|轨迹|目标 MiB|进程|交接|配置|校验|计时完成 ↓|对数每秒 ↓|旧字节覆盖|申请第 99 百分位 ns|释放第 99 百分位 ns|',
+             '|---:|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|']
+    entries = []
+    trials = 5 if stage == 'tensor' else 1
+    for key, modes in samples.items():
+        audit, timing, latency = (modes[m] for m in ('audit', 'time', 'latency'))
+        rates = [r['released'] * 1e9 / r['elapsed_nanoseconds'] for r in timing if not r['failed_request']]
+        rate = round(median(rates)) if len(rates) == trials else 0
+        valid = bool(audit and not audit[0]['failed_request'])
+        reuse = f"{audit[0]['reused_bytes'] / audit[0]['replaced_bytes']:.2%}" if valid else '—'
+        tails = [median(r[k] for r in latency) if len(latency) == 3 and all(not r['failed_request'] for r in latency)
+                 else '—' for k in ('allocation_percentile_99', 'release_percentile_99')]
+        entries.append(((*key[:-1], -len(rates), -rate, key[-1]),
+                        [*key, int(valid), f'{len(rates)}/{trials}', rate or '—', reuse, *tails]))
+    for _, entry in sorted(entries):
+        lines.append('|' + '|'.join(map(str, entry)) + '|')
+    return lines + ['']
+
+
 def inspect(folder):
     require(not folder.is_symlink())
     settings=json.loads((folder/'environment.json').read_text())
     require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
     stage=settings['stage']
-    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.scales) and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.tensor_stages,*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
-    require(settings['manifest']==run.manifest())
+    require(settings['manifest']==run.manifest(stage))
     require(settings['allocator_commit']==run.allocator_commit)
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
     require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
-    require(settings['cpu_quota'] is None or settings['cpu_quota']>=8)
+    processors=16 if stage=='tensor' else 8
+    require(settings['cpu_quota'] is None or settings['cpu_quota']>=processors)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
-    require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=8 and settings['representative_processors']==8)
+    require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=processors and settings['representative_processors']==processors)
     schedule=run.plan(stage)
     ledger=read(folder/'runs.csv')
     require(0<len(ledger)<=len(schedule))
@@ -50,7 +111,7 @@ def inspect(folder):
             number=int(row['trial'])
             require(1<=number<=len(ledger) and schedule[number-1][0]==kind)
             for key,value in row.items():
-                if key not in ('outcome','kind'):int(value)
+                if key not in ('outcome','kind','trace_digest'):int(value)
             results[number].append(row)
     complete=len(ledger)==len(schedule)
     groups=defaultdict(Counter)
@@ -63,6 +124,8 @@ def inspect(folder):
     probes=defaultdict(list)
     capacities=Counter()
     addresses=[]
+    tensor_samples=defaultdict(lambda: defaultdict(list))
+    tensor_inputs={}
     page_samples=defaultdict(list)
     page_failures=[]
     page_budgets={}
@@ -84,6 +147,13 @@ def inspect(folder):
         if entry['status']!='success' or deaths:
             if kind=='pages':page_failures.append((number,configuration,'mapping-error' if entry['status']=='exit-70' else entry['status'],0,0))
             complete=False
+            continue
+        if kind=='tensor':
+            require(len(rows)==1)
+            pattern,size,groups_count,workers,assignment,mode=arguments
+            values=check_tensor(schedule[number-1],rows[0],tensor_inputs)
+            tensor_samples[(size,pattern,groups_count*32,workers,assignment,configuration)][mode].append(values)
+            if int(entry['memory_limit_hits']):complete=False
             continue
         if kind=='reclamation':
             require(len(rows)==1 and int(rows[0]['schedule'])==arguments[0])
@@ -219,11 +289,12 @@ def inspect(folder):
     observation=f'内存不足终止计数增量为 {killed}。' if settings['oom_kills_observable'] else '内核未提供内存不足终止计数，需核对作业退出原因。'
     quota='未设置时间上限' if settings['cpu_quota'] is None else str(settings['cpu_quota'])
     lines=['# 嵌套槽盒集群实验结果','',folder.name,'',
-           f'容器处理器配额为 {quota}，实验绑定 8 个逻辑处理器。','',
+           f'容器处理器配额为 {quota}，实验绑定 {processors} 个逻辑处理器。','',
            f'已记录 {len(ledger)}/{len(schedule)} 次独立程序调用，其中 {throttled} 次观测到处理器限流。分配失败计入分母。未完成的执行不能用于性能结论。','',
            f'cgroup v1 在测量窗口内记录了 {limit_hits} 次内存触限。'+observation,'',
            '执行矩阵完整。' if complete else '**执行矩阵不完整，仅用于诊断。**','',
            '源码清单 SHA-256 为 '+settings['manifest']+'。','']
+    if tensor_samples:lines+=tensor_report(tensor_samples,stage)
     if stage=='reclamation':
         lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']
         labels=['兄弟入口关闭后改用旧记录','兄弟入口以不同记录重开','同组两叶先左后右','同组两叶先右后左','同组两叶同时放行','扫描快照后注册','已注册但尚未发布保护','扫描命中已发布保护']

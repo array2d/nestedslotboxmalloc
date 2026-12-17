@@ -76,9 +76,14 @@ void run(unsigned groups, unsigned workers, Operation operation, Controller cont
     auto *participants = new (control_memory(sizeof(Participants))) Participants(groups, workers);
     std::vector<std::thread> threads;
     unsigned count = groups * workers;
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed)) std::abort();
+    std::vector<unsigned> processors;
+    for (unsigned index = 0; index < CPU_SETSIZE; ++index)
+        if (CPU_ISSET(index, &allowed)) processors.push_back(index);
     auto participate = [&](unsigned worker) {
         unsigned group = worker / workers, rank = worker % workers;
-        unsigned processor = (rank + group) % 16;
+        unsigned processor = processors.at((rank + group) % 16);
         cpu_set_t affinity;
         CPU_ZERO(&affinity);
         CPU_SET(processor, &affinity);

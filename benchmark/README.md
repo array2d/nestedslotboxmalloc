@@ -103,6 +103,36 @@ Each trial replays 16 streams against one heap. The table is ordered by the numb
 - **Wide** uses synthetic sizes in bytes of 1,024, 32,768, 131,072, 2,228,224, 4,194,304, 16,777,216, 134,348,800 and 1,073,741,824. Each stream starts at a different phase modulo eight and cycles for 128 steps. A stream releases its old object before or after allocating its successor. Both runs include the initial fill and final drain. Neither copies data.
 - **Local** keeps each stream on the same worker. **Rotate** applies a seeded shift to stream numbers at each step. Shifts differ modulo eight from those one and five steps earlier. Every cross-step pair then changes hands. Both eight-worker assignments replay the same events. Changing assignment also changes cache locality.
 
+### Process handoff with changing shapes
+
+The [cluster scheduler](cluster/run.py) generates allocator requests without loading a model. The [tensor driver](dynamic-tensor/main.cpp) forks real processes into one shared pool. Each stream has 32 MiB of live requests at the end of a refill. A phase boundary separates releases from the next allocations. Fixed assignment keeps the stream on the same worker. Rotation advances the worker by one per phase, so even a long-lived buffer allocated on an even phase is released by a different worker on an odd phase. All workers participate in barriers. Completion does not establish progress with a suspended worker.
+
+At 8 GiB, 128, 192, 230 and 240 live streams request 50%, 75%, 89.84% and 93.75% of the pool. The main comparison uses eight workers. The mixed history at 75% also runs on one and eight workers with fixed assignment and sixteen with rotation. The following table orders histories by name.
+
+| History | Request sequence |
+| --- | --- |
+| cache | Whole blocks of 1.5, 3.5, 7 and 24 MiB, derived from four model configurations. The mixture changes every two refills. |
+| largefirst | Each pair uses two bytes per element, 4,096 columns, batch size 1, 2, 4 or 8 and a random split of 4,096 rows across the batch. The larger request comes first. |
+| mixed | Even streams retain cache blocks for two refills with staggered replacement. Odd streams change activation shapes on every refill. |
+| shifted | Replace two 16 MiB tensors with lengths 2,047 and 2,049 instead of 2,048. Each pair still requests 32 MiB. Every stream changes once. |
+| smallfirst | The same pairs and order of streams as largefirst, with the smaller request first in each pair. |
+| steady | Repeat the shifted schedule with lengths held at 2,048. |
+
+For 192 shifted streams the final requested size is 6 GiB. Rounding alone would charge 6.375 GiB at fanout 64 and 9 GiB at 128. The second layout cannot complete in 8 GiB. Additional failures can arise before a rounding bound is reached. Arrival order within a phase is concurrent. The archive identifies the ordered input by its SHA-256 digest.
+
+The comparison includes seven box fanouts, Boost sequential fit, one and 64 Boost trees, and flat bitmaps with one and 64 partitions. Each bitmap runs both cursor search and a directory tracking the free prefix, suffix and longest run. A directory query can join a suffix and prefix across adjacent words inside a partition. All requests are multiples of 8 KiB. The cache-only test also runs 512 KiB units. These trials fix the nominal address range. Boxes have a separate 4 MiB record pool plus the header, bitmap storage is external, and Boost charges metadata inside the range. Do not infer equal total memory costs.
+
+Each 8 GiB group uses one audit, five timing trials and three latency trials. The audit checks markers at the beginning, middle and end of large buffers, disjoint live intervals at completed phase boundaries and a final drain. It measures the intersection of new requested intervals with just-released intervals and retries one rejected request after all workers have stopped allocating. This measures address reuse, not physical page residency. Timings include initial fill and final release. Active throughput excludes barriers. The archive also preserves elapsed time including the gaps. Report completion separately and compare rates only across complete sets. The 64 and 512 GiB groups use a single audit and timing trial per configuration for feasibility.
+
+On the existing Linux cgroup v1 hosts, run from the cluster directory with blockmalloc in a sibling checkout. Each host runs independently. The small stage requires 16 allowed logical processors and the larger stage requires eight. Use the same sources for both machines and preserve incomplete archives.
+
+```sh
+cd benchmark/cluster
+python3 run.py preflight A
+python3 run.py tensor A
+python3 run.py tensorlarge A
+```
+
 ### Eight workers with handoff
 
 Median millions of completed allocation and release pairs per second across seven trials, with inclusive quartiles in brackets. The first five rates sum the active step spans. The last two include the gaps between steps on the same wide runs. Rows follow decreasing decoder median within each group. **F** means allocation failure, **X** abnormal exit and **U** unsupported size. A single failed run, including verification or a latency trial, disqualifies the rate.

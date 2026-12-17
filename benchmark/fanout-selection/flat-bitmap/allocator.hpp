@@ -4,17 +4,68 @@ struct Allocator {
         size_t cursor;
     };
     static_assert(sizeof(Region) == 64);
-    size_t words = arena_bytes / 512;
+#ifdef BITMAP_UNIT_BYTES
+    static constexpr size_t unit = BITMAP_UNIT_BYTES;
+#else
+    static constexpr size_t unit = 8;
+#endif
+    size_t words = arena_bytes / unit / 64;
     size_t region_words = words / BITMAP_REGIONS;
     Region *regions = reinterpret_cast<Region *>(shared(sizeof(Region) * BITMAP_REGIONS));
     uint64_t *available = reinterpret_cast<uint64_t *>(shared(words * 16));
     uint64_t *starts = available + words;
     unsigned preferred;
+#ifdef BITMAP_SUMMARY
+    struct Run {
+        unsigned prefix, suffix, longest;
+    };
+    Run *runs = reinterpret_cast<Run *>(shared(sizeof(Run) * words * 2));
+
+    void refresh(size_t first, size_t last) {
+        for (size_t word = first; word <= last; ++word) {
+            uint64_t mask = available[word];
+            unsigned longest = 0;
+            if (mask == UINT64_MAX) longest = 64;
+            else for (uint64_t remaining = mask; remaining; remaining &= remaining << 1) ++longest;
+            runs[words + word] = {prefix(~mask), mask == UINT64_MAX ? 64u : unsigned(__builtin_clzll(~mask)), longest};
+        }
+        first += words;
+        last += words;
+        for (unsigned width = 64; width < region_words * 64; width *= 2) {
+            first /= 2;
+            last /= 2;
+            for (size_t index = first; index <= last; ++index) {
+                auto left = runs[2 * index], right = runs[2 * index + 1];
+                runs[index] = {left.prefix == width ? width + right.prefix : left.prefix,
+                               right.suffix == width ? width + left.suffix : right.suffix,
+                               std::max({left.longest, right.longest, left.suffix + right.prefix})};
+            }
+        }
+    }
+
+    size_t locate(unsigned region, size_t length) const {
+        size_t index = BITMAP_REGIONS + region;
+        if (runs[index].longest < length) return SIZE_MAX;
+        size_t first = region * region_words * 64;
+        for (size_t half = region_words * 32; half >= 64; half /= 2) {
+            index *= 2;
+            if (runs[index].longest >= length) continue;
+            if (runs[index].suffix + runs[index + 1].prefix >= length)
+                return first + half - runs[index].suffix;
+            first += half;
+            ++index;
+        }
+        return find(first, first + 64, length);
+    }
+#endif
 
     void attach(unsigned rank, unsigned, unsigned) {
         preferred = rank % BITMAP_REGIONS;
         if (rank) return;
         std::memset(available, 255, words * 8);
+#ifdef BITMAP_SUMMARY
+        refresh(0, words - 1);
+#endif
         pthread_mutexattr_t attributes;
         if (pthread_mutexattr_init(&attributes) ||
             pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED)) std::abort();
@@ -44,6 +95,9 @@ struct Allocator {
     }
 
     void change(size_t first, size_t end, bool release) {
+#ifdef BITMAP_SUMMARY
+        size_t beginning = first / 64;
+#endif
         while (first < end) {
             unsigned width = std::min(end - first, 64 - first % 64);
             uint64_t mask = (UINT64_MAX >> (64 - width)) << (first % 64);
@@ -52,24 +106,32 @@ struct Allocator {
             else word &= ~mask;
             first += width;
         }
+#ifdef BITMAP_SUMMARY
+        refresh(beginning, (end - 1) / 64);
+#endif
     }
 
     uint64_t allocate(size_t size) {
-        size_t length = (size + 7) / 8;
+        size_t length = (size + unit - 1) / unit;
         for (unsigned attempt = 0; attempt < BITMAP_REGIONS; ++attempt) {
             unsigned index = (preferred + attempt) % BITMAP_REGIONS;
             Region &region = regions[index];
-            size_t base = index * region_words * 64, end = base + region_words * 64;
+            size_t base = index * region_words * 64;
             if (pthread_mutex_lock(&region.lock)) std::abort();
+#ifdef BITMAP_SUMMARY
+            size_t start = locate(index, length);
+#else
+            size_t end = base + region_words * 64;
             size_t start = find(base + region.cursor, end, length);
             if (start == SIZE_MAX && region.cursor) start = find(base, end, length);
+#endif
             if (start != SIZE_MAX) {
                 change(start, start + length, false);
                 starts[start / 64] |= uint64_t{1} << (start % 64);
                 region.cursor = start + length - base;
             }
             if (pthread_mutex_unlock(&region.lock)) std::abort();
-            if (start != SIZE_MAX) return start * 8;
+            if (start != SIZE_MAX) return start * unit;
         }
         return UINT64_MAX;
     }
@@ -84,7 +146,7 @@ struct Allocator {
     }
 
     size_t inspect(uint64_t offset, bool release) {
-        size_t first = offset / 8;
+        size_t first = offset / unit;
         Region &region = regions[first / 64 / region_words];
         if (pthread_mutex_lock(&region.lock)) std::abort();
         size_t end = boundary(first);
@@ -95,7 +157,7 @@ struct Allocator {
             change(first, end, true);
         }
         if (pthread_mutex_unlock(&region.lock)) std::abort();
-        return (end - first) * 8;
+        return (end - first) * unit;
     }
 
 #ifdef REPLAY_BITMAP

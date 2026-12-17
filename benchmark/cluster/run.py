@@ -30,7 +30,145 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
+tensor_stages = ('tensor', 'tensorlarge')
+columns['tensor'] = ('workers body_mebibytes live_bytes objects phases trace_digest completed_phases '
+                     'replaced_bytes reused_bytes quiet_retry elapsed_nanoseconds wall_nanoseconds '
+                     'released failed_request allocation_percentile_99 release_percentile_99')
+tensor_sources = ('../dynamic-tensor/main.cpp', '../common/workload.hpp', '../common/shared-memory.hpp',
+                  '../common/boost-interprocess.hpp', '../fanout-selection/flat-bitmap/allocator.hpp',
+                  '../allocation-through-release/nestedslotboxmalloc/allocator.hpp',
+                  '../allocation-through-release/boost-tree-best-fit/allocator.hpp',
+                  '../allocation-through-release/boost-sequential-fit/allocator.hpp')
+tensor_sizes = tuple(2 * layers * heads * dimension * 2 * 128 for layers, heads, dimension in
+                     ((24, 2, 64), (28, 2, 128), (28, 4, 128), (48, 8, 128)))
+
+
+def tensor_plan(stage):
+    comparisons = ['trees1', 'trees64', 'sequential', 'flat', 'flat64', 'summary', 'summary64']
+    configurations = [f'slots{width}' for width in widths] + comparisons
+    studies = []
+    if stage == 'tensor':
+        for pattern in ('steady', 'shifted', 'smallfirst', 'largefirst', 'cache', 'mixed'):
+            for groups in (128, 192, 230, 240):
+                names = configurations + (['cacheflat', 'cacheflat64', 'cachesummary', 'cachesummary64'] if pattern == 'cache' else [])
+                studies.append((pattern, 8, groups, 8, 'rotate', names))
+        for workers, assignment in ((1, 'local'), (8, 'local'), (16, 'rotate')):
+            studies.append(('mixed', 8, 192, workers, assignment, configurations))
+    else:
+        for size in (64, 512):
+            for pattern in ('steady', 'shifted', 'mixed'):
+                studies.append((pattern, size, size * 24, 8, 'rotate',
+                                ['slots64', 'slots128', 'trees64', 'trees512', 'flat', 'flat64', 'summary', 'summary64']))
+    result = []
+    for pattern, size, groups, workers, assignment, names in studies:
+        for mode, repeats in (('audit', 1), ('time', 5), ('latency', 3)):
+            if stage == 'tensorlarge' and mode == 'latency':
+                continue
+            for block in range(1, 1 + (1 if stage == 'tensorlarge' else repeats)):
+                cases = [('tensor', block, f'{pattern}-{size}-{groups}-{workers}-{assignment}-{mode}', name,
+                          pattern, size, groups, workers, assignment, mode) for name in names]
+                random.Random(58022 + len(result)).shuffle(cases)
+                result.extend(cases)
+    return result
+
+
+def tensor_group(pattern, index, epoch, generator):
+    if pattern in ('steady', 'shifted'):
+        delta = int(pattern == 'shifted' and epoch > 0)
+        return [(2048 + change) * 4096 * 2 for change in (-delta, delta)]
+    if pattern == 'cache' or (pattern == 'mixed' and index % 2 == 0):
+        small, medium, large, largest = tensor_sizes
+        return ([largest, medium] + [small] * 3 if (epoch // 2) % 2 == 0 else
+                [large] * 2 + [medium] * 3 + [small] * 5)
+    batch = generator.choice((1, 2, 4, 8))
+    tokens = 4096 // batch
+    split = generator.randint(128, tokens - 128)
+    sizes = [batch * length * 4096 * 2 for length in (split, tokens - split)]
+    if pattern in ('smallfirst', 'largefirst'):
+        sizes.sort(reverse=pattern == 'largefirst')
+    return sizes
+
+
+def tensor_trace(pattern, groups, block):
+    generator = random.Random(58022 + block)
+    live = {}
+    objects = 0
+    rounds = 8 if groups < 4096 else 4
+    phases = 2 * rounds + 2
+    lines = [[] for _ in range(phases)]
+    for epoch in range(rounds + 2):
+        for index in range(groups):
+            if 0 < epoch <= rounds:
+                if pattern == 'mixed' and index % 2 == 0 and (index // 2 + epoch) % 2:
+                    continue
+                if pattern in ('steady', 'shifted') and index // 16 % rounds != epoch - 1:
+                    continue
+            if epoch:
+                for identity, size in live.pop(index):
+                    lines[2 * epoch - 1].append(f'{2 * epoch - 1} {index} {-identity} {size}\n')
+            if epoch <= rounds:
+                sizes = tensor_group(pattern, index, epoch, generator)
+                if sum(sizes) != 32 << 20:
+                    raise ValueError('tensor group must contain exactly 32 MiB')
+                live[index] = []
+                for size in sizes:
+                    objects += 1
+                    live[index].append((objects, size))
+                    lines[2 * epoch].append(f'{2 * epoch} {index} {objects} {size}\n')
+    if live or sum(map(len, lines)) != 2 * objects:
+        raise ValueError('unbalanced tensor history')
+    header = f'{phases} {objects}\n' + ' '.join(map(str, range(phases))) + '\n'
+    return (header + ''.join(''.join(phase) for phase in lines)).encode(), objects, phases
+
+
+def tensor_input(case, temporary):
+    _, block, _, _, pattern, size, groups, workers, assignment, mode = case
+    trace = temporary / f'{pattern}-{groups}-{block}.events'
+    if not trace.exists():
+        contents, _, _ = tensor_trace(pattern, groups, block)
+        trace.write_bytes(contents)
+    with trace.open('rb') as source:
+        phases, objects = map(int, source.readline().split())
+    metadata = [workers, size * 1024, groups << 25, objects, phases, hashlib.sha256(trace.read_bytes()).hexdigest()]
+    return [workers, 1, size * 1024, mode, trace, assignment], metadata
+
+
+def build_tensor(name, temporary):
+    output = temporary / name
+    if output.exists():
+        return output
+    flags = ['-O3', '-march=native', '-DNDEBUG', '-pthread', '-Wall', '-Wextra', '-Werror',
+             '-I../../include', '-I../../../blockmalloc/include']
+    inputs = []
+    adapter = Path('../allocation-through-release')
+    if name.startswith('slots'):
+        adapter /= 'nestedslotboxmalloc'
+        width = int(name[5:])
+        flags += [f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}', f'-DBOX_FANOUT={width}']
+        inputs.append(output.with_suffix('.o'))
+        subprocess.run(['gcc', '-std=gnu11', *flags, '-c', 'records.c', '-o', inputs[0]], check=True, timeout=90)
+    elif name.startswith('trees'):
+        adapter /= 'boost-tree-best-fit'
+        flags.append('-DTREE_REGIONS=' + name[5:])
+    elif name == 'sequential':
+        adapter /= 'boost-sequential-fit'
+        flags.append('-DTENSOR_BOOST')
+    elif name in ('flat', 'flat64', 'summary', 'summary64', 'cacheflat', 'cacheflat64', 'cachesummary', 'cachesummary64'):
+        adapter = Path('../fanout-selection/flat-bitmap')
+        flags += ['-DBITMAP_REGIONS=' + ('64' if name.endswith('64') else '1'),
+                  '-DBITMAP_UNIT_BYTES=' + ('524288' if name.startswith('cache') else '8192')]
+        if 'summary' in name:
+            flags.append('-DBITMAP_SUMMARY')
+    else:
+        raise ValueError(name)
+    subprocess.run(['g++', '-std=gnu++17', *flags, '-DTENSOR_HISTORY', '-DUSE_THREADS=0', '-I', adapter,
+                    '../dynamic-tensor/main.cpp', *inputs, '-o', output], check=True, timeout=120)
+    return output
+
+
 def plan(stage):
+    if stage in tensor_stages:
+        return tensor_plan(stage)
     if stage in scales:
         result=[]
         for size in scales[stage]:
@@ -208,7 +346,7 @@ def differences(before,after):
     periods,throttle,usage,hits=values[:4]
     return periods,throttle//1000,usage//1000,hits,values[4] if len(values)==5 else None
 
-def preflight():
+def preflight(workers=8):
     if platform.system()!='Linux' or platform.machine() not in ('x86_64','aarch64'):
         raise RuntimeError('Linux x86_64 or aarch64 required')
     os.environ['CUDA_VISIBLE_DEVICES']=''
@@ -219,8 +357,8 @@ def preflight():
     period=int((groups['cpu']/'cpu.cfs_period_us').read_text())
     memory=int((groups['memory']/'memory.limit_in_bytes').read_text())
     allowed=sorted(os.sched_getaffinity(0))
-    if period<=0 or (quota!=-1 and quota<8*period) or len(allowed)<8 or allowed[7]>=1024:
-        raise RuntimeError('need at least 8 allowed processors and sufficient cgroup v1 CPU time')
+    if period<=0 or (quota!=-1 and quota<workers*period) or len(allowed)<workers or allowed[workers-1]>=1024:
+        raise RuntimeError(f'need at least {workers} allowed processors and sufficient cgroup v1 CPU time')
     if not (3<<30)<=memory<(1<<60):
         raise RuntimeError('need a finite cgroup v1 memory limit of at least 3 GiB')
     if memory-int((groups['memory']/'memory.usage_in_bytes').read_text()) < 2<<30:
@@ -228,7 +366,7 @@ def preflight():
     if read_counts(groups['memory']/'memory.oom_control')['under_oom']:
         raise RuntimeError('memory controller is under pressure')
     observable=counters(groups)[-1] is not None
-    processors=allowed[:8]
+    processors=allowed[:workers]
     os.sched_setaffinity(0,processors)
     if set(os.sched_getaffinity(0))!=set(processors):
         raise RuntimeError('processor binding changed during preflight')
@@ -301,6 +439,7 @@ def experimental_header(temporary,policy,counted):
 
 def build(case, temporary):
     kind,_,workload,width=case[:4]
+    if kind=='tensor':return build_tensor(width, temporary)
     if kind=='pages':kind='regions'
     policy=''
     counted=workload.endswith('-counts')
@@ -349,10 +488,12 @@ def execute(command,limit):
         output.seek(0)
         return status, list(csv.reader(output.read().decode().splitlines()))
 
-def manifest():
+def manifest(stage=None):
     paths=['run.py','accept.py','reclamation.c','regions.cpp','records.c','concurrent.c','placement.h','address.c','serialized.c',
            '../../include/nestedslotboxmalloc/nestedslotboxmalloc.h','../../../blockmalloc/include/blockmalloc/blockmalloc.h',
            '../../../blockmalloc/include/blockmalloc/lock.h']
+    if stage in tensor_stages:
+        paths.extend(tensor_sources)
     return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
 
 def prepare_baseline(include,temporary):
@@ -381,7 +522,7 @@ def page_rows(rows,available):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*scales))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*tensor_stages,*scales))
     parser.add_argument('node',choices=('A','B','C'))
     parser.add_argument('--baseline-include',type=Path)
     args=parser.parse_args()
@@ -390,8 +531,8 @@ def main():
     if args.baseline_include:args.baseline_include=args.baseline_include.resolve()
     os.chdir(directory)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    groups,settings=preflight()
-    settings['manifest']=manifest()
+    groups,settings=preflight(16 if args.stage=='tensor' else 8)
+    settings['manifest']=manifest(args.stage)
     if args.stage=='paired':settings['baseline_header']=baseline_digest
     if args.stage=='preflight':
         cores=set()
@@ -407,7 +548,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired','filter',*scales):
+    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired','filter',*tensor_stages,*scales):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -428,6 +569,12 @@ def main():
             if time.monotonic()>=deadline:break
             kind,block,workload,configuration=case[:4]
             executable=build(case,Path(temporary))
+            parameters=case[4:]
+            if kind=='tensor':
+                parameters,metadata=tensor_input(case,Path(temporary))
+                if min(available_memory(groups['memory']))<memory_required(metadata[1]):
+                    print('insufficient memory for next tensor history',flush=True)
+                    break
             if kind=='pages':
                 available=available_memory(groups['memory'])
                 required=memory_required(case[-2])
@@ -437,7 +584,8 @@ def main():
                     break
             started=time.monotonic()
             before=counters(groups)
-            status,rows=execute([executable,*map(str,case[4:])],max(1,min(2400 if kind=='pages' else 150,deadline-started)))
+            status,rows=execute([executable,*map(str,parameters)],max(1,min(2400 if kind=='pages' else 150,deadline-started)))
+            if kind=='tensor':rows=[[*metadata,*row] for row in rows]
             if kind=='pages':
                 if status=='success' and len(rows)%2:raise ValueError('partial page observation')
                 rows=page_rows(rows,available)
@@ -455,7 +603,7 @@ def main():
             recorded=index
             log.flush()
             print(index,status,elapsed,'ms',flush=True)
-            if changes[-1] or status!='success' or (kind=='pages' and changes[-2]):break
+            if changes[-1] or status!='success' or (kind in ('pages','tensor') and changes[-2]):break
     print('results',target,flush=True)
     if not recorded:raise RuntimeError('no trial started')
     subprocess.run([sys.executable,'accept.py',target],check=True)
