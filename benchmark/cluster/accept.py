@@ -24,12 +24,13 @@ def digest(path):
 def inspect(folder):
     require(not folder.is_symlink())
     settings=json.loads((folder/'environment.json').read_text())
-    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version'.split()))
+    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_commit blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
     stage=settings['stage']
-    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers') and settings['node'] in ('A','B','C'))
+    require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired') and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest())
-    require(settings['allocator_commit']=='5c1cb43063a1aadd8639f26c2393b10d9e46af2e' )
+    require(settings['allocator_commit']==run.allocator_commit)
+    if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
     require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
     require(settings['cpu_quota'] is None or settings['cpu_quota']>=8)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
@@ -200,6 +201,14 @@ def inspect(folder):
     if addresses:
         lines+=['','## 仅元数据的理论地址空间测试','','按逻辑容量递增排列，不代表实际读写。','','|逻辑容量 GiB|对象数|失败轮次，−1 代表完成|峰值记录|','|---:|---:|---:|---:|']
         for row in addresses:lines.append('|'+'|'.join(row[field] for field in ('logical_gibibytes','objects','failed_epoch','peak_records'))+'|')
+    if stage=='paired':
+        lines+=['','## 同负载的新旧实现对照','','每组十个计时区组、五个独立延迟区组，每批四轮。速率为每批全部替换数除以总计时，单位为百万次替换每秒。整次替换延迟按轮求分位数，再在批内和批间依次取中位数。各负载组内按吞吐降序。缺批不报告中位数。','',
+                '|负载|配置|计时完成|吞吐|延迟完成|第 99 百分位纳秒|第 99.9 百分位纳秒|峰值占用字节|',
+                '|---|---|---:|---:|---:|---:|---:|---:|']
+        for key,values in sorted(speeds.items(),key=lambda item:(item[0][0],-median(item[1]) if len(item[1])==10 else 0,item[0][1])):
+            row=[*key,f'{len(values)}/10',f'{median(values):.3f}' if len(values)==10 else '—',f'{len(tails[key])}/5']
+            row+=[median(group[key]) if len(group[key])==5 else '—' for group in (tails,replacements,spaces)]
+            lines.append('|'+'|'.join(map(str,row))+'|')
     if stage in ('frontier','readers'):
         lines+=['','## 独立计时与诊断批次','','按负载分组，组内完整十批的吞吐中位数降序。速率单位为百万次替换每秒。计数按每批总数除以替换数，再取三批中位数。未完成批次不计入中位数，缺批的指标留空。','']
         if stage=='frontier':

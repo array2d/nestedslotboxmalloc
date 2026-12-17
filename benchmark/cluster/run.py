@@ -17,6 +17,8 @@ import time
 from uuid import uuid4
 
 directory = Path(__file__).resolve().parent
+allocator_commit='e82af2ad0b59bde138e66e963212f33c4097fcb6'
+baseline_digest='005374d8c77013a70f5d838184fc0ef9cc1be1a4d4470dc3ae0c4c4e5da18758'
 widths = (16, 32, 64, 128, 256, 512, 1024)
 columns = {
     'reclamation':'schedule retired_record survivors final_records',
@@ -39,6 +41,21 @@ def plan(stage):
                    for width in widths for workers in (1,8) for rotate in (0,1)]
             random.Random(56000+block).shuffle(cases)
             result.extend(cases)
+        return result
+    if stage=='paired':
+        result=[]
+        for mode,repeats in [('elapsed',10),('replacement',5)]:
+            for block in range(1,repeats+1):
+                randomizer=random.Random(65000+block+100*repeats)
+                pairs=[(name,distribution,rotate,width) for width in (64,128)
+                       for name,distribution,rotate in [('fixed504',4,0),('fixed512',5,0),('fixed600',3,0),
+                                                        ('rotation',0,1),('variable',2,1),('boundary',1,1)]]
+                randomizer.shuffle(pairs)
+                for name,distribution,rotate,width in pairs:
+                    order=['baseline','candidate']
+                    if (block+distribution+width//64)%2:order.reverse()
+                    result.extend(('regions',block,name+'-'+mode,f'slots{width}.{variant}',0,distribution,
+                                   rotate,8,2 if mode=='replacement' else 0,64,4) for variant in order)
         return result
     if stage=='frontier':
         result=[]
@@ -189,7 +206,7 @@ def preflight():
             'cgroup_version':1,'oom_kills_observable':observable,
             'cpu_quota':quota/period if quota!=-1 else None,'allowed_count':len(allowed),'representative_processors':len(processors),
             'memory_limit_bytes':memory,'compiler':subprocess.check_output(['gcc','-dumpfullversion','-dumpversion'],text=True).strip(),
-            'record_index_bits':32,'allocator_commit':'5c1cb43063a1aadd8639f26c2393b10d9e46af2e',
+            'record_index_bits':32,'allocator_commit':allocator_commit,
             'blockmalloc_commit':'781d8ce8b378bc73c83332b0e9c89ea77a2581a0'}
 
 def experimental_header(temporary,policy,counted):
@@ -265,7 +282,9 @@ def build(case, temporary):
         driver=temporary/('partitions.o' if count_misses else 'regions.o')
         if not driver.exists():
             subprocess.run(['g++','-std=gnu++17',*flags,f'-DCOUNT_PARTITION_MISSES={int(count_misses)}','-c','regions.cpp','-o',driver],check=True,timeout=120)
-        if policy:
+        if policy=='baseline':
+            flags.insert(0,'-I'+str(temporary/'baseline'))
+        elif policy and policy!='candidate':
             experimental_header(temporary,policy,counted)
             flags.insert(0,'-I'+str(temporary))
         subprocess.run(['gcc','-std=gnu11',*flags,f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}',
@@ -300,15 +319,29 @@ def manifest():
            '../../../blockmalloc/include/blockmalloc/lock.h']
     return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
 
+def prepare_baseline(include,temporary):
+    header=Path('nestedslotboxmalloc/nestedslotboxmalloc.h')
+    data=(include/header).read_bytes()
+    if hashlib.sha256(data).hexdigest()!=baseline_digest:
+        raise ValueError('baseline header differs from commit 181f680')
+    target=temporary/'baseline'/header
+    target.parent.mkdir(parents=True)
+    target.write_bytes(data)
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers'))
+    parser.add_argument('stage',choices=('preflight','reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired'))
     parser.add_argument('node',choices=('A','B','C'))
+    parser.add_argument('--baseline-include',type=Path)
     args=parser.parse_args()
+    if (args.stage=='paired')!=(args.baseline_include is not None):
+        parser.error('only paired requires --baseline-include')
+    if args.baseline_include:args.baseline_include=args.baseline_include.resolve()
     os.chdir(directory)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     groups,settings=preflight()
     settings['manifest']=manifest()
+    if args.stage=='paired':settings['baseline_header']=baseline_digest
     if args.stage=='preflight':
         cores=set()
         domains=set()
@@ -323,7 +356,7 @@ def main():
         settings['observed_numa_node_count']=len(domains) or None
         print(json.dumps(settings,sort_keys=True,indent=2))
         return
-    if args.stage in ('regions','supplement','sustained','search','frontier','readers'):
+    if args.stage in ('regions','supplement','sustained','search','frontier','readers','paired'):
         macros=subprocess.check_output(['g++','-E','-dM','-include','boost/version.hpp','-x','c++','/dev/null'],text=True)
         settings['boost_version']=int(next(line for line in macros.splitlines() if line.startswith('#define BOOST_VERSION ')).split()[2])
     start=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -336,6 +369,7 @@ def main():
     print(target,len(cases),'cases',flush=True)
     deadline=time.monotonic()+2400
     with tempfile.TemporaryDirectory(dir=directory) as temporary,(target/'runs.csv').open('w') as log:
+        if args.stage=='paired':prepare_baseline(args.baseline_include,Path(temporary))
         ledger=csv.writer(log)
         ledger.writerow(ledger_columns)
         for index,case in enumerate(cases,1):
