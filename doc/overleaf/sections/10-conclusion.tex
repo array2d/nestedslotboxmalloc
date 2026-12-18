@@ -21,5 +21,7 @@ For Table~\ref{table:tensorbudget}, run \texttt{python3 run.py tensorbudget A} a
 
 For Table~\ref{table:placement}, the \nolinkurl{tensorplacement} stage in \nolinkurl{benchmark/cluster/run.py} generates the 40 configurations and three policies in balanced order. On a cluster worker run \texttt{python3 run.py tensorplacement A}. We ran the drivers directly on the Core i9 outside the cluster controller. Match the trace digest, process count, fanout and seed across policies. Count complete time histories before comparing rates. Use \nolinkurl{wall_nanoseconds} and omit the audit block from timing. The earlier cross-host results refer to their original search and Head layouts.
 
+For Section~\ref{section:shapeshare}, run \nolinkurl{tensorpeers} on A and B. The 13 configurations comprise four box builds, five bitmaps, three Boost configurations and Cxlalloc. Pair blocks 1401--1413 by host and trace digest across timing and audit runs. Table~\ref{table:shapeshare} compares \nolinkurl{slots256.matched} with \nolinkurl{flat64.coarse}. Use \nolinkurl{tensorrecords} for the independent index sweep and \nolinkurl{tensorgaps} for stopped layouts. Count each mode separately for refusals.
+
 \paragraph{Use of AI tools.}
 OpenAI Codex assisted with implementation, experiment design and execution, analysis, figures and drafting. Measurements come from recorded program runs.

@@ -571,6 +571,47 @@ For each configuration we take the median of the paired ratios of grouped throug
 \paragraph{Where grouped search still fails.}
 The two lifetime failures occurred under random order with one rotating cohort replaced. At 248 streams, both pressure histories requested 7.75~GiB. Grouped completed all 18 unsplit inputs but only one mixed input. Even a good starting point cannot join runs separated by live objects. In the 120 separate checks, 90 histories completed and all 30 rejected requests failed again at quiescence. The retry excludes a momentary busy lock as the sole explanation at that point. It does not distinguish a shortage of records from a shortage of usable runs.
 
+\subsection{Can buffer sizes reverse the ranking at fixed demand?}\label{section:shapeshare}
+
+We repeated the mixed replay of Section~\ref{section:tensorbudget} with grouped search on hosts A and B. Eight processes shared an 8~GiB pool per host. Each of 13 configurations occupied every position once across 13 input seeds, separately for timing and payload checks. We required both runs to complete for every seed. We divide throughputs within a seed, including barrier time, then take the median ratio on each host. Both hosts use the same seeds.
+
+\textit{[Measured]} The fastest complete alternative outside the box family was always a 512~KiB bitmap, with or without a directory. Against that per-host choice, the 256-slot build lost at least 12 of 13 pairs at both 2 and 4~GiB. It won all 13 at both 6 and 7~GiB, with median ratios of 1.36 and 1.54 on A and 1.41 and 1.51 on B. Increasing the stream count also amortizes synchronization over more requests. Can the ranking change with both the request count and requested bytes fixed?
+
+\paragraph{Holding the event sequence fixed.}
+We kept 192 streams of eight objects each, for 1,536 live objects and 6~GiB after each fill. At each fill the unsplit stream requests six 512~KiB buffers followed by two buffers of $u$ and $58-u$ units of 512~KiB, with $u$ uniform on $\{1,\ldots,57\}$. In selected streams we replace a triple of 512~KiB requests by $x$, $512-x$ and 1,024~KiB, drawing $x$ uniformly from the seven positive multiples of 64 below 512. We enlarge the selected set equally across workers while preserving the last two sizes, object identities, lifetimes and per-worker event order. Concurrent interleavings may differ.
+
+\begin{table}[t]
+\centering
+\caption{Grouped 256-slot throughput divided by flat 512~KiB bitmap throughput, by increasing share of live objects below 512~KiB. Wins count paired ratios above one out of 13 on each host. The last row splits one triple in every stream.}
+\label{table:shapeshare}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+Splits & Share & Ratio A & Ratio B & Wins A & Wins B\\
+\midrule
+0   & 0\%     & 1.322 & 1.295 & 13 & 13\\
+24  & 3.125\% & 1.166 & 1.195 & 12 & 12\\
+48  & 6.25\%  & 1.041 & 1.023 & 9 & 9\\
+96  & 12.5\%  & 0.852 & 0.831 & 0 & 0\\
+144 & 18.75\% & 0.727 & 0.738 & 1 & 0\\
+192 & 25\%    & 0.648 & 0.659 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{[Measured]} The flat bitmap overtook the boxes despite spending an extra 512~KiB per split on padding. At 48 splits the paired medians were close to one (Table~\ref{table:shapeshare}). At 96 splits, all pairs favored the bitmap. The boxes represent the smaller objects exactly but need child boxes to do so. The flat index used 8,192 bytes and the box Head used 659,456. This comparison holds request bytes fixed while allowing index space and padding to differ.
+
+\paragraph{When the index fills.}
+With two splits in each of $g$ streams, the small objects occupy $2g$ units of 512~KiB in aggregate. Each such unit needs a child box. Including the root and the 128~MiB boxes, Equation~\eqref{equation:recordbound} gives
+\[
+ P_{\min}\ \ge\ 1+\lceil g/4\rceil+2g .
+\]
+At 192 streams this requires at least 433 records. All 52 runs across both hosts exhausted the 426 available records. Doubling the Head allowed all 52 to finish. In a separate sweep of stream counts and split counts, 377 of 560 runs exhausted the original pool. The bound excluded only 84 of those 377. All 560 completed with the larger pool. The bound certifies impossibility for some inputs but leaves the cost of the actual placement open.
+
+\paragraph{When the data area fragments.}
+In a separate mixed replay at 192--252 streams, 217 of 480 runs rejected a request. We reconstructed live intervals after all workers stopped, before retrying. Every snapshot had enough free bytes in total and used only 65 of 426 records, yet no single box had a long enough free run. In one case a 24~MiB request faced 392.5~MiB free with a longest run of 22.5~MiB. All 217 retries failed. Other workers could still change the layout between the initial refusal and the barrier, so the snapshots explain the retries.
+
 \subsection{Can one bit skip an expensive search?}\label{section:exclusiontest}
 Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. We therefore paired the original search with the exclusion test of Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
 
