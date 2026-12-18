@@ -543,7 +543,7 @@ def serial_library(temporary, policy, counted):
     return library
 
 
-def parent_counts():
+def placement_counts(across_parents=False):
     cluster = import_module('cluster.run')
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(['streams', 'block', 'policy', 'objects', 'probes', 'refused_slots'])
@@ -551,9 +551,11 @@ def parent_counts():
         for policy in ('grouped', 'first-fit', 'sibling-best-fit'):
             library = serial_library(temporary, policy, True)
             counter = ctypes.c_ulong.in_dll(library, 'candidate_probes')
-            for gibibytes in (8, 64):
-                streams = 24 * gibibytes
-                for block in range(3601, 3613):
+            cases = [(8, streams) for streams in (192, 216, 224, 232, 240, 244, 248)]
+            if across_parents:
+                cases = [(8, 192), (64, 1536)]
+            for gibibytes, streams in cases:
+                for block in (range(3601, 3613) if across_parents else cluster.placement_blocks):
                     trace, objects, _ = cluster.tensor_trace('mixed', streams, block)
                     events = [tuple(map(int, line.split())) for line in trace.splitlines()[2:]]
                     result = serial_history(library, events, gibibytes=gibibytes)
@@ -738,7 +740,8 @@ if __name__ == "__main__":
     actions['capacity-proof'] = capacity_proof
     actions['projection'] = lambda: capacity_margin(projection=True)
     actions['placement-comparison'] = placement_comparison
-    actions['parent-counts'] = parent_counts
+    actions['placement-counts'] = placement_counts
+    actions['parent-counts'] = lambda: placement_counts(across_parents=True)
     actions['parent-comparison'] = lambda: placement_comparison('parents')
     actions['histogram-comparison'] = lambda: placement_comparison('histogram')
     parser = argparse.ArgumentParser()

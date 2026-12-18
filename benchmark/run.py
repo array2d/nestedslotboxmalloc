@@ -58,7 +58,13 @@ columns = ["question", "execution", "allocator", "round", "workers_per_group", "
 fanout_columns = ("epoch failed_request_bytes replacement_p99_nanoseconds allocation_p99_nanoseconds "
                   "box_visits candidate_checks bitmap_words busy_locks child_links placement_passes "
                   "pool_failures open_children").split()
-tensor_questions = ("tensor-parents", "tensor-placement", "owner-capacity", "tensor-events", "dynamic-tensor")
+placement_archives = {
+    "region-search": "fd5f0bcc2d0cc58eea1d88dbfbf1caf3c6518475992bcfdee9292f66b85baf67",
+    "tensor-histogram": "cd2fb45f6aab02572cd39f97dbc0af1c64e0e7ffc7e6c6254dfbd585ca6a513a",
+    "tensor-parents": "c0df75c49babba64b66e36c23db841e8b735097aabe76a638da4eb6d6d8ca81d",
+    "tensor-placement": "8eb935f88012be1f6848dac0a837ecfdef9b96c8becb4b407d1bc5602f32830b",
+}
+tensor_questions = (*placement_archives, "owner-capacity", "tensor-events", "dynamic-tensor")
 validation_questions = ("fanout-repetition", "fanout-path")
 additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation",
                         *tensor_questions, *validation_questions)
@@ -173,9 +179,7 @@ def check(path):
             raise ValueError(question)
         diagnostics = fanout.validate_bitmap(csv.DictReader(records, fieldnames=header))
         placement_count = 0
-        for expected, digest in (
-                ("tensor-parents", "7f8566465e52f539f363c0c7327bd010af5df77b7503355ebe19a1cf13e3048a"),
-                ("tensor-placement", "80e047630a45d737e8975b828569a2f0557257c14c417c8b37392a30c754d40b")):
+        for expected, digest in placement_archives.items():
             question, records = next(sections)
             placement = "".join(records)
             if question != expected or sha256(placement.encode()).hexdigest() != digest:
@@ -193,7 +197,7 @@ def check(path):
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
           f"{concurrent} handoff, {archived} archived, {epochs} fanout observations, "
           f"{theoretical} theoretical Head-only trials, {diagnostics} serial bitmap diagnostics, "
-          f"{placement_count} placement runs, 360 ownership observations, {events} decoder events, {trials} tensor trials, "
+          f"{placement_count} placement and search observations, 360 ownership observations, {events} decoder events, {trials} tensor trials, "
           f"{counts[0]} fanout repeat trials and {counts[1]} direct-path observations")
 
 

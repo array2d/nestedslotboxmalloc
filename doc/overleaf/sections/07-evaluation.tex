@@ -53,15 +53,15 @@ We replayed the same 560 inputs, now releasing and replacing one stream at a tim
 
 \subsection{The cost of saving one descent}\label{section:pathtest}
 
-On the Core i9, descending one more level cost $\alpha=6.68$~ns with 32 slots (inclusive quartiles 6.47--6.78). Examining another word position across both searches cost $\beta=0.86$~ns with 512 slots (0.80--1.04). Separate counters confirmed that each measurement followed the intended path (Section~\ref{section:pathprotocol}).
+On the Core i9, descending one more level cost $\alpha=7.26$~ns with 32 slots (inclusive quartiles 6.97--9.50). Examining another word position across both searches cost $\beta=1.47$~ns with 512 slots (1.30--2.54). Separate counters verified the paths (Section~\ref{section:pathprotocol}).
 
-\textit{[Derived]} For a 128~MiB range these slopes favor 256 slots over 64 by 4.09~ns when the search scans the entire mask. The wider box saves a descent and pays for three additional words. Although the wider box won 18 of 21 paired rounds, its median saving was only 1.30~ns (1.10--1.63). Across the five held-out widths of 16, 64, 128, 256 and 1,024 slots, the median full-scan times were 82.95, 65.79, 73.20, 64.38 and 79.40~ns respectively. Savings use differences within rounds.
+\textit{[Derived and measured]} At 128~MiB a full scan at 256 slots saves one descent and costs three extra word positions relative to 64 slots. Equation~\eqref{equation:difference} predicts a 2.86~ns saving. The wider box won only seven of 21 rounds. Its median paired difference was $+0.53$~ns ($-0.15$ to $+1.12$). At 16, 64, 128, 256 and 1,024 slots, median full-scan times were 85.28, 70.42, 76.50, 70.90 and 92.33~ns.
 
 \paragraph{A counterexample at equal depth.}
-A stronger test of Equation~\eqref{equation:difference} compares two builds for which the model makes the same prediction. At 256 and 1,024 slots, a hit on the fourth word requires two descents and four words per search. Yet one build beat the 64-slot reference by 1.30~ns and the other lost by 1.52~ns. At 1,024 slots the median difference became positive at the third word, well before the predicted ninth. Even a first-word hit differed by 6.51~ns between 128 and 64 slots at equal depth. This last observation led us to measure the starting cost of each build before asking how much explanatory power the slope retained.
+At 256 and 1,024 slots, a hit on the fourth word requires two descents and four words per search. Their measured differences from 64 slots were $+0.53$ and $+3.02$~ns. Even a first-word hit differed by 5.63~ns between 128 and 64 slots at equal depth. We therefore measured the starting cost of each build separately.
 
 \paragraph{How much does the scan slope add?}
-After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting cost for each build. Let $t_{N,q,j}$ denote mean allocation time in round $j$. For a first-word hit we measured a paired baseline on 21 new rounds (seed 54103). We then predicted costs in a separate 21-round series (seed 54104) using either the baseline alone or the baseline plus the original scan increment.
+We froze $\beta$ and measured a paired first-word baseline on 21 new rounds (seed 54103). Let $t_{N,q,j}$ be the mean allocation time in round $j$. We tested two predictions on a separate 21-round series (seed 54104).
 \begin{equation}\label{equation:localpath}
 \begin{aligned}
  b_N&=\operatorname{median}_j(t_{N,1,j}-t_{64,1,j}),\\
@@ -72,7 +72,7 @@ After seeing the discrepancy on Intel, we froze $\beta$ and measured a starting 
 Both predictions require measuring each build. We compare them with Equation~\eqref{equation:difference} against the median paired time difference for each $q>1$. We report the pooled median and a weighted median giving each of the three widths mass $1/3$, split equally over its tested positions. The slope-free control is a post hoc comparison.
 
 \begin{table}[t]
-\caption{The scan increment reduced error only on Intel. Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The All row pools 19 positions. The Equal row assigns each width one third of the mass.}
+\caption{Adding scan cost reduced equal-width error on both hosts. Median absolute error in nanoseconds by increasing slot count. Depth uses Equation~\eqref{equation:difference}. First and Both use the two predictions in Equation~\eqref{equation:localpath}. The All row pools 19 positions. The Equal row assigns each width one third of the mass.}
 \label{table:patherrors}
 \centering\footnotesize
 \setlength{\tabcolsep}{3pt}
@@ -82,25 +82,25 @@ Both predictions require measuring each build. We compare them with Equation~\eq
 \cmidrule(lr){3-5}\cmidrule(l){6-8}
 $N$ & Hits & Depth & First & Both & Depth & First & Both\\
 \midrule
-128 & 1 & 6.449 & 0.776 & 0.087 & 2.580 & 0.273 & 0.358\\
-256 & 3 & 2.881 & 1.501 & 0.240 & 1.590 & 0.371 & 0.484\\
-1024 & 15 & 6.850 & 8.303 & 1.259 & 1.680 & 0.244 & 0.425\\
+128 & 1 & 4.744 & 0.058 & 1.409 & 2.950 & 0.148 & 0.059\\
+256 & 3 & 4.067 & 2.386 & 0.611 & 0.629 & 0.440 & 0.283\\
+1024 & 15 & 6.077 & 10.888 & 0.670 & 1.002 & 0.656 & 0.223\\
 \midrule
-All & 19 & 6.720 & 6.526 & 1.129 & 1.618 & 0.258 & 0.456\\
-Equal & 19 & 6.449 & 1.501 & 0.240 & 1.680 & 0.273 & 0.425\\
+All & 19 & 5.954 & 7.605 & 0.670 & 0.940 & 0.632 & 0.223\\
+Equal & 19 & 4.744 & 2.386 & 0.670 & 1.002 & 0.440 & 0.223\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-On Intel, depth, the baseline alone and the baseline plus scan cost predicted the direction in 13, 5 and 19 of 19 settings. At 128 slots every position was slower than 64 slots. At 256 all were faster. At 1,024 slots, $b_N=-1.09$~ns and the last predictor crossed zero between words two and three, as observed (Figure~\ref{figure:crossover}). Fifteen settings come from that one width. All share the 64-slot reference.
+On Intel, depth, first-word baseline and baseline plus scan cost predicted the direction in 14, three and 18 of 19 settings, respectively. At 1,024 slots the measured first-word baseline was $-0.64$~ns. Adding the scan slope predicts the observed sign change between words one and two (Figure~\ref{figure:crossover}). At 128 slots the extra term increased error. Fifteen of the 19 settings come from 1,024 slots, and all share the same 64-slot reference.
 
 \paragraph{A second processor.}
-On the M4 we measured 2.025~ns per descent (inclusive quartiles 1.763--2.144) and 0.085~ns per additional word position (0.034--0.168). For a full 256-slot scan the predicted saving was 1.77~ns. The first validation gave 0.05~ns ($-0.46$ to $+0.40$), with 11 of 21 rounds favoring 256. In the independent confirmation all three predictors got 10 of 19 signs right. At 1,024 slots words 5--7 were slower by median difference and words 8--10 faster again. No single crossover describes those observations. Using the Intel slope with M4 baselines raised median error to 5.040~ns. Even the locally fitted slope increased error over the baseline alone (Table~\ref{table:patherrors}). These tests isolate one hot path and do not predict concurrent throughput.
+The M4 cost per descent was 2.014~ns (1.932--2.022) and per extra word position 0.089~ns (0.076--0.098). A full 256-slot scan saved 1.21~ns (1.02--1.57), versus 1.75~ns predicted. It won 20 of 21 rounds. In confirmation, the three predictors got 19, 19 and 17 signs right. At 1,024 slots the measured median stayed below the reference for all 16 positions. The local scan increment reduced the pooled median error from 0.632 to 0.223~ns despite missing two signs. Substituting the Intel slope raised error to 8.110~ns. These measurements describe a hot path and omit concurrent search.
 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[x=.414cm,y=0.5700cm,font=\scriptsize]
-\foreach \tick/\name in {-2/-8,-1/-4,0/0,1/4,2/8,3/12,4/16}{
+\foreach \tick/\name in {-2/-12,-1/-6,0/0,1/6,2/12,3/18,4/24}{
   \draw[black!18] (1,\tick)--(16,\tick);
   \node[left] at (1,\tick) {\name};
 }
@@ -110,17 +110,17 @@ On the M4 we measured 2.025~ns per descent (inclusive quartiles 1.763--2.144) an
   \node[below] at (\word,-2) {\word};
 \node[below=10pt] at (8.5,-2) {Words examined per search, $q$};
 \node[rotate=90] at (-1,1.0) {Difference from 64 slots (ns)};
-\draw[orange!75!black,thick,dashed] plot coordinates {(1,-1.6694) (2,-1.4536) (3,-1.2378) (4,-1.0221) (5,-0.8063) (6,-0.5906) (7,-0.3748) (8,-0.1591) (9,0.0567) (10,0.2725) (11,0.4882) (12,0.7040) (13,0.9197) (14,1.1355) (15,1.3512) (16,1.5670)};
-\draw[teal!75!black,very thick,dotted] plot coordinates {(1,-0.2716) (2,-0.0559) (3,0.1599) (4,0.3756) (5,0.5914) (6,0.8072) (7,1.0229) (8,1.2387) (9,1.4544) (10,1.6702) (11,1.8859) (12,2.1017) (13,2.3175) (14,2.5332) (15,2.7490) (16,2.9647)};
-\foreach \word/\low/\high in {1/-0.4121/-0.2509,2/-0.2885/-0.1736,3/0.1727/0.2794,4/0.2648/0.3719,5/0.7030/0.9656,6/1.0529/1.1951,7/1.2531/1.4070,8/1.4043/1.5687,9/1.6804/1.9478,10/1.8988/2.1181,11/2.1397/2.4122,12/2.2756/2.4592,13/2.5642/3.0834,14/2.7986/2.8941,15/3.0785/3.2106,16/3.2300/3.4276}
+\draw[orange!75!black,thick,dashed] plot coordinates {(1,-1.2106) (2,-0.9660) (3,-0.7215) (4,-0.4770) (5,-0.2325) (6,0.0120) (7,0.2565) (8,0.5011) (9,0.7456) (10,0.9901) (11,1.2346) (12,1.4791) (13,1.7236) (14,1.9682) (15,2.2127) (16,2.4572)};
+\draw[teal!75!black,very thick,dotted] plot coordinates {(1,-0.1063) (2,0.1382) (3,0.3827) (4,0.6272) (5,0.8717) (6,1.1162) (7,1.3608) (8,1.6053) (9,1.8498) (10,2.0943) (11,2.3388) (12,2.5833) (13,2.8279) (14,3.0724) (15,3.3169) (16,3.5614)};
+\foreach \word/\low/\high in {1/-0.3939/-0.1422,2/-0.1700/0.1388,3/0.1711/0.4415,4/0.3309/0.5843,5/0.4787/0.8687,6/0.9298/1.1743,7/1.0371/1.3532,8/1.2182/1.4266,9/1.6061/1.8579,10/1.7846/2.1660,11/2.0046/2.3191,12/2.4678/2.7032,13/2.6575/2.9300,14/3.1142/3.2255,15/3.2890/3.5688,16/3.5257/3.6929}
   \draw[blue!70!black] (\word,\low)--(\word,\high);
-\draw[blue!70!black,thick] plot[mark=*,mark size=1.25pt] coordinates {(1,-0.3376) (2,-0.2501) (3,0.2014) (4,0.3365) (5,0.7815) (6,1.1220) (7,1.3599) (8,1.5209) (9,1.8042) (10,1.9484) (11,2.2329) (12,2.3938) (13,2.6500) (14,2.8590) (15,3.1431) (16,3.3422)};
+\draw[blue!70!black,thick] plot[mark=*,mark size=1.25pt] coordinates {(1,-0.2381) (2,0.0468) (3,0.2993) (4,0.5118) (5,0.7598) (6,0.9950) (7,1.1611) (8,1.3903) (9,1.7083) (10,1.9826) (11,2.2630) (12,2.5839) (13,2.8391) (14,3.1637) (15,3.5111) (16,3.6333)};
 \draw[orange!75!black,thick,dashed] (1,4.7368)--(2,4.7368) node[right] {Depth};
 \draw[teal!75!black,very thick,dotted] (5.5,4.7368)--(6.5,4.7368) node[right] {Both};
 \draw[blue!70!black,thick] (11,4.7368)--(12,4.7368) node[right] {Measured};
 \end{tikzpicture}
 \caption{On Intel the baseline plus scan cost predicts the crossover. For 1,024 slots we move the sole hole from the first to the last word in search order. Points and bars give median paired differences and inclusive quartiles over 21 rounds. Positive values mean slower allocation. \textit{[Derived]} The dashed line uses depth and scan cost. The dotted line adds the scan increment to the measured first-word difference.}
-\Description{In the follow-up replay the measured and baseline-plus-scan curves cross zero between words two and three. The depth model crosses between eight and nine.}
+\Description{In the follow-up replay the measured and baseline-plus-scan curves cross zero between words one and two. The depth model crosses between five and six.}
 \label{figure:crossover}
 \end{figure}
 
@@ -494,9 +494,9 @@ Equation~\eqref{equation:visits} suggests a way to vary the work of closing a bo
 
 On the M4 we assigned eight processes distinct access records and set 8, 16 or 32 registration bits. Extra records stayed idle. The port used a shared atomic barrier, a 1~GiB address reservation and no processor binding. We crossed the two original widths and early creation at 128 slots with fixed 512, fixed 600 and mixed rotation. All 351 runs completed four rounds at 64~MiB each (ten randomized timing blocks and three separate counting blocks per case).
 
-At 600 bytes each replacement closed one box at 128 slots and none at 64. Raising registrations from 8 to 32 increased visits per closure from 7 to 31. Median paired throughput ratios (32 over 8, second and ninth order statistics in brackets) were 0.959 [0.908, 1.004] for ordinary search at 128 slots and 0.903 [0.872, 0.998] with early creation. At 512 bytes and under rotation all six ranges included one. These comparisons are exploratory. Even at eight registrations, early creation delivered only 0.739 [0.660, 0.824] of the 64-slot rate at 600 bytes. Extra idle readers explain only part of the gap. The cost of closing a leaf with eight active readers remains coupled to placement and creation.
+At 600 bytes each replacement closed one box at 128 slots and none at 64. Raising registrations from 8 to 32 increased visits per closure from 7 to 31. The median paired throughput ratio (32 over 8, ranks 2 and 9 in brackets) was 0.871 [0.828, 0.935] for ordinary search at 128 slots and 0.925 [0.828, 0.966] with early creation. At 512 bytes and under rotation all six ranges included one. Even at eight registrations, early creation delivered 0.943 [0.907, 0.977] of the 64-slot rate at 600 bytes. The cost of closing a leaf with eight active readers remains coupled to placement and creation.
 
-We repeated the protocol on hosts A and B, where all 702 additional trials completed. At 600 bytes the 32-to-8 ratios were 0.827 [0.819, 0.840] and 0.831 [0.812, 0.852] for ordinary 128-slot search, and 0.737 and 0.744 with early creation. At 64 slots they were 1.006 and 1.009. At 512 bytes all six Linux intervals included one. Under mixed rotation the two early-creation ratios fell to 0.875 and 0.882. Registration history matters most here when a replacement closes a box.
+An earlier build on A and B completed all 702 trials of the same protocol. At 600 bytes the 32-to-8 ratios were 0.827 [0.819, 0.840] and 0.831 [0.812, 0.852] for ordinary 128-slot search, and 0.737 and 0.744 with early creation. At 64 slots they were 1.006 and 1.009. At 512 bytes all six Linux intervals included one. Under mixed rotation the two early-creation ratios fell to 0.875 and 0.882. Registration history matters most here when a replacement closes a box.
 
 \subsection{Can identical rounding give different outcomes?}\label{section:tensorbudget}
 
@@ -598,18 +598,21 @@ Switching from latest to minimum gained 53 and 58 completions with one offset, b
 Under minimum, the paired throughput ratio for grouping fell below one in 28 of 29 qualifying configurations on A and all 30 on B. The medians were 0.957 and 0.956. Across both hosts, Grouped stopped early in 70 timings and 103 checks. The reported request was 24~MiB in 152 of these 173 runs. Record use peaked at 65 of 426 in all 173, ruling out record exhaustion. All 103 retries at quiescence failed. Pairing the 800 independent payload checks per host under minimum gave 93 and 88 gains for grouping, with no losses. At 248 unsplit streams one offset finished no checks. All ten stops per host with Grouped were allocation refusals.
 
 \paragraph{Does starting at zero suffice?}
-After the server trials we added first fit and sibling best fit (Section~\ref{section:starts}). One executable on the Apple M4 used $N=256$, 8~GiB and 659,456 metadata bytes (424 records). On the 140 serial mixed inputs of Section~\ref{section:marginresults}, Grouped, first fit and sibling best fit completed 60, 99 and 140. Here every target box shares one parent. At 192 streams the median number of child candidates checked per allocation was 1.80, 23.80 and 43.64, respectively, in separate counted serial runs including repeat visits.
+We repeated the comparison on the Apple M4 with $N=256$, 8~GiB and 659,456 metadata bytes (424 records). In one executable Grouped, first fit and sibling best fit completed 60, 99 and 140 of the 140 serial Mixed inputs in Section~\ref{section:marginresults}. All target boxes share one parent.
 
-We then ran eight unpinned processes with rotating assignments on fresh blocks 1801--1812. We used the seven mixed stream counts and Unsplit at 224 and 248 streams. We rotated policy order within each configuration, separately for timing, payload checks and latency. Of 84 mixed inputs, Grouped, first fit and sibling best fit finished 64, 67 and 84 timings, and 59, 66 and 84 checks. At 248 mixed streams only sibling best fit finished any timing or check, completing all 12 of each. All three completed 24 Unsplit timings. Grouped finished 17 checks and both alternatives finished 24.
-
-At 192 mixed streams all three finished every trial. In the same order, median rates including barriers were 8.97, 3.97 and 2.84 million allocation--release pairs/s. Median per-run 99th-percentile allocation times were 2,146, 2,021 and 2,667~ns. The extra search bought capacity under pressure at a substantial cost here. These runs used a separate build and platform from Table~\ref{table:placement}.
+Eight unpinned processes rotated assignments on blocks 1801--1812. We used the same seven Mixed stream counts and Unsplit at 224 and 248 streams. We rotated policy order separately for timing, payload checks and latency. Count a block only if both timing and the separate check finished. Grouped, first fit and sibling best fit completed 58, 67 and 84 of 84 Mixed blocks and 16, 24 and 24 of 24 Unsplit blocks. At 192 Mixed streams all completed every trial. Median rates including barriers were 7.67, 4.05 and 3.67 million pairs/s. The corresponding medians of per-run 99th-percentile allocation times were 2.29, 2.08 and 2.92~$\mu$s.
 
 \paragraph{Does local search still help with two parents?}
-We used one newer build with the child run bound on the Core i9. Eight processes pinned to separate cores rotated assignments on Mixed blocks 3601--3612. We kept $N=256$ and used 24, 30 and 31 streams per GiB. The usable 8 and 64~GiB ranges span 64 and 512 target boxes under one and two parents, respectively. Even the lowest load in the larger range exceeds one parent's 32~GiB. Increasing the range also changes depth and object count, so this comparison cannot isolate the effect of a parent boundary.
+On the Core i9, eight pinned processes rotated assignments on Mixed blocks 3601--3612 at 24, 30 and 31 streams per GiB. The usable 8 and 64~GiB ranges span 64 and 512 boxes under one and two parents. The larger range requires both even at 75\% occupancy. Depth and object count also increase.
 
-Count a block only if both timing and a separate payload check finished. At 96.875\% requested occupancy, sibling best fit completed 12 of 12 blocks in each range. First fit completed zero and one, respectively. Grouped completed zero in both ranges. At 93.75\% only Grouped at 8~GiB missed any blocks, completing eight. At 75\% all policies finished all trials.
+At 96.875\% requested occupancy, sibling best fit completed all 12 blocks in each range. Neither alternative completed a block. At 93.75\%, Grouped completed nine and eleven blocks in the two ranges, respectively, and both alternatives completed all. At 75\% all three completed all trials. Median rates at 8 and 64~GiB were 4.73 and 6.28 million pairs/s for Grouped, 2.98 and 1.46 for sibling best fit and 2.46 and 0.52 for first fit. Independent serial replays counted entries to child inspection, including repeat visits. The corresponding medians per allocation rose from 1.80 to 4.11, 24.84 to 100.21 and 23.81 to 194.77.
 
-At 75\%, median rates at 8 and 64~GiB, respectively, were 4.81 and 6.15 million pairs/s for Grouped, 2.90 and 1.51 for sibling best fit and 2.41 and 0.52 for first fit. Medians of the per-run 99th-percentile allocation times in separate runs were 3.36 and 6.38, 4.15 and 6.71, and 3.71 and 10.76~$\mu$s in the same order. Separate serial replays counted entries to child inspection per allocation, including repeat visits. The corresponding medians rose from 1.80 to 4.11, 24.84 to 100.21 and 23.81 to 194.77. These counts describe serial search work, not the schedules in the timing runs.
+\paragraph{Can the live histogram guide placement?}
+We repeated all three input series on each host with ordinary sibling best fit, the same policy with live counts, and the weighted rule of Section~\ref{section:starts}. This gives 2,040 runs per host. At a fixed Head budget the 14,280 bytes of counters reduce record capacity at 8~GiB from 426 to 416 on Intel and from 424 to 415 on the M4.
+
+Both shortest-run variants finished all 140 serial inputs on each host. Weighted placement finished 92. It completed all 80 inputs through 232 streams, then 11, one and zero of 20 at 240, 244 and 248 streams. The failed serial runs used at most 65 records. Thus space for the index was ample. A live object can contribute weight throughout its lifetime even if its size never recurs. In contrast, the one-choice test in Appendix~\ref{section:certificates} uses recent arrivals and holds the preceding layout fixed.
+
+With eight processes both shortest-run variants finished all 180 timing and check pairs per host. Weighted placement finished 179 on Intel and 180 on the M4. We divided rates within blocks where both compared policies finished timing. Counting alone gave median ratios of 0.915 on Intel and 0.939 on the M4 relative to ordinary sibling best fit. Weighting relative to counting alone gave 0.633 and 0.584. The worker comparison changes allocation order as well as concurrency. These trials give no reason to enable live weighting by default.
 
 \subsection{Can buffer sizes reverse the ranking at fixed demand?}\label{section:shapeshare}
 
@@ -653,10 +656,10 @@ At 192 streams this requires at least 433 records. All 52 runs across both hosts
 In a separate mixed replay at 192--252 streams, 217 of 480 runs rejected a request. We reconstructed live intervals after all workers stopped, before retrying. Every snapshot had enough free bytes in total and used only 65 of 426 records, yet no single box had a long enough free run. In one case a 24~MiB request faced 392.5~MiB free with a longest run of 22.5~MiB. For a target consisting of the live objects and one retry of size $s$ slots, each snapshot thus had $B(1)\ge0$ and $B(s)<0$. All 217 retries failed. Other workers could still change the layout between the initial refusal and the barrier, so the snapshots explain the retries.
 
 \subsection{Can one bit skip an expensive search?}\label{section:exclusiontest}
-Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. We therefore paired the original search with the exclusion test of Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
+Trying to create a leaf earlier reduced search work at the cost of changing where objects landed. We wanted to avoid inspecting a leaf only when its occupancy already rules out the request. Our first comparison paired the original search with an earlier build incorporating Equation~\eqref{equation:exclude}. Each host ran adjacent builds in alternating order within randomized blocks. Eight processes replaced a 64~MiB live set for four rounds on fresh mappings. We used fixed 504, 512 and 600 bytes, mixed rotation, boundary rotation and variable lengths at 64 and 128 slots. Each configuration had ten timing and five separate whole-replacement latency trials. On Linux we bound the workers to distinct cores. The M4 used the port described above. All 1,440 trials completed. These four-round measurements cannot be combined with the 32-round tree ratios.
 
 \begin{table}[t]
-\caption{The two builds differ most on large fixed requests. Both the entrance traversal and the leaf test changed between builds. Median paired rate with the new build divided by the original rate. Hosts follow the 600-byte ratio in decreasing order. Brackets give the second and ninth order statistics for the 600-byte pairs. The last two columns give mixed rotation by width.}
+\caption{Earlier four-host comparison. Both the entrance traversal and the leaf test changed between builds. Median paired rate with the new build divided by the original rate. Hosts follow the 600-byte ratio in decreasing order. Brackets give the second and ninth order statistics for the 600-byte pairs. The last two columns give mixed rotation by width.}
 \label{table:exclusion}
 \centering\footnotesize
 \setlength{\tabcolsep}{2pt}
@@ -681,9 +684,12 @@ Separate counted builds assigned eight fixed records on the M4 and Core i9. We c
 At 512 bytes and 128 slots the object occupies exactly half a leaf, so exclusion cannot fire. Yet the new build achieved ratios of 1.373 and 1.395 on A and B. The timing difference between builds therefore cannot be attributed solely to skipped probes. At 64 slots the Core i9 mixed ratio was 0.934 [0.920, 1.009], with only two wins in ten. Its boundary and variable ratios were 0.948 and 0.958. The evidence supports a reduction in futile probes for specific sizes. It gives no general throughput guarantee.
 
 \paragraph{Isolating the effect of using the bit.}
-To hold the traversal and bitmap maintenance fixed, we changed how one executable uses the word it reads. A mask set before the workers start either preserves every exclusion bit or clears them all. Both settings still read the word for eligible requests. On the M4 and Core i9 we fixed eight access records for eight workers. At each of 64 and 128 slots we ran four workloads for four rounds each. Three used constant lengths of 504, 512 or 600 bytes and the fourth rotated mixed lengths. For each width and workload we alternated the order within ten timing pairs. A second executable counted probes in three separate pairs. All 416 trials completed.
+On the M4 we changed one executable to either apply or ignore the bits while retaining the same traversal, bitmap updates and reads. Eight workers used eight fixed access records. We alternated settings within ten timing pairs and used three separate counted pairs per case. All 208 trials completed. At 128 slots and 600 bytes, applying the bits reduced median probes per replacement from 258.53 to 2.66. The paired rate ratio was 2.397 [2.296, 2.472]. At 512 bytes it was 1.021 [0.942, 1.128]. At 64 slots and 504 bytes the ratio was 1.393. Under rotation it reached 1.626 [1.537, 1.733] at 128 slots. This contrast excludes the cost of maintaining the bits.
 
-With 128 slots and 600-byte objects, applying the mask reduced median candidate inspections per replacement from 138.68 to 2.14 on the M4 and from 152.10 to 2.40 on the Core i9. It raised throughput in all 20 pairs. The median paired ratios were 1.491 [1.426, 1.576] and 1.425 [1.327, 1.530], with ranks 2 and 9 in brackets. At 512 bytes the same comparison gave 0.983 [0.951, 1.051] and 1.013 [0.995, 1.205]. At 64 slots, 504-byte requests benefited on both hosts (1.135 and 1.192). Under mixed rotation all four intervals included one. The benefit thus depends on how often a request encounters leaves it can rule out. This intervention does not price maintaining the bitmap or explain the earlier half-leaf difference on A and B.
+\paragraph{Why a faster search can accompany a slower build.}
+We then repeated the original 360-trial protocol on the M4 with the current grouped offsets and run bounds, leaving live counts off. At 128 slots the current build delivered 1.761 [1.627, 1.783] times the original rate at 600 bytes but only 0.261 [0.226, 0.295] under rotation. At 64 slots the rotation ratio was 0.248 [0.231, 0.263].
+
+To test whether starting offsets could explain this reversal, we crossed one or grouped offsets with latest or minimum updates on release in the current build. Each randomized block contained all eight combinations of width and policy. All ten timing blocks and three separate counting blocks completed. At 64 slots with minimum updates, grouping raised median probes per replacement from 32.74 to 319.34. With latest updates the increase was from 25.30 to 58.90. Relative to one offset with latest updates, grouping with minimum updates gave rate ratios of 0.261 [0.246, 0.274] at 64 slots and 0.265 [0.258, 0.286] at 128. Changing the offset rules alone reproduced most of the slowdown. The same grouping rule that recovered failed tensor refills in Section~\ref{section:placementresults} can be costly on a trace that every policy completes.
 
 \subsection{Distinguishing record exhaustion from fragmentation}
 A failed allocation alone cannot tell us which resource ran out. If the record bound already exceeds the pool, the target is impossible under any placement. When the bound leaves room, we can instead inspect the stopped layout and change the number of available records without moving a single survivor.

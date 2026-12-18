@@ -2,6 +2,8 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
+The refresh uses allocator revision `05a7091` and blockmalloc 0.2.2. The new `tensor-histogram`, `tensor-placement`, `tensor-parents`, `region-search` and `fanout-path` sections contain local runs. The earlier server comparisons and the original tables below describe their own builds. Use `git show 05a7091:benchmark/results.csv` for the preceding archive.
+
 ## Choosing an allocator for a size distribution
 
 Two distributions matter. The allocation trace counts a temporary tensor every time it appears. A snapshot counts each live tensor once, so a persistent cache can dominate occupancy even if most calls request small buffers. The next owner and the order of releases can change the outcome for the same histogram.
@@ -52,29 +54,29 @@ From the repository root run `python3 -B benchmark/dynamic-tensor/run.py placeme
 
 Mixed uses 192, 216, 224, 232, 240, 244 and 248 streams. The single-process replay uses blocks 1601–1620. Eight unpinned processes on macOS used blocks 1801–1812, rotating stream assignments across phases. Timing, payload checks and latency each replay the same inputs in separate processes. We cycle policy order within each configuration and mode. Each policy appears in each position four times across twelve blocks. Linux uses the existing processor affinity and POSIX barriers. The macOS driver uses shared atomic barriers.
 
-The next two tables report the archived runs at `0dc9aa9`. The [follow-up comparison](#skipping-siblings-that-cannot-fit) measures the change to sibling search.
+The next two tables use the rerun at `05a7091` with blockmalloc 0.2.2. The [earlier comparison](#skipping-siblings-that-cannot-fit) isolates the change to sibling search. The previous archive remains at `4506889`.
 
 **Mixed completion, by descending eight-process timed completions.** The final column counts inputs finishing both timing and payload checks. The Unsplit control uses 224 and 248 streams with eight processes.
 
 | Placement | One process / 140 | Eight timed / 84 ↓ | Checked / 84 | Latency / 84 | Both / 84 |
 |---|---:|---:|---:|---:|---:|
 | Sibling best fit | 140 | 84 | 84 | 84 | 84 |
-| First fit | 99 | 67 | 66 | 68 | 63 |
-| Grouped | 60 | 64 | 59 | 61 | 58 |
+| First fit | 99 | 69 | 68 | 67 | 67 |
+| Grouped | 60 | 63 | 62 | 62 | 58 |
 
-All three finished 24 Unsplit timings. Sibling best fit and first fit finished all 24 checks. Grouped finished 17. At 248 mixed streams only sibling best fit completed any timing or payload check. It finished all twelve of each. The following speed comparison uses the 192-stream case where all policies finished every run.
+All three finished 24 Unsplit timings. Sibling best fit and first fit finished all 24 checks. Grouped finished 16. At 248 mixed streams only sibling best fit completed any timing or payload check. It finished all twelve of each. The following speed comparison uses the 192-stream case where all policies finished every run.
 
 **Mixed at 192 streams, ordered by descending median throughput.** The first two columns of measurements are medians over twelve eight-process trials per mode. The final column uses twenty separate serial trials.
 
 | Placement | Million pairs/s ↓ | 99th percentile allocation (ns) | Candidate checks per allocation |
 |---|---:|---:|---:|
-| Grouped | 8.97 | 2,146 | 1.80 |
-| First fit | 3.97 | 2,021 | 23.80 |
-| Sibling best fit | 2.84 | 2,667 | 43.64 |
+| Grouped | 7.67 | 2,292 | 1.80 |
+| First fit | 4.05 | 2,084 | 23.80 |
+| Sibling best fit | 3.67 | 2,916 | 24.90 |
 
 Filter `results.csv` by `question=tensor-placement`. The `round` column identifies the block. `experiment` encodes pattern, stream count and mode. For successful timings divide `replacements` by `total_nanoseconds` and multiply by 1,000 to get millions of pairs per second including barriers. The `epoch` field counts completed phases. A refusal records the requested bytes. For latency use `allocation_p99_nanoseconds` only on completed runs.
 
-The serial `candidate_checks` column comes from a separate counted build using `benchmark/cluster/run.py`'s `experimental_header` with counting enabled. Replay the same events in order with the corresponding initializer policy, count entries to `nestedslotboxmalloc_enter_open_child` including repeat visits, and divide by `objects` for completed runs. The counted builds matched the refusal size or completion of all 420 serial timing trials. No counters were active in timings.
+The `placement-counts` action reproduces the serial `candidate_checks` column using `benchmark/cluster/run.py`'s `experimental_header` with counting enabled. Replay the same events in order with the corresponding initializer policy, count entries to `nestedslotboxmalloc_enter_open_child` including repeat visits, and divide by `objects` for completed runs. The counted builds matched the refusal size or completion of all 420 serial timing trials. No counters were active in timings.
 
 ### Skipping siblings that cannot fit
 
@@ -95,18 +97,32 @@ To isolate the change, build `slots256.matched` separately at each revision with
 
 ### Searching across parents
 
-Run `python3 -B benchmark/dynamic-tensor/run.py parent-comparison` on Linux with blockmalloc 0.2.2 and eight available cores. The archived Core i9-9900KF runs use the allocator at `e682a2b`, GCC 11.4, 256 slots and Mixed blocks 3601–3612. Timing, payload checks and latency use separate runs with rotating process assignments. Each policy starts four times per configuration and mode. The 8 and 64 GiB usable ranges have 64 and 512 target boxes under one and two parents. They use 659,456 and 5,246,976 metadata bytes. Both depth and stream count grow with capacity.
+Run `python3 -B benchmark/dynamic-tensor/run.py parent-comparison` on Linux with blockmalloc 0.2.2 and eight available cores. The archived Core i9-9900KF runs use the allocator at `05a7091`, GCC 11.4, 256 slots and Mixed blocks 3601–3612. Timing, payload checks and latency use separate runs with rotating process assignments. Each policy starts four times per configuration and mode. The 8 and 64 GiB usable ranges have 64 and 512 target boxes under one and two parents. They use 659,456 and 5,246,976 metadata bytes. Both depth and stream count grow with capacity.
 
 Filter `benchmark/results.csv` for `tensor-parents`. Count a block only when both time and audit finish. All denominators are twelve. Within each usable size the rows are ordered by descending throughput at 75% requested occupancy. Rates are medians of releases per wall second, including barriers. The last column comes from independent serial replays with `parent-counts`, counting entries to child inspection after the reservation and dividing by the number of allocations per block before taking the median.
 
 | GiB ↑ | Policy | Pairs at 75% | Pairs at 93.75% | Pairs at 96.875% | Million pairs/s at 75% ↓ | Checks per allocation at 75% |
 |---:|---|---:|---:|---:|---:|---:|
-| 8 | Grouped | 12 | 8 | 0 | 4.81 | 1.80 |
-| 8 | Sibling best fit | 12 | 12 | 12 | 2.90 | 24.84 |
-| 8 | First fit | 12 | 12 | 0 | 2.41 | 23.81 |
-| 64 | Grouped | 12 | 12 | 0 | 6.15 | 4.11 |
-| 64 | Sibling best fit | 12 | 12 | 12 | 1.51 | 100.21 |
-| 64 | First fit | 12 | 12 | 1 | 0.52 | 194.77 |
+| 8 | Grouped | 12 | 9 | 0 | 4.73 | 1.80 |
+| 8 | Sibling best fit | 12 | 12 | 12 | 2.98 | 24.84 |
+| 8 | First fit | 12 | 12 | 0 | 2.46 | 23.81 |
+| 64 | Grouped | 12 | 11 | 0 | 6.28 | 4.11 |
+| 64 | Sibling best fit | 12 | 12 | 12 | 1.46 | 100.21 |
+| 64 | First fit | 12 | 12 | 0 | 0.52 | 194.77 |
+
+### Can the live histogram guide placement?
+
+Run `python3 -B benchmark/dynamic-tensor/run.py histogram-comparison` from the repository root. The trial set combines the 1,392 single-parent comparisons and the 648 comparisons across capacities above. The two sets use different blocks. Each host runs its own 2,040 trials. Keep the three policies together within each block. In `tensor-histogram`, the experiment field starts with `i9-` or `m4-`. The columns below order policies by descending serial completions and then by eight-process completions. The last two columns count blocks passing both a timing and a separate payload run across both capacities and patterns.
+
+| Policy | Serial Intel / 140 ↓ | Serial M4 / 140 | Eight Intel / 180 | Eight M4 / 180 |
+|---|---:|---:|---:|---:|
+| counted-best-fit | 140 | 140 | 180 | 180 |
+| sibling-best-fit | 140 | 140 | 180 | 180 |
+| live-weighted-fit | 92 | 92 | 179 | 180 |
+
+At fixed Head bytes, counting uses 14,280 additional bytes for 256 slots. On Intel the 8 GiB record capacity falls from 426 to 416 and the 64 GiB capacity from 3,408 to 3,399. On M4 the corresponding changes are 424 to 415 and 3,407 to 3,398. Both hosts refused the same 48 serial inputs at the same request sizes. Peak record use on these histories was at most 65. The weighted rule completed 20/20 at each stream count through 232, then 11/20 at 240, 1/20 at 244 and 0/20 at 248.
+
+Take medians of the ratios of timing rates within blocks in which both compared timings completed. Counting with the shortest-run rule relative to ordinary sibling best fit gave 0.915 on Intel and 0.939 on M4 across 180 eight-process blocks each. Acting on live sizes relative to counting alone gave 0.633 on Intel (179 blocks) and 0.584 on M4 (180 blocks). The live distribution reflects residence time. The earlier single-decision experiment used recent arrivals and cannot predict the outcome of many successive decisions.
 
 ### A constant number of bytes with changing tensor shapes
 
@@ -149,6 +165,27 @@ At 64 slots the two sizes need two and one 512-byte slots respectively. At 128 s
 Run `python3 run.py filter A` from [cluster](cluster) on the Linux setup below. Both settings maintain and read the same bitmap. A runtime mask controls whether the bits exclude candidates. We use one timing executable per slot count and a separate executable for counters. Each pair alternates which setting runs first across ten timing blocks and three counting blocks. Eight workers use eight access records and rotate the live set four times at 64 MiB. Use this comparison to distinguish the effect of applying the bitmap from the effect of replacing the entire search implementation.
 
 The 128-slot case puts 512 bytes exactly at the half-leaf threshold. A run of that size cannot trigger the filter. At 600 bytes the same leaf can hold only one such object. At 64 slots the corresponding test uses 504 bytes. Mixed rotation checks whether the effect carries over to other sizes.
+
+### Starting offsets on mixed rotation
+
+The current M4 comparison uses 64 MiB, eight processes and four replacement epochs. Within each block, cross one or grouped starting offsets with latest or minimum updates on release. All 104 trials completed. Only the timing blocks contribute to rates. Counted blocks measure individual candidate inspections.
+
+**Median million replacements/s, descending within each width.** The last column reports the median of three counted blocks.
+
+| Slots ↑ | Offsets | Release | Million/s ↓ | Probes/replacement |
+|---:|---|---|---:|---:|
+| 64 | One | Latest | 6.287 | 25.30 |
+| 64 | One | Minimum | 5.699 | 32.74 |
+| 64 | Grouped | Latest | 4.793 | 58.90 |
+| 64 | Grouped | Minimum | 1.598 | 319.34 |
+| 128 | One | Latest | 6.846 | 11.62 |
+| 128 | One | Minimum | 6.832 | 12.27 |
+| 128 | Grouped | Latest | 5.003 | 32.93 |
+| 128 | Grouped | Minimum | 1.818 | 240.84 |
+
+Filter `region-search` by host, stage and workload in `experiment`. Each trial retains four epochs. Sum `replacements` and `total_nanoseconds` before division and pair by block within each width. The stages `paired`, `filter` and `readers` follow [the cluster plans](cluster/run.py). For `paired` use header `181f680` against the current build, both with blockmalloc 0.2.2. The M4 uses a shared atomic barrier, a 1 GiB address reservation and no processor binding.
+
+For the `rotation` stage use `run.build` with the same arguments as the rotating elapsed case of `paired`. Within each of ten elapsed and three separate counts blocks, start with widths 64 and 128 in that order. Within each width use `original` (grouped minimum), `recent` (one latest), `singleminimum` and `groupedlatest`. Shuffle all eight cases with `random.Random(69600 + block)`, numbering from one in each mode. In the counts blocks set the workload to `rotation-counts`.
 
 ## Large shared mappings on Linux
 
@@ -386,19 +423,19 @@ The [complete producer sweep and model](cxlalloc-vs-nestedslotboxmalloc.md#how-m
 
 [Measured protocol] Calibrate on 32 slots at depths two through five and 512 slots at depth three with hits in words one through seven. The scan series excludes the lowest word, which carries the lock bit in the corresponding object-start mask. Fit each slope with an intercept per round. Freeze the two median slopes before measuring five held-out widths on 128 MiB. The 21 randomized rounds in each stage use new processes, 4,096 warmup pairs and 65,536 timed allocations per setting. Release and offset verification are outside each timed interval. The separate counted build checks one pass, one candidate and two reads per word position, once before and once under the lock.
 
-[Measured] The fitted costs were 6.68 ns per descent and 0.86 ns per extra word position across two searches. For a full 256-slot scan the model predicted a 4.09 ns saving over 64 slots. The median paired saving was 1.30 ns, with 18 of 21 rounds favoring 256. At 1,024 slots the model predicted that the ninth word would first be slower than 64 slots. The observed change occurred at the third word. At equal depth and four words searched, 256 and 1,024 slots differed from 64 by −1.30 and +1.52 ns respectively.
+[Measured] The fresh Core i9 path trials at `05a7091` gave 7.26 ns per descent and 1.47 ns per extra word position. The full 256-slot search was predicted to save 2.86 ns over 64. It took 0.53 ns longer by median paired difference, winning seven of 21 rounds. Both 256 and 1,024 slots descended twice and examined four words when the hit was at word four, yet their measured differences from 64 were +0.53 and +3.02 ns.
 
-**Follow-up after observing the discrepancy.** On new processes we measured the time difference from 64 slots for a hit on the first word, separately for each width. We added the original scan slope times the number of extra words to that measured baseline. We froze these predictions before a further 21 rounds. On the 19 settings that require more than one word, median absolute error dropped from 6.72 to 1.13 ns, with the correct sign in 19 cases versus 13 for the original formula. Both the adjusted prediction and the second measurement crossed at word three for 1,024 slots. The adjustment requires measuring each build. All settings share the same machine and baseline.
+**Follow-up with a measured first-word baseline.** For each build we measured the first-word difference from 64 slots on new processes. The last column of `confirmation-report` includes the scan slope multiplied by the number of extra words. Read that column at word one for the baseline alone. Across the 19 multiword settings, the original prediction, the measured baseline alone and the combined prediction gave median absolute errors of 5.954, 7.605 and 0.670 ns, with 14, 3 and 18 correct signs. For 1,024 slots the observed and combined differences first became positive at word two.
 
 The table follows increasing slot count for full scans. Times are medians of per-round means. Differences compare the same round with 64 slots, with inclusive quartiles in brackets. A negative difference means faster allocation.
 
 | Slots ↑ | Levels | Words per search | Allocation (ns) | Predicted difference (ns) | Observed difference [Q1, Q3] (ns) |
 |---|---:|---:|---:|---:|---:|
-| 16 | 6 | 1 | 82.95 | +13.35 | +17.20 [+16.89, +18.08] |
-| 64 | 4 | 1 | 65.79 | +0.00 | +0.00 [+0.00, +0.00] |
-| 128 | 4 | 2 | 73.20 | +0.86 | +7.41 [+7.16, +7.92] |
-| 256 | 3 | 4 | 64.38 | -4.09 | -1.30 [-1.63, -1.10] |
-| 1024 | 3 | 16 | 79.40 | +6.27 | +13.62 [+13.34, +14.68] |
+| 16 | 6 | 1 | 85.28 | +14.53 | +14.62 [+12.50, +16.30] |
+| 64 | 4 | 1 | 70.42 | +0.00 | +0.00 [+0.00, +0.00] |
+| 128 | 4 | 2 | 76.50 | +1.47 | +6.06 [+5.08, +6.73] |
+| 256 | 3 | 4 | 70.90 | -2.86 | +0.53 [-0.15, +1.12] |
+| 1024 | 3 | 16 | 92.33 | +14.74 | +21.78 [+20.71, +22.40] |
 
 ### How stable is choosing a width from three trials?
 
