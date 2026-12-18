@@ -35,7 +35,9 @@ peer_controls = {'tensorbuddy': ('binary-buddy', (64, 128)),
 peer_models = ('slots64.matched', 'slots128.matched', 'slots256.matched', 'slots256.double',
                'flat64.coarse', 'flat64.wide', 'summary64.matched', 'summary64.wide', 'summary64.coarse',
                'trees1', 'trees64', 'sequential', 'cxlalloc')
-peer_stages = ('tensorpeers', *peer_controls)
+shared_comparisons = ('tensorpeers', 'tensorcrossover')
+cxlalloc_stages = ('tensorboundary', *shared_comparisons)
+peer_stages = (*shared_comparisons, *peer_controls)
 tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement',
                  'tensorpressure', 'tensorgaps', 'tensorrecords', 'tensorboundary', *peer_stages)
 tensor_kinds = ('tensor', 'tensorbudget', 'tensorgaps')
@@ -124,15 +126,21 @@ def tensor_boundary_plan():
 
 
 def tensor_peer_plan(stage):
-    generator = random.Random(62027)
-    studies = [('mixed', count) for count in (64, 128, 192, 224)]
-    studies += [(pattern, 192) for pattern in ('unsplit', 'split-24', 'split-48', 'split-96',
-                                               'split-144', 'onepair', 'twopairs')]
-    models = peer_models
-    if stage in peer_controls:
+    if stage == 'tensorcrossover':
+        studies = [(f'split-{count}', streams) for streams in (128, 192, 224)
+                   for count in range(0, streams + 1, streams // 4)]
+        studies.extend((f'split-{count}', 192) for count in range(56, 96, 8))
+        models, first_block, order = peer_models, 1501, 62028
+    elif stage == 'tensorpeers':
+        studies = [('mixed', count) for count in (64, 128, 192, 224)]
+        studies += [(pattern, 192) for pattern in ('unsplit', 'split-24', 'split-48', 'split-96',
+                                                   'split-144', 'onepair', 'twopairs')]
+        models, first_block, order = peer_models, 1401, 62027
+    else:
         model, sizes = peer_controls[stage]
         studies = [('mixed', count) for count in sizes]
-        models = (model,)
+        models, first_block, order = (model,), 1401, 62027
+    generator = random.Random(order)
     orders = {(pattern, groups, mode): generator.sample(models, len(models))
               for pattern, groups in studies for mode in ('time', 'audit')}
     cases = []
@@ -142,7 +150,7 @@ def tensor_peer_plan(stage):
             for position in range(len(names)):
                 name = names[(position + index) % len(names)]
                 kind = 'tensorbudget' if '.' in name else 'tensor'
-                cases.append((kind, 1401 + index, f'{pattern}-8-{groups}-8-rotate-{mode}', name,
+                cases.append((kind, first_block + index, f'{pattern}-8-{groups}-8-rotate-{mode}', name,
                               pattern, 8, groups, 8, 'rotate', mode))
     return cases
 
@@ -725,7 +733,7 @@ def manifest(stage=None):
         paths.extend(tensor_sources)
     if stage in peer_controls:
         paths.append(f'../allocation-through-release/{peer_controls[stage][0]}/allocator.hpp')
-    if stage in ('tensorboundary','tensorpeers'):
+    if stage in cxlalloc_stages:
         paths.append('../allocation-through-release/cxlalloc/allocator.hpp')
     return source_digest(directory/name for name in paths)
 
@@ -771,7 +779,7 @@ def main():
         artifacts = [dependencies / 'objects' / (part + '.o') for part in control_objects[control]]
         headers = [dependencies / 'buddy_alloc.h'] if control == 'binary-buddy' else sorted((dependencies / 'lightning/inc').glob('*.h'))
         settings['control_sha256'] = source_digest([*headers, *artifacts])
-    if args.stage in ('tensorboundary','tensorpeers'):
+    if args.stage in cxlalloc_stages:
         settings['cxlalloc_header_sha256']=hashlib.sha256(cxlalloc_header.read_bytes()).hexdigest()
         settings['cxlalloc_library_sha256']=hashlib.sha256(cxlalloc_library.read_bytes()).hexdigest()
     if args.stage=='paired':settings['baseline_header']=baseline_digest

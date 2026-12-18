@@ -250,7 +250,7 @@ def inspect(folder):
     require(settings['allocator_header_sha256']==run.allocator_header_sha256)
     if stage in run.peer_controls:
         require(re.fullmatch('[a-f0-9]{64}',settings['control_sha256']))
-    if stage in ('tensorboundary','tensorpeers'):
+    if stage in run.cxlalloc_stages:
         for dependency in ('cxlalloc_header_sha256','cxlalloc_library_sha256'):
             require(re.fullmatch('[a-f0-9]{64}',settings[dependency]))
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
