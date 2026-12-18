@@ -30,10 +30,18 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
+peer_controls = {'tensorbuddy': ('binary-buddy', (64, 128)),
+                 'tensorlightning64': ('lightning', (64,)), 'tensorlightning128': ('lightning', (128,))}
+peer_models = ('slots64.matched', 'slots128.matched', 'slots256.matched', 'slots256.double',
+               'flat64.coarse', 'flat64.wide', 'summary64.matched', 'summary64.wide', 'summary64.coarse',
+               'trees1', 'trees64', 'sequential', 'cxlalloc')
+peer_stages = ('tensorpeers', *peer_controls)
 tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement',
-                 'tensorpressure', 'tensorgaps', 'tensorrecords', 'tensorboundary')
+                 'tensorpressure', 'tensorgaps', 'tensorrecords', 'tensorboundary', *peer_stages)
 tensor_kinds = ('tensor', 'tensorbudget', 'tensorgaps')
-cxlalloc = directory / '../../build/benchmark-dependencies/cxlalloc'
+dependencies = directory / '../../build/benchmark-dependencies'
+control_objects = {'binary-buddy': ['buddy'], 'lightning': ['allocator', 'log_disk', 'malloc', 'object_log']}
+cxlalloc = dependencies / 'cxlalloc'
 cxlalloc_header = cxlalloc / 'cxlalloc-static/include/cxlalloc.h'
 cxlalloc_library = cxlalloc / 'target/release/libcxlalloc_static.a'
 tensor_split_counts = {'unsplit': 0, 'onepair': 1, 'twopairs': 2}
@@ -115,7 +123,33 @@ def tensor_boundary_plan():
     return cases
 
 
+def tensor_peer_plan(stage):
+    generator = random.Random(62027)
+    studies = [('mixed', count) for count in (64, 128, 192, 224)]
+    studies += [(pattern, 192) for pattern in ('unsplit', 'split-24', 'split-48', 'split-96',
+                                               'split-144', 'onepair', 'twopairs')]
+    models = peer_models
+    if stage in peer_controls:
+        model, sizes = peer_controls[stage]
+        studies = [('mixed', count) for count in sizes]
+        models = (model,)
+    orders = {(pattern, groups, mode): generator.sample(models, len(models))
+              for pattern, groups in studies for mode in ('time', 'audit')}
+    cases = []
+    for index in range(len(peer_models)):
+        for pattern, groups, mode in generator.sample(list(orders), len(orders)):
+            names = orders[pattern, groups, mode]
+            for position in range(len(names)):
+                name = names[(position + index) % len(names)]
+                kind = 'tensorbudget' if '.' in name else 'tensor'
+                cases.append((kind, 1401 + index, f'{pattern}-8-{groups}-8-rotate-{mode}', name,
+                              pattern, 8, groups, 8, 'rotate', mode))
+    return cases
+
+
 def tensor_plan(stage):
+    if stage in peer_stages:
+        return tensor_peer_plan(stage)
     if stage == 'tensorboundary':
         return tensor_boundary_plan()
     if stage == 'tensorrecords':
@@ -221,6 +255,12 @@ def tensor_stream_bytes(pattern):
 def tensor_trace(pattern, groups, block):
     stream_bytes = tensor_stream_bytes(pattern)
     generator = random.Random(58022 + block)
+    partial = pattern.startswith('split-')
+    if partial:
+        per_worker = int(pattern.split('-')[1]) // 8
+        selector = random.Random(6202700 + block)
+        selected = {stream for rank in range(8)
+                    for stream in selector.sample(range(rank, groups, 8), groups // 8)[:per_worker]}
     controlled = pattern.startswith(('pinned-', 'rotating-'))
     if controlled:
         survival, order, fraction = pattern.split('-')
@@ -240,7 +280,7 @@ def tensor_trace(pattern, groups, block):
                     start = epoch - 1 if survival == 'rotating' else 0
                     if (index // width - start) % 4 >= replaced:
                         continue
-                if (pattern in ('mixed', 'constant') or pattern in tensor_split_counts) and index % 2 == 0 and (index // 2 + epoch) % 2:
+                if (partial or pattern in ('mixed', 'constant') or pattern in tensor_split_counts) and index % 2 == 0 and (index // 2 + epoch) % 2:
                     continue
                 if pattern in ('steady', 'shifted') and index // 16 % rounds != epoch - 1:
                     continue
@@ -253,6 +293,8 @@ def tensor_trace(pattern, groups, block):
                     sizes = [512 << 10] * 6 + [split << 19, (58 - split) << 19]
                 elif pattern.startswith('fixed-'):
                     sizes = [stream_bytes]
+                elif partial:
+                    sizes = tensor_group('onepair' if index in selected else 'unsplit', index, epoch, generator)
                 else:
                     sizes = tensor_group(pattern, index, epoch, generator)
                 if sum(sizes) != stream_bytes:
@@ -313,6 +355,11 @@ def build_tensor(name, temporary):
         flags += [f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}', f'-DBOX_FANOUT={width}']
         inputs.append(output.with_suffix('.o'))
         subprocess.run(['gcc', '-std=gnu11', *flags, '-c', 'records.c', '-o', inputs[0]], check=True, timeout=90)
+    elif name in control_objects:
+        adapter /= name
+        flags += ['-iquote', str(dependencies / 'lightning/inc' if name == 'lightning' else dependencies)]
+        inputs += [dependencies / 'objects' / (part + '.o') for part in control_objects[name]]
+        inputs += ['-lrt', '-ldl']
     elif name == 'cxlalloc':
         adapter /= name
         flags += ['-iquote', str(cxlalloc_header.parent)]
@@ -666,15 +713,21 @@ def execute(command,limit):
         output.seek(0)
         return status, list(csv.reader(output.read().decode().splitlines()))
 
+def source_digest(paths):
+    return hashlib.sha256(b''.join(hashlib.sha256(path.read_bytes()).digest() for path in paths)).hexdigest()
+
+
 def manifest(stage=None):
     paths=['run.py','accept.py','reclamation.c','regions.cpp','records.c','concurrent.c','placement.h','address.c','serialized.c',
            '../../include/nestedslotboxmalloc/nestedslotboxmalloc.h','../../../blockmalloc/include/blockmalloc/blockmalloc.h',
            '../../../blockmalloc/include/blockmalloc/lock.h']
     if stage in tensor_stages:
         paths.extend(tensor_sources)
-    if stage == 'tensorboundary':
+    if stage in peer_controls:
+        paths.append(f'../allocation-through-release/{peer_controls[stage][0]}/allocator.hpp')
+    if stage in ('tensorboundary','tensorpeers'):
         paths.append('../allocation-through-release/cxlalloc/allocator.hpp')
-    return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
+    return source_digest(directory/name for name in paths)
 
 def prepare_baseline(include,temporary):
     header=Path('nestedslotboxmalloc/nestedslotboxmalloc.h')
@@ -713,7 +766,12 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     groups,settings=preflight(16 if args.stage in ('tensor','tensorplacement') else 8)
     settings['manifest']=manifest(args.stage)
-    if args.stage=='tensorboundary':
+    if args.stage in peer_controls:
+        control = peer_controls[args.stage][0]
+        artifacts = [dependencies / 'objects' / (part + '.o') for part in control_objects[control]]
+        headers = [dependencies / 'buddy_alloc.h'] if control == 'binary-buddy' else sorted((dependencies / 'lightning/inc').glob('*.h'))
+        settings['control_sha256'] = source_digest([*headers, *artifacts])
+    if args.stage in ('tensorboundary','tensorpeers'):
         settings['cxlalloc_header_sha256']=hashlib.sha256(cxlalloc_header.read_bytes()).hexdigest()
         settings['cxlalloc_library_sha256']=hashlib.sha256(cxlalloc_library.read_bytes()).hexdigest()
     if args.stage=='paired':settings['baseline_header']=baseline_digest

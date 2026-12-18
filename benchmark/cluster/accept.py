@@ -121,6 +121,14 @@ def check_tensor(case, row, cache):
     return values
 
 
+def paired_measurements(modes, trials):
+    timing, audit = ({row['block']: row for row in modes[mode] if not row['failed_request']}
+                     for mode in ('time', 'audit'))
+    paired = len(timing.keys() & audit.keys())
+    rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing.values()) if paired == trials else 0
+    return paired, len(timing), len(audit), rate
+
+
 def pressure_report(samples):
     lines = ['## 同种子混合张量复验', '',
              '每组十个种子。两种模式独立执行，配对要求相同种子的计时和载荷校验均完成。'
@@ -129,12 +137,9 @@ def pressure_report(samples):
              '|---:|---|---:|---:|---:|---:|']
     entries = []
     for (_, _, target, _, _, name), modes in samples.items():
-        timing, audit = ({row['block']: row for row in modes[mode] if not row['failed_request']}
-                         for mode in ('time', 'audit'))
-        paired = len(timing.keys() & audit.keys())
-        rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing.values()) if paired == 10 else 0
+        paired, timed, audited, rate = paired_measurements(modes, 10)
         entries.append(((target, -paired, -rate, name),
-                        [target, name, f'{paired}/10', f'{len(timing)}/10', f'{len(audit)}/10', f'{rate:.3f}' if rate else '—']))
+                        [target, name, f'{paired}/10', f'{timed}/10', f'{audited}/10', f'{rate:.3f}' if rate else '—']))
     return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
 
 
@@ -176,7 +181,31 @@ def boundary_report(samples):
     return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
 
 
+def peer_report(samples):
+    trials = len(run.peer_models)
+    lines = ['## 同种子共享分配器对照', '',
+             '按满载拆分组数和目标占用递增，混合尺寸单列。组内按完整配对数、吞吐中位数降序。'
+             f'每对使用同一种子的计时和载荷校验，只有 {trials} 对全部完成才报告含同步等待的吞吐。'
+             '不同实现的管理区、对齐开销和扩展行为可能不同，Cxlalloc 的初始映射不代表容量上限。', '',
+             '|轨迹|目标 MiB|拆分组数 ↑|配置|完整配对 ↓|计时完成|校验完成|百万对每秒 ↓|',
+             '|---|---:|---:|---|---:|---:|---:|---:|']
+    entries = []
+    for (_, pattern, target, _, _, name), modes in samples.items():
+        paired, timed, audited, rate = paired_measurements(modes, trials)
+        split = -1
+        if pattern in run.tensor_split_counts:
+            split = target // 32 * run.tensor_split_counts[pattern]
+        if pattern.startswith('split-'):
+            split = int(pattern.split('-')[1])
+        entries.append(((split, target, -paired, -rate, name),
+                        [pattern, target, split if split >= 0 else '—', name, f'{paired}/{trials}',
+                         timed, audited, f'{rate:.3f}' if rate else '—']))
+    return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
+
+
 def tensor_report(samples, stage):
+    if stage in run.peer_stages:
+        return peer_report(samples)
     if stage == 'tensorgaps':
         return gap_report(samples)
     if stage == 'tensorboundary':
@@ -213,13 +242,15 @@ def tensor_report(samples, stage):
 def inspect(folder):
     require(not folder.is_symlink())
     settings=json.loads((folder/'environment.json').read_text())
-    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_header_sha256 blockmalloc_commit stage node start manifest boost_version baseline_header cxlalloc_header_sha256 cxlalloc_library_sha256'.split()))
+    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_header_sha256 blockmalloc_commit stage node start manifest boost_version baseline_header cxlalloc_header_sha256 cxlalloc_library_sha256 control_sha256'.split()))
     stage=settings['stage']
     require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.tensor_stages,*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest(stage))
     require(settings['allocator_header_sha256']==run.allocator_header_sha256)
-    if stage=='tensorboundary':
+    if stage in run.peer_controls:
+        require(re.fullmatch('[a-f0-9]{64}',settings['control_sha256']))
+    if stage in ('tensorboundary','tensorpeers'):
         for dependency in ('cxlalloc_header_sha256','cxlalloc_library_sha256'):
             require(re.fullmatch('[a-f0-9]{64}',settings[dependency]))
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
