@@ -18,6 +18,7 @@ from uuid import uuid4
 
 directory = Path(__file__).resolve().parent
 allocator_header_sha256=hashlib.sha256((directory/'../../include/nestedslotboxmalloc/nestedslotboxmalloc.h').read_bytes()).hexdigest()
+blockmalloc_commit='13dea18bdfa46e8e6c04d55e8255f8c2256bb70e'
 baseline_digest='005374d8c77013a70f5d838184fc0ef9cc1be1a4d4470dc3ae0c4c4e5da18758'
 widths = (16, 32, 64, 128, 256, 512, 1024)
 columns = {
@@ -611,7 +612,7 @@ def preflight(workers=8):
             'cpu_quota':quota/period if quota!=-1 else None,'allowed_count':len(allowed),'representative_processors':len(processors),
             'memory_limit_bytes':memory,'compiler':subprocess.check_output(['gcc','-dumpfullversion','-dumpversion'],text=True).strip(),
             'record_index_bits':32,'allocator_header_sha256':allocator_header_sha256,
-            'blockmalloc_commit':'781d8ce8b378bc73c83332b0e9c89ea77a2581a0'}
+            'blockmalloc_commit':blockmalloc_commit}
 
 def experimental_header(temporary,policy,counted):
     source=(directory/'../../include/nestedslotboxmalloc/nestedslotboxmalloc.h').read_text()

@@ -684,7 +684,7 @@ static void check_node_pools(void) {
         }
         nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
         blocks_meta_t *pool = &head->node_pool;
-        if (pool->sizeof_block_head != cases[test].header_width ||
+        if (pool->lock_mode != BLOCKMALLOC_CALLER_LOCK || pool->sizeof_block_head != cases[test].header_width ||
             pool->block_size != sizeof(nestedslotboxmalloc_node) || pool->used_blocks != 1 ||
             (uintptr_t)context.nodes % _Alignof(nestedslotboxmalloc_node) ||
             (uint8_t *)(context.nodes + pool->capacity) != (uint8_t *)head + bytes ||
@@ -698,7 +698,9 @@ static void check_node_pools(void) {
 static void check_leaf_pages(void) {
     const size_t bytes = nestedslotboxmalloc_metadata_size(3 * (sizeof(nestedslotboxmalloc_node) + 8));
     nestedslotboxmalloc_head *head = calloc(1, bytes);
-    memcpy(head, "nestedslotbox:leaves", sizeof("nestedslotbox:leaves"));
+    head->slots_per_node = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+    memcpy(head->signature, sizeof(nestedslotboxmalloc_record_index) == 4 ? "nestedslotbox:pack4" : "nestedslotbox:pack8",
+           sizeof(head->signature));
     if (nestedslotboxmalloc_initialize(head, bytes, 32768, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != -1 ||
         nestedslotboxmalloc_allocate(head, 8) != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE) abort();
     memset(head->signature, 0, sizeof(head->signature));

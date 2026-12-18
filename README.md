@@ -136,7 +136,7 @@ See [metadata, locking and reuse](doc/README.md#how-the-head-stores-leaves) for 
 
 ## Use the allocator
 
-Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both [blockmalloc](https://github.com/array2d/blockmalloc) headers, `blockmalloc.h` and `lock.h`. From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
+Both builds require C11, lock-free shared 64-bit atomics, POSIX threads and both [blockmalloc 0.2.2](https://github.com/array2d/blockmalloc/tree/v0.2.2) headers, `blockmalloc.h` and `lock.h`. From the repository root, use `jq` and the authenticated GitHub command-line tool (`gh`) to fetch the version pinned in [deps.json](deps.json).
 
 ```sh
 ./ci/deps.sh
@@ -224,6 +224,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, both policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
+[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, all four placement policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
-**Migration.** Rebuild all callers and the library together. Version 0.2.1 uses shared library ABI 2. The initializer now requires five arguments, including the layout and placement policy. Recompile header-only clients and relink shared library clients against the new version. Create a fresh Head with the new library. The 32-bit and 64-bit record indices use `nestedslotbox:pack4` and `nestedslotbox:pack8` respectively. To migrate live data, stop writers, read the original arena with the old build, copy the objects into the new arena and update published offsets before switching users.
+**Migration.** Rebuild all callers and the library together. Nested Slot Boxes uses shared library ABI 2. The initializer now requires five arguments, including the layout and placement policy. Recompile header-only clients and relink shared library clients against the new version. Create a fresh Head with the new library. Heads created with blockmalloc 0.2.1 lack a defined pool lock mode and cannot be reused. The 32-bit and 64-bit record indices use `nestedslotbox:lock4` and `nestedslotbox:lock8` respectively. To migrate live data, stop writers, read the original arena with the old build, copy the objects into the new arena and update published offsets before switching users.

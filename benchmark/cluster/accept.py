@@ -304,7 +304,7 @@ def inspect(folder):
         for dependency in ('cxlalloc_header_sha256','cxlalloc_library_sha256'):
             require(re.fullmatch('[a-f0-9]{64}',settings[dependency]))
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
-    require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
+    require(settings['blockmalloc_commit']==run.blockmalloc_commit)
     processors=16 if stage in ('tensor',*run.placement_stages) else 8
     require(settings['cpu_quota'] is None or settings['cpu_quota']>=processors)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)

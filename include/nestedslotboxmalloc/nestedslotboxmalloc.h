@@ -91,7 +91,7 @@ size_t nestedslotboxmalloc_metadata_size(size_t node_pool_size);
 
 typedef NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE nestedslotboxmalloc_record_index;
 #define NESTEDSLOTBOXMALLOC_SIGNATURE _Generic((nestedslotboxmalloc_record_index)0, \
-    int32_t: "nestedslotbox:pack4", int64_t: "nestedslotbox:pack8")
+    int32_t: "nestedslotbox:lock4", int64_t: "nestedslotbox:lock8")
 
 #if NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE == 16
 typedef uint16_t nestedslotboxmalloc_word;
@@ -747,7 +747,8 @@ int nestedslotboxmalloc_initialize(void *memory, size_t memory_size, size_t body
     if (memcmp(head->signature, (uint8_t[sizeof(head->signature)]){0}, sizeof(head->signature))) return -1;
     size_t pool_size = (head_size - sizeof(*head)) & ~(size_t)7;
     blocks_meta_t node_pool;
-    if (blocks_init(&node_pool, pool_size, sizeof(nestedslotboxmalloc_node)) != 0 ||
+    if (blocks_init_with_lock(&node_pool, pool_size, sizeof(nestedslotboxmalloc_node),
+                              BLOCKMALLOC_CALLER_LOCK) != 0 ||
         !node_pool.capacity || node_pool.capacity > (UINT64_C(1) << (NESTEDSLOTBOXMALLOC_INDEX_BYTES * CHAR_BIT - 1))) return -1;
 
     memset(head, 0, sizeof(*head));
