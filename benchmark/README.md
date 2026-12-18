@@ -175,7 +175,23 @@ The mixed history uses fresh seeds. Three additional histories keep the same str
 | onepair | 1 | 2 | 1 |
 | twopairs | 2 | 4 | 2 |
 
-For an 8 GiB usable pool, $g$ streams and $p$ split triples per stream, a full refill requires at least $1+\lceil g/4\rceil+pg$ records. The root reserves the excess span. Each 128 MiB box holds at most four streams by volume, and the smaller objects jointly need at least $pg$ children. The matched Head holds 427 records. With two splits, 189 streams already need 427 and 190 need 429. The test also includes both 50% and 75% demand and a 238-stream mixed control. A passing bound does not imply a placement history will succeed.
+For an 8 GiB usable pool, $g$ streams and $p$ split triples per stream, a full refill requires at least $1+\lceil g/4\rceil+pg$ records. The root reserves the excess span. Each 128 MiB box holds at most four streams by volume, and the smaller objects jointly need at least $pg$ children. The matched Head has 659,456 bytes. Its 4,240-byte prefix leaves 655,216 bytes, enough for 426 records of 1,538 bytes. With two splits, the lower bound rises from 424 at 188 streams to 427 at 189 streams. The test also includes both 50% and 75% demand and a 238-stream mixed control. A passing bound does not imply a placement history will succeed.
+
+### Separating fragmentation, record capacity and object size
+
+Run the following stages separately from `benchmark/cluster`, using `python3 -B run.py STAGE A` on the first host and `B` on the second. Each stage uses eight processes and rotates ownership. Allocation refusals count as observations. An interrupted run provides diagnostic data only.
+
+| Stage in execution order | Trials per host | Question |
+|---|---:|---|
+| `tensorgaps` | 240 | Can the rejected object fit in a single box after all workers stop? |
+| `tensorrecords` | 1,120 | How early does the record pool fill relative to the necessary bound? |
+| `tensorboundary` | 144 | How does moving eight bytes either side of 512 KiB change throughput? |
+
+The first stage replays ten mixed histories in both timing and audit modes at each of twelve loads. The 256-slot layout has 64 usable boxes of 128 MiB each. Every request in these histories uses 512 KiB slots. On failure, `live_offsets` stores the lowest failing worker number followed by live object identifiers and Body-relative offsets. The checker reconstructs each worker's completed prefix and measures free runs separately inside each box before one quiet retry. Other workers may have made progress since the first refusal. This snapshot describes the stopped state only.
+
+The second stage varies the two-split workload from 128 to 192 streams, testing every integer from 160 through 168 and both sides of 189. At 192 streams it also tests zero and one split. The four configurations use 256 slots with the original or doubled Head, 128 slots with the original Head, and a 64-partition flat bitmap with 512 KiB units. The report retains all refusals and shows throughput only after one successful audit and ten complete timing runs.
+
+The final stage requires the Cxlalloc header and static library built by `benchmark/prepare.sh`. It rotates the order of three allocators within each three-trial block. All three receive 1,024 streams over four allocation and release cycles at 524,280, 524,288 and 524,296 bytes. Each cell has 15 timing trials and one independent payload audit. The median counts 4,096 completed pairs per trial including synchronization. The audit checks all bytes up to 512 KiB and samples three positions above it. The 8 GiB Cxlalloc argument sets its initial mapping, so this comparison measures time and cannot establish equal capacity.
 
 ### Eight workers with handoff
 

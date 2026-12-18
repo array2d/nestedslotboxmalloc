@@ -30,7 +30,12 @@ columns = {
 scales={'scale':(8,64,512),'extent':(1024,1536,1792)}
 columns['pages']=columns['regions']+' body_bytes budget_bytes span_bytes resident_bytes container_available_bytes system_available_bytes'
 patterns = [('stable',0,0),('rotation',0,1),('variable',2,1),('boundary',1,1),('fixed',3,0)]
-tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement', 'tensorpressure')
+tensor_stages = ('tensor', 'tensorlarge', 'tensorbudget', 'tensorlevels', 'tensorplacement',
+                 'tensorpressure', 'tensorgaps', 'tensorrecords', 'tensorboundary')
+tensor_kinds = ('tensor', 'tensorbudget', 'tensorgaps')
+cxlalloc = directory / '../../build/benchmark-dependencies/cxlalloc'
+cxlalloc_header = cxlalloc / 'cxlalloc-static/include/cxlalloc.h'
+cxlalloc_library = cxlalloc / 'target/release/libcxlalloc_static.a'
 tensor_split_counts = {'unsplit': 0, 'onepair': 1, 'twopairs': 2}
 tensor_matched = ['slots64.matched', 'slots128.matched', 'slots256.matched',
                   'summary64.matched', 'summary64.wide', 'summary64.coarse']
@@ -38,6 +43,7 @@ columns['tensor'] = ('workers body_mebibytes live_bytes objects phases trace_dig
                      'replaced_bytes reused_bytes quiet_retry elapsed_nanoseconds wall_nanoseconds '
                      'released failed_request allocation_percentile_99 release_percentile_99')
 columns['tensorbudget'] = columns['tensor'].replace('completed_phases', 'metadata_bytes record_bytes record_capacity peak_records final_records completed_phases')
+columns['tensorgaps'] = columns['tensorbudget'].replace('metadata_bytes', 'live_offsets metadata_bytes')
 tensor_sources = ('../dynamic-tensor/main.cpp', '../common/workload.hpp', '../common/shared-memory.hpp',
                   '../common/boost-interprocess.hpp', '../fanout-selection/flat-bitmap/allocator.hpp',
                   '../allocation-through-release/nestedslotboxmalloc/allocator.hpp',
@@ -88,16 +94,50 @@ def tensor_placement_plan():
     return result
 
 
+def tensor_boundary_plan():
+    generator = random.Random(5801601)
+    models = ['slots256.matched', 'cxlalloc', 'flat64.coarse']
+    sizes = [524280, 524288, 524296]
+    orders = {}
+    cases = []
+    for trial in range(16):
+        mode = 'time' if trial < 15 else 'audit'
+        generator.shuffle(sizes)
+        for size in sizes:
+            pattern = f'fixed-{size}'
+            if trial % 3 == 0:
+                orders[size] = generator.sample(models, 3)
+            for position in range(3):
+                name = orders[size][(trial + position) % 3]
+                kind = 'tensor' if name == 'cxlalloc' else 'tensorbudget'
+                cases.append((kind, trial, f'{pattern}-8-1024-8-rotate-{mode}', name,
+                              pattern, 8, 1024, 8, 'rotate', mode))
+    return cases
+
+
 def tensor_plan(stage):
-    if stage == 'tensorpressure':
+    if stage == 'tensorboundary':
+        return tensor_boundary_plan()
+    if stage == 'tensorrecords':
+        models = ['slots256.matched', 'slots256.double', 'slots128.matched', 'flat64.coarse']
+        studies = [(8, 'twopairs', groups, models, []) for groups in (128, 144, *range(160, 169), 176, 180, 184, 188, 189, 190, 192)]
+        studies += [(8, pattern, 192, models, []) for pattern in ('unsplit', 'onepair')]
+        return tensor_budget_plan(studies, 58027, 200, range(201, 211))
+    if stage in ('tensorpressure', 'tensorgaps'):
         generator = random.Random(5801501)
+        targets = (192, 224, 240, 248)
         models = ['slots256.matched', 'flat64.coarse', 'summary64.matched', 'summary64.wide']
+        kind = 'tensorbudget'
+        if stage == 'tensorgaps':
+            targets = (192, 224, 232, 236, *range(238, 253, 2))
+            models = ['slots256.matched.gaps']
+            kind = 'tensorgaps'
         cases = []
         for block in (*range(1301, 1309), 1325, 1326):
-            for groups in generator.sample((192, 224, 240, 248), 4):
+            for groups in generator.sample(targets, len(targets)):
                 for mode in generator.sample(('time', 'audit'), 2):
                     for name in generator.sample(models, len(models)):
-                        cases.append(('tensorbudget', block, f'mixed-8-{groups}-8-rotate-{mode}',
+                        cases.append((kind, block, f'mixed-8-{groups}-8-rotate-{mode}',
                                       name, 'mixed', 8, groups, 8, 'rotate', mode))
         return cases
     if stage == 'tensorplacement':
@@ -174,7 +214,12 @@ def tensor_group(pattern, index, epoch, generator):
     return sizes
 
 
+def tensor_stream_bytes(pattern):
+    return int(pattern.split('-')[1]) if pattern.startswith('fixed-') else 32 << 20
+
+
 def tensor_trace(pattern, groups, block):
+    stream_bytes = tensor_stream_bytes(pattern)
     generator = random.Random(58022 + block)
     controlled = pattern.startswith(('pinned-', 'rotating-'))
     if controlled:
@@ -185,7 +230,7 @@ def tensor_trace(pattern, groups, block):
         splits = [generator.randint(1, 57) for _ in range(width)]
     live = {}
     objects = 0
-    rounds = 8 if groups < 4096 else 4
+    rounds = 3 if pattern.startswith('fixed-') else 8 if groups < 4096 else 4
     phases = 2 * rounds + 2
     lines = [[] for _ in range(phases)]
     for epoch in range(rounds + 2):
@@ -206,10 +251,12 @@ def tensor_trace(pattern, groups, block):
                 if controlled:
                     split = splits[index % width]
                     sizes = [512 << 10] * 6 + [split << 19, (58 - split) << 19]
+                elif pattern.startswith('fixed-'):
+                    sizes = [stream_bytes]
                 else:
                     sizes = tensor_group(pattern, index, epoch, generator)
-                if sum(sizes) != 32 << 20:
-                    raise ValueError('tensor group must contain exactly 32 MiB')
+                if sum(sizes) != stream_bytes:
+                    raise ValueError('unexpected tensor group size')
                 live[index] = []
                 for size in sizes:
                     objects += 1
@@ -235,7 +282,7 @@ def tensor_input(case, temporary):
         trace.write_bytes(contents)
     with trace.open('rb') as source:
         phases, objects = map(int, source.readline().split())
-    metadata = [workers, size * 1024, groups << 25, objects, phases, hashlib.sha256(trace.read_bytes()).hexdigest()]
+    metadata = [workers, size * 1024, groups * tensor_stream_bytes(pattern), objects, phases, hashlib.sha256(trace.read_bytes()).hexdigest()]
     return [workers, 1, size * 1024, mode, trace, assignment], metadata
 
 
@@ -249,6 +296,8 @@ def build_tensor(name, temporary):
     adapter = Path('../allocation-through-release')
     name, _, budget = name.partition('.')
     budget, _, placement = budget.partition('.')
+    if placement == 'gaps':
+        flags.append('-DTENSOR_GAPS')
     if placement in ('recent', 'spread'):
         experimental_header(temporary, placement, False)
         flags.insert(0, '-I' + str(temporary))
@@ -264,6 +313,10 @@ def build_tensor(name, temporary):
         flags += [f'-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE={width}', f'-DBOX_FANOUT={width}']
         inputs.append(output.with_suffix('.o'))
         subprocess.run(['gcc', '-std=gnu11', *flags, '-c', 'records.c', '-o', inputs[0]], check=True, timeout=90)
+    elif name == 'cxlalloc':
+        adapter /= name
+        flags += ['-iquote', str(cxlalloc_header.parent)]
+        inputs += [cxlalloc_library, '-lrt', '-ldl']
     elif name.startswith('trees'):
         adapter /= 'boost-tree-best-fit'
         flags.append('-DTREE_REGIONS=' + name[5:])
@@ -564,7 +617,7 @@ def experimental_header(temporary,policy,counted):
 
 def build(case, temporary):
     kind,_,workload,width=case[:4]
-    if kind in ('tensor','tensorbudget'):return build_tensor(width, temporary)
+    if kind in tensor_kinds:return build_tensor(width, temporary)
     if kind=='pages':kind='regions'
     policy=''
     counted=workload.endswith('-counts')
@@ -619,6 +672,8 @@ def manifest(stage=None):
            '../../../blockmalloc/include/blockmalloc/lock.h']
     if stage in tensor_stages:
         paths.extend(tensor_sources)
+    if stage == 'tensorboundary':
+        paths.append('../allocation-through-release/cxlalloc/allocator.hpp')
     return hashlib.sha256(b''.join(hashlib.sha256((directory/name).read_bytes()).digest() for name in paths)).hexdigest()
 
 def prepare_baseline(include,temporary):
@@ -658,6 +713,9 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     groups,settings=preflight(16 if args.stage in ('tensor','tensorplacement') else 8)
     settings['manifest']=manifest(args.stage)
+    if args.stage=='tensorboundary':
+        settings['cxlalloc_header_sha256']=hashlib.sha256(cxlalloc_header.read_bytes()).hexdigest()
+        settings['cxlalloc_library_sha256']=hashlib.sha256(cxlalloc_library.read_bytes()).hexdigest()
     if args.stage=='paired':settings['baseline_header']=baseline_digest
     if args.stage=='preflight':
         cores=set()
@@ -695,7 +753,7 @@ def main():
             kind,block,workload,configuration=case[:4]
             executable=build(case,Path(temporary))
             parameters=case[4:]
-            if kind in ('tensor','tensorbudget'):
+            if kind in tensor_kinds:
                 parameters,metadata=tensor_input(case,Path(temporary))
                 if min(available_memory(groups['memory']))<memory_required(metadata[1]):
                     print('insufficient memory for next tensor history',flush=True)
@@ -710,7 +768,7 @@ def main():
             started=time.monotonic()
             before=counters(groups)
             status,rows=execute([executable,*map(str,parameters)],max(1,min(2400 if kind=='pages' else 150,deadline-started)))
-            if kind in ('tensor','tensorbudget'):rows=[[*metadata,*row] for row in rows]
+            if kind in tensor_kinds:rows=[[*metadata,*row] for row in rows]
             if kind=='pages':
                 if status=='success' and len(rows)%2:raise ValueError('partial page observation')
                 rows=page_rows(rows,available)
@@ -728,7 +786,7 @@ def main():
             recorded=index
             log.flush()
             print(index,status,elapsed,'ms',flush=True)
-            if changes[-1] or status!='success' or (kind in ('pages','tensor','tensorbudget') and changes[-2]):break
+            if changes[-1] or status!='success' or (kind in ('pages',*tensor_kinds) and changes[-2]):break
     print('results',target,flush=True)
     if not recorded:raise RuntimeError('no trial started')
     subprocess.run([sys.executable,'accept.py',target],check=True)

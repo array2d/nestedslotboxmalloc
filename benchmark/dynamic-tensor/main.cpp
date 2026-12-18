@@ -97,6 +97,11 @@ int main(int count, char **arguments) {
     };
     auto *budget = reinterpret_cast<Budget *>(control_memory(sizeof(Budget)));
 #endif
+#ifdef TENSOR_GAPS
+    constexpr bool retry_failure = true;
+#else
+    bool retry_failure = audit;
+#endif
     auto work = [&](Allocator &pool, Participants &participants, unsigned, unsigned rank) {
         auto &barrier = participants.stages[0];
         auto &sample = samples[rank];
@@ -153,7 +158,7 @@ int main(int count, char **arguments) {
 #endif
                 barrier.wait();
                 if (*stop) {
-                    if (audit) {
+                    if (retry_failure) {
                         if (rank == retry[0]) {
                             auto position = allocate(pool, sample.failure);
                             if (position != UINT64_MAX) {
@@ -222,13 +227,24 @@ int main(int count, char **arguments) {
                         std::abort();
                 if ((step + 1) % phases == 0 && !intervals.empty()) std::abort();
             }
+#ifdef TENSOR_GAPS
+            if (failed) {
+                std::printf("%u", retry[0]);
+                for (unsigned index = 0; index < objects; ++index)
+                    if (lengths[index]) std::printf(" %u:%lu", index + 1, offsets[index]);
+                std::printf(",");
+            }
+#endif
             *stop = failed != 0;
             barrier.wait();
-            if (failed && audit) barrier.wait();
+            if (failed && retry_failure) barrier.wait();
             if (failed) break;
         }
         for (unsigned rank = 0; rank < workers; ++rank) released += samples[rank].released;
         if (!failed && released != operations) std::abort();
+#ifdef TENSOR_GAPS
+        if (!failed) std::printf("-,");
+#endif
 #ifdef TENSOR_BUDGET
         std::printf("%zu,%zu,%zu,%zu,%zu,", budget->bytes, budget->records, budget->capacity, budget->peak, budget->current);
 #endif
