@@ -628,8 +628,9 @@ def experimental_header(temporary,policy,counted):
         source = source[:start] + '        ' + update + '\n' + source[end:]
     if policy == 'groupedlatest':
         change('if (starts[group] > offset) starts[group] = offset;', 'starts[group] = offset;')
-    if policy=='spread':
-        change('head->placement = placement;', 'head->placement = NESTEDSLOTBOXMALLOC_SPREAD;')
+    if policy in ('spread', 'first-fit', 'sibling-best-fit'):
+        placement = policy.upper().replace('-', '_')
+        change('head->placement = placement;', f'head->placement = NESTEDSLOTBOXMALLOC_{placement};')
     if policy=='reclamation':
         anchor='    unsigned attempt = 0;\n    while (!blockmalloc_mutex_try_lock'
         change(anchor,'    group = actor;\n'+anchor)

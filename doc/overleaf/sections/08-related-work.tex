@@ -27,6 +27,8 @@ Process heaps & Threads sharing one process & The thread controls in Table~\ref{
 \end{tabular}
 \end{table*}
 
+The floor count in Equation~\eqref{equation:runreserve} is an instance of a familiar packing bound. A nonnegative superadditive weight for each size bounds the total weight that fits in a bin~\cite{dualfeasible}. Here each surviving interval fixes a boundary, so bin capacities differ and change with the prefix. Our use of the bound is to follow those changes for one target and compare the first detectable deficit with both the loss of feasibility and the eventual refusal.
+
 \paragraph{Placement and ownership.}
 Wilson et al.\ distinguish allocation policy from the mechanisms used to implement it and question the use of random lifetimes to stand in for applications~\cite{wilson}. That distinction motivates our paired histories. We change which objects survive while keeping their count fixed, or change the order of requests while preserving the size histogram. These interventions expose particular costs of a policy without assuming that a random sample describes a service.
 

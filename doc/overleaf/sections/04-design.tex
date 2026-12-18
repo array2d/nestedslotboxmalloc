@@ -191,6 +191,13 @@ A_k &= \max\left\{\left\lceil\frac{P_k}{N}\right\rceil,
 \end{equation}
 Each child occupies a parent slot, giving the first bound by induction. Two objects larger than half a box cannot share it. Neither can such an object and a half-box object. Each remaining box holds at most two halves, proving the second bound. If $A_{K_N}>1$, no placement works, even with arbitrary rearrangement. This test accounts for the Body. The Head imposes a second constraint.
 
+The same thresholds used for a fixed layout can strengthen this static screen. At each level include in the maximum for $A_k$, for each $1\le q\le N$, the term
+\[
+ \left\lceil\frac{\lfloor 1/q\rfloor A_{k-1}+
+    \sum_m\lfloor m/q\rfloor h_{k,m}}{\lfloor N/q\rfloor}\right\rceil .
+\]
+Each child takes one slot. Each box supplies at most $\lfloor N/q\rfloor$ disjoint units of length $q$. For instance, five 22-slot objects pass the volume and half-box tests for two 64-slot boxes. At $q=22$ each box supplies only two units, so three boxes are necessary.
+
 \begin{proposition}[Records needed by a live set]\label{proposition:records}
 For a nonempty live set at depth $K\ge 2$, let $A_k$ be the bounds in Equation~\eqref{equation:packing}. With $[z]_+=\max(0,z)$, the required record count $P$ satisfies
 \begin{equation}\label{equation:recordbound}
@@ -247,6 +254,8 @@ A group owns no slots. A stale position can lengthen a search, but it cannot aut
 First fit starts at child zero and takes the highest fitting address in the first suitable box. Sibling best fit follows the same tree order until it reaches a parent of target boxes. Among that parent's open children it prefers the shortest sufficient run, breaking ties by lower child index and then higher address. An exact fit ends the comparison. For two sufficient runs $x\le y$ and a request $s$, taking from $x$ leaves a largest run of $y$ in the pair, whereas taking from $y$ leaves $\max(x,y-s)$. Preserving the largest run helps a single long successor but can hurt a pair of medium requests, as in the four-and-five example.
 
 The scan protects one child at a time and retains only its index and the best length seen. It republishes the chosen offset and rechecks the open mask before using the child. The allocator selects the run again under the box lock. If the candidate is no longer usable, the ordinary circular search continues. Ranking siblings requires no new metadata and can inspect all their bitmap words. The ranking is local to one parent and can change under contention.
+
+In the later Core i9 comparison we reuse one byte per child to bound its longest run. We round the request and the bound up to the same slot groups. When comparing siblings at the target level, a smaller bound lets us skip a child. We tighten the bound under lock only for a box with no descendants. A release or a new descendant can invalidate that estimate, so the allocator then permits a full search.
 
 \subsection{Selecting a run}
 

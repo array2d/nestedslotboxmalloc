@@ -36,6 +36,14 @@ For each stream fill, Unsplit draws two integers from 1 through 7 and discards b
 
 Each row identifies one history. Blank phase means completion. Phase 0 is the initial fill and phase 2k is refill k. For a rejected batch, `prefix` is the first count of successful placements with a negative margin, `lead` counts further successes, and `reserve` and `demand` are the two sums at the smallest witnessing threshold. The space-separated `losses` list gives one-based placement numbers, repeated once per unit lost. Add the losses through `prefix` to `reserve - demand` to recover the initial margin. Subtract all losses in order for the curve. `excess_slots` is the constant one-slot margin. The final three fields split the triggering hole into the left remainder, placement and right remainder.
 
+#### Checking the last feasible placement
+
+Run `python3 -B benchmark/dynamic-tensor/run.py projection` for both release-first and stream-by-stream schedules. Each failing row contains the survivor intervals at the refill target, all successful placements in order and the complete request list including the refused and unexecuted suffix. The intervals use zero-based start slots and lengths. Mark survivors and the first k placements, split the unmarked runs at multiples of 256, then compare supply with requests after k. Pending releases are erased from this projection. A refusal with a blank prefix means no deficit was detected for that endpoint. Interleaving exposed only 3 deficits in 227 refusals, compared with 163 in 163 when all releases came first.
+
+With OR-Tools 9.15.6755 installed, pipe that output to `python3 -B benchmark/dynamic-tensor/run.py capacity-proof`. For each release-first refusal the driver fixes the first `prefix - 1` placements. It returns either the object sizes packed in each hole in address order or integer size weights. For a packing, check the multiset and every sum against its hole. For weights, compute the maximum weight that fits in each hole by unbounded integer knapsack. If the sum of those maxima is less than total requested weight, the suffix cannot fit. All 163 cases resolved, with 61 feasible and 102 already impossible.
+
+For each of the 61 feasible prefixes, `shortest` and `recent` give two alternative hole lengths. The corresponding numeric keys hold proofs for the remaining requests after taking the current object at one end of that hole. The second choice minimizes the loss of run capacity weighted by the preceding 256 request sizes. The policies differ on seven choices. At 232 streams, block 1606, Grouped, preserving feasibility requires choosing the 256-slot hole over the 135-slot alternative. At 248 streams, block 1608, one offset, the 52-slot hole preserves feasibility while the weighted choice of 55 loses it. Both rules preserve 60 of 61. This is a single-choice experiment on selected prefixes. The allocator does not maintain a histogram.
+
 Use `python3 run.py tensorpressure A` for paired payload checks on the same input. Four shared allocators replay ten seeds at each of 75%, 87.5%, 93.75% and 96.875% requested occupancy in 8 GiB. Each seed runs once for timing and once with payload checks, giving 320 invocations per host. The report counts a pair only when both runs finish. It reports throughput only for ten complete pairs. The trace fixes the requests and their worker assignments. The operating system can interleave them differently in each run.
 
 ### Comparing placement in one executable
@@ -84,6 +92,21 @@ To isolate the change, build `slots256.matched` separately at each revision with
 | 1 | 248 | 2.20 | 2.59 | 1.19× | 22 |
 | 8 | 192 | 3.06 | 3.79 | 1.27× | 18 |
 | 8 | 248 | 2.68 | 3.65 | 1.28× | 21 |
+
+### Searching across parents
+
+Run `python3 -B benchmark/dynamic-tensor/run.py parent-comparison` on Linux with blockmalloc 0.2.2 and eight available cores. The archived Core i9-9900KF runs use the allocator at `e682a2b`, GCC 11.4, 256 slots and Mixed blocks 3601–3612. Timing, payload checks and latency use separate runs with rotating process assignments. Each policy starts four times per configuration and mode. The 8 and 64 GiB usable ranges have 64 and 512 target boxes under one and two parents. They use 659,456 and 5,246,976 metadata bytes. Both depth and stream count grow with capacity.
+
+Filter `benchmark/results.csv` for `tensor-parents`. Count a block only when both time and audit finish. All denominators are twelve. Within each usable size the rows are ordered by descending throughput at 75% requested occupancy. Rates are medians of releases per wall second, including barriers. The last column comes from independent serial replays with `parent-counts`, counting entries to child inspection after the reservation and dividing by the number of allocations per block before taking the median.
+
+| GiB ↑ | Policy | Pairs at 75% | Pairs at 93.75% | Pairs at 96.875% | Million pairs/s at 75% ↓ | Checks per allocation at 75% |
+|---:|---|---:|---:|---:|---:|---:|
+| 8 | Grouped | 12 | 8 | 0 | 4.81 | 1.80 |
+| 8 | Sibling best fit | 12 | 12 | 12 | 2.90 | 24.84 |
+| 8 | First fit | 12 | 12 | 0 | 2.41 | 23.81 |
+| 64 | Grouped | 12 | 12 | 0 | 6.15 | 4.11 |
+| 64 | Sibling best fit | 12 | 12 | 12 | 1.51 | 100.21 |
+| 64 | First fit | 12 | 12 | 1 | 0.52 | 194.77 |
 
 ### A constant number of bytes with changing tensor shapes
 

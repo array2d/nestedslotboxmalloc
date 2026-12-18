@@ -1,7 +1,7 @@
 \section{Limitations}\label{section:limitations}
 
 \paragraph{Knowing the target.}
-The margin requires future lifetimes and sizes. The serial experiment tests the special case of a refill without intervening releases. It measures how early a deficit appears for one order. A nonnegative margin cannot certify completion. The concurrent runs lack a serial record of commitments, so we cannot infer when their first deficit arose or attribute a completion gain to a specific placement.
+The margin requires future lifetimes and sizes. The long leads concern release-first refills. With interleaved releases, using the same endpoint hid most refusals. We did not search for better targets or test these leads on application traces. A nonnegative margin cannot certify completion. The concurrent runs lack a serial record of commitments, so we cannot infer when their first deficit arose or attribute a completion gain to a specific placement.
 
 \paragraph{What transfers to a new workload.}
 A developer must choose a fanout when building the allocator. Our experiments offer a way to rule out some choices for a known live set, but even the order of requests in that set can reverse the performance ranking. The direct-path measurements keep one hole hot and omit competition, searches across boxes and record turnover. Their fitted slopes include effects of generated code and memory layout. They therefore have limited power to predict the cost of a concurrent search.

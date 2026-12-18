@@ -370,3 +370,23 @@ For random 4,096-byte requests the median first write took 380.40~ns per replace
 \paragraph{Repeating the experiment on a second machine.}
 
 Mixed random median $U_8$ stayed at 14.50~MiB for boxes and 44.03~MiB for Cxlalloc on both hosts. On the Apple M4 the paired time saving was $-1.86\%$ (ranks 10 and 23 at $-6.39\%$ and $4.07\%$). Only footprint order persisted.
+
+\section{Checking individual placements}\label{section:certificates}
+
+\paragraph{Verifying a refusal.}
+For a feasible packing we check that every request appears once and each hole contains at most its length in slots. To prove impossibility, assign a nonnegative integer weight $w_s$ to each pending size $s$. Starting with $F(0)=0$, compute
+\[
+ F(h)=\max\bigl(\{F(h-1)\}\cup
+   \{F(h-s)+w_s:s\le h\}\bigr).
+\]
+Allowing unlimited copies gives an upper bound on the weight any hole of length $h$ can hold. If the sum of these bounds falls below the requested weight, no packing exists. We tried shortest sufficient holes in request order and decreasing size order, then searched for separating weights by linear programming. For remaining cases an integer flow from residual length $h$ to $h-s$ assigns requests to holes. We checked the resulting lists or integer inequalities independently.
+
+In Figure~\ref{figure:margin} the 239 holes after allocation 285 must hold 273 requests. Assign weights $0,2,3,6,7,8,9,10,11,12$ on successive size ranges starting at $1,27,28,33,41,42,45,46,47,48$. The holes can carry at most 987 against 998 required. The weights were chosen after observing the batch.
+
+\paragraph{Can recent sizes guide a single choice?}
+For the 61 feasible prefixes in Section~\ref{section:marginresults}, replace only the triggering choice. Let $n_m$ count requests of $m$ slots among the preceding 256 allocations. For a request of $s$ slots, choose the shortest hole among those minimizing
+\[
+ \sum_m n_m\bigl(\lfloor h/m\rfloor-\lfloor(h-s)/m\rfloor\bigr),
+ \qquad h\ge s .
+\]
+This ranks placements at a hole boundary by the units of recent sizes they consume. The demand term in Equation~\eqref{equation:loss} is independent of $h$. Compared with the shortest sufficient hole, this rule changed seven choices. Five left a feasible remainder either way. Each rule preserved feasibility once when the other lost it, giving both 60 of 61. This retrospective comparison uses selected prefixes and all holes in the usable range. It measures neither throughput nor completion under repeated online choices.

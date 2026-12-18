@@ -1,5 +1,8 @@
 import argparse
 import csv
+import ctypes
+import json
+from collections import Counter
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
@@ -23,7 +26,6 @@ repetitions = {"decoder": 2, "cache": 16, "retained": 16, "release-first": 2, "a
 
 
 def capture():
-    import json
     import torch
     from transformers import DynamicCache, LlamaConfig, LlamaModel
 
@@ -417,15 +419,17 @@ def report():
         list(repetitions).index(row[0]), *row[1:4], -(row[8] or 0), row[4])))
 
 
-def first_deficit(layout, placements, requests):
-    from collections import Counter
+def free_runs(layout, suffix):
+    state = layout.copy()
+    for start, length in suffix:
+        state[start:start + length] = bytes(length)
+    return [len(run) for box in range(0, len(state), 256)
+            for run in state[box:box + 256].split(b'\1') if run]
 
+
+def first_deficit(layout, placements, requests):
     def witness(count):
-        state = layout.copy()
-        for start, length in placements[count:]:
-            state[start:start + length] = bytes(length)
-        runs = Counter(len(run) for box in range(0, len(state), 256)
-                       for run in state[box:box + 256].split(b'\1') if run)
+        runs = Counter(free_runs(layout, placements[count:]))
         demand = Counter(requests[count:])
         for size in range(1, max(demand) + 1):
             reserve = sum(length // size * number for length, number in runs.items())
@@ -433,6 +437,8 @@ def first_deficit(layout, placements, requests):
             if reserve < required:
                 return size, reserve, required
 
+    if not witness(len(placements)):
+        return ('',) * 10
     lower, upper = -1, len(placements)
     while upper - lower > 1:
         middle = (lower + upper) // 2
@@ -444,6 +450,7 @@ def first_deficit(layout, placements, requests):
     excess = layout.count(0) - sum(requests[len(placements):])
     trigger = ("", "", "")
     losses = []
+    layout = layout.copy()
     for index in range(len(placements), 0, -1):
         start, length = placements[index - 1]
         base = start // 256 * 256
@@ -459,22 +466,24 @@ def first_deficit(layout, placements, requests):
     return upper, len(placements) - upper, size, reserve, demand, ' '.join(map(str, reversed(losses))), excess, *trigger
 
 
-def serial_history(library, events):
-    from ctypes import create_string_buffer
+def serial_history(library, events, interleaved=False, evidence=None, gibibytes=8):
     from itertools import groupby
 
-    head = create_string_buffer(659456)
+    logical, metadata = {8: (32 << 30, 659456), 64: (8 << 40, 5246976)}[gibibytes]
+    usable = gibibytes << 30
+    head = ctypes.create_string_buffer(metadata)
     allocate = library.nestedslotboxmalloc_allocate
     release = library.nestedslotboxmalloc_free
-    if library.initialize_region(head, len(head), 32 << 30) or allocate(head, 24 << 30) != 8 << 30:
+    if library.initialize_region(head, len(head), logical) or allocate(head, logical - usable) != usable:
         raise ValueError("Invalid reserved tail")
     live = {}
-    layout = bytearray(64 * 256)
+    layout = bytearray(usable >> 19)
+    ctypes.c_ulong.in_dll(library, "candidate_probes").value = 0
     try:
-        for phase, group in groupby(events, key=lambda event: event[0]):
-            batch = list(group)
+        for cycle, group in groupby(events, key=lambda event: (event[0] + 1) // 2):
+            batch = sorted(group, key=lambda event: event[1]) if interleaved else list(group)
             placements = []
-            for _, _, identity, length in batch:
+            for position, (_, _, identity, length) in enumerate(batch):
                 if identity < 0:
                     start, size = live.pop(-identity)
                     release(head, start << 19)
@@ -483,8 +492,23 @@ def serial_history(library, events):
                 offset = allocate(head, length)
                 size = (length + 524287) >> 19
                 if offset == 2**64 - 1:
-                    requests = [(event[3] + 524287) >> 19 for event in batch]
-                    return phase, size, *first_deficit(layout, placements, requests)
+                    requests = [(amount + 524287) >> 19 for _, _, key, amount in batch if key > 0]
+                    for _, _, key, _ in batch[position:]:
+                        if key < 0:
+                            begin, width = live[-key]
+                            layout[begin:begin + width] = bytes(width)
+                    result = first_deficit(layout, placements, requests)
+                    if evidence is not None:
+                        changed = {abs(event[2]) for event in batch}
+                        prefix = result[0]
+                        cutoff = position
+                        if prefix:
+                            cutoff = [i for i, event in enumerate(batch) if event[2] > 0][prefix - 1]
+                        evidence.update(placements=placements, requests=requests,
+                                        survivors=sorted(live[key] for key in live.keys() - changed),
+                                        pending_releases=sum(event[2] < 0 for event in batch[cutoff:]),
+                                        transient_at_refusal=sum(event[2] < 0 for event in batch[position:]))
+                    return cycle * 2, size, *result
                 start = offset >> 19
                 if offset % 524288 or start >= len(layout) or start % 256 + size > 256 or any(layout[start:start + size]):
                     raise ValueError("Invalid single-level placement")
@@ -498,45 +522,174 @@ def serial_history(library, events):
         library.nestedslotboxmalloc_destroy(head)
 
 
-def capacity_margin():
-    import ctypes
-    import os
+def serial_library(temporary, policy, counted):
     import subprocess
+    cluster = import_module('cluster.run')
+    folder = Path(temporary) / policy
+    cluster.experimental_header(folder, policy, counted)
+    target = folder / (policy + '.so')
+    subprocess.run(['cc', '-std=gnu11', '-O3', '-DNDEBUG', '-fPIC', '-shared', '-pthread',
+                    '-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=256', '-I', folder, '-I../../include',
+                    '-I../../../blockmalloc/include', 'records.c', '-o', target], cwd=cluster.directory, check=True)
+    library = ctypes.CDLL(str(target))
+    address, number = ctypes.c_void_p, ctypes.c_uint64
+    library.initialize_region.argtypes = [address, number, number]
+    library.nestedslotboxmalloc_allocate.argtypes = [address, number]
+    library.nestedslotboxmalloc_allocate.restype = number
+    library.nestedslotboxmalloc_free.argtypes = [address, number]
+    library.nestedslotboxmalloc_free.restype = None
+    library.nestedslotboxmalloc_destroy.argtypes = [address]
+    library.nestedslotboxmalloc_destroy.restype = None
+    return library
+
+
+def parent_counts():
+    cluster = import_module('cluster.run')
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow(['streams', 'block', 'policy', 'objects', 'probes', 'refused_slots'])
+    with TemporaryDirectory() as temporary:
+        for policy in ('grouped', 'first-fit', 'sibling-best-fit'):
+            library = serial_library(temporary, policy, True)
+            counter = ctypes.c_ulong.in_dll(library, 'candidate_probes')
+            for gibibytes in (8, 64):
+                streams = 24 * gibibytes
+                for block in range(3601, 3613):
+                    trace, objects, _ = cluster.tensor_trace('mixed', streams, block)
+                    events = [tuple(map(int, line.split())) for line in trace.splitlines()[2:]]
+                    result = serial_history(library, events, gibibytes=gibibytes)
+                    writer.writerow([streams, block, policy, objects, counter.value, result[1] or 0])
+
+
+def capacity_margin(projection=False):
+    import os
     cluster = import_module('cluster.run')
     if sys.platform == 'linux':
         os.sched_setaffinity(0, [min(os.sched_getaffinity(0))])
     writer = csv.writer(sys.stdout, lineterminator='\n')
-    writer.writerow('streams pattern policy seed phase refused_slots prefix lead threshold reserve demand losses '
-                    'excess_slots left_slots placed_slots right_slots'.split())
+    fields = ('streams pattern policy seed phase refused_slots prefix lead threshold reserve demand losses '
+              'excess_slots left_slots placed_slots right_slots').split()
+    if not projection:
+        writer.writerow(fields)
     with TemporaryDirectory() as temporary:
-        libraries = {}
-        for policy in ('grouped', 'singleminimum'):
-            folder = Path(temporary) / policy
-            cluster.experimental_header(folder, policy, False)
-            target = folder / (policy + '.so')
-            subprocess.run(['cc', '-std=gnu11', '-O3', '-DNDEBUG', '-fPIC', '-shared', '-pthread',
-                            '-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=256', '-I', folder, '-I../../include',
-                            '-I../../../blockmalloc/include', 'records.c', '-o', target], cwd=cluster.directory, check=True)
-            library = ctypes.CDLL(str(target))
-            address, number = ctypes.c_void_p, ctypes.c_uint64
-            library.initialize_region.argtypes = [address, number, number]
-            library.nestedslotboxmalloc_allocate.argtypes = [address, number]
-            library.nestedslotboxmalloc_allocate.restype = number
-            library.nestedslotboxmalloc_free.argtypes = [address, number]
-            library.nestedslotboxmalloc_free.restype = None
-            library.nestedslotboxmalloc_destroy.argtypes = [address]
-            library.nestedslotboxmalloc_destroy.restype = None
-            libraries[policy] = library
+        libraries = {policy: serial_library(temporary, policy, False) for policy in ('grouped', 'singleminimum')}
         for streams in (192, 216, 224, 232, 240, 244, 248):
             for pattern in ('mixed', 'unsplit'):
                 for seed in cluster.placement_blocks:
                     trace, _, _ = cluster.tensor_trace(pattern, streams, seed)
                     events = [tuple(map(int, line.split())) for line in trace.splitlines()[2:]]
                     for policy, library in libraries.items():
-                        writer.writerow([streams, pattern, policy, seed, *serial_history(library, events)])
+                        for interleaved in ([False, True] if projection else [False]):
+                            evidence = {} if projection else None
+                            result = serial_history(library, events, interleaved, evidence)
+                            row = [streams, pattern, policy, seed, *result]
+                            if projection:
+                                print(json.dumps(dict(zip(fields, row), interleaved=interleaved, **evidence)))
+                            else:
+                                writer.writerow(row)
 
 
-def placement_comparison():
+def packing_certificate(holes, pending):
+    from bisect import bisect_left, insort
+    from ortools.linear_solver import pywraplp
+
+    for order in (pending, sorted(pending, reverse=True)):
+        available = sorted((length, index) for index, length in enumerate(holes))
+        packing = [[] for length in holes]
+        for size in order:
+            position = bisect_left(available, (size,))
+            if position == len(available):
+                break
+            length, index = available.pop(position)
+            packing[index].append(size)
+            insort(available, (length - size, index))
+        else:
+            return 'fits', packing
+
+    demand, supply = Counter(pending), Counter(holes)
+    maximum = max(holes)
+    solver = pywraplp.Solver.CreateSolver('GLOP')
+    weights = {size: solver.NumVar(0, 1, '') for size in demand}
+    bounds = [solver.NumVar(0, maximum, '') for length in range(maximum + 1)]
+    for length in range(1, maximum + 1):
+        solver.Add(bounds[length] >= bounds[length - 1])
+        for size in demand:
+            if size <= length:
+                solver.Add(bounds[length] >= bounds[length - size] + weights[size])
+    solver.Maximize(sum(weights[size] * count for size, count in demand.items())
+                    - sum(bounds[length] * count for length, count in supply.items()))
+    if solver.Solve() != solver.OPTIMAL:
+        raise ValueError('Weight search failed')
+    integer = {size: round(1000000 * weight.solution_value()) for size, weight in weights.items()}
+    limit = [0]
+    for length in range(1, maximum + 1):
+        limit.append(max([limit[-1]] + [limit[length - size] + weight
+                                       for size, weight in integer.items() if size <= length]))
+    if sum(limit[length] for length in holes) < sum(integer[size] for size in pending):
+        return 'impossible', integer
+
+    solver = pywraplp.Solver.CreateSolver('SCIP')
+    remaining = [supply[length] for length in range(maximum + 1)]
+    used = Counter()
+    choices = {}
+    for length in range(maximum, 0, -1):
+        for size, count in demand.items():
+            if size <= length:
+                amount = solver.IntVar(0, count, '')
+                choices[length, size] = amount
+                remaining[length] -= amount
+                remaining[length - size] += amount
+                used[size] += amount
+        solver.Add(remaining[length] >= 0)
+    for size, count in demand.items():
+        solver.Add(used[size] == count)
+    if solver.Solve() not in (solver.FEASIBLE, solver.OPTIMAL):
+        raise ValueError('No verified certificate')
+    available = [[] for length in range(maximum + 1)]
+    packing = [[] for length in holes]
+    for index, length in enumerate(holes):
+        available[length].append(index)
+    for (length, size), amount in choices.items():
+        for _ in range(round(amount.solution_value())):
+            index = available[length].pop()
+            packing[index].append(size)
+            available[length - size].append(index)
+    return 'fits', packing
+
+
+def capacity_proof():
+    cluster = import_module('cluster.run')
+    for row in map(json.loads, sys.stdin):
+        if row['interleaved'] or not row['phase']:
+            continue
+        prefix = row['prefix'] - 1
+        layout = bytearray(64 * 256)
+        for start, width in row['survivors'] + row['placements'][:prefix]:
+            layout[start:start + width] = b'\1' * width
+        holes = free_runs(layout, [])
+        pending = row['requests'][prefix:]
+        status, certificate = packing_certificate(holes, pending)
+        result = dict(streams=row['streams'], seed=row['seed'], policy=row['policy'],
+                      status=status, certificate=certificate)
+        if status == 'fits':
+            trace, _, _ = cluster.tensor_trace(row['pattern'], row['streams'], row['seed'])
+            history = [(length + 524287) >> 19 for phase, stream, identity, length in
+                       (map(int, line.split()) for line in trace.splitlines()[2:])
+                       if phase < row['phase'] and identity > 0] + row['requests'][:prefix]
+            histogram = Counter(history[-256:])
+            size = pending[0]
+            candidates = {length for length in holes if length >= size}
+            recent = min(candidates, key=lambda length: (
+                sum(count * (length // threshold - (length - size) // threshold)
+                    for threshold, count in histogram.items()), length))
+            result.update(shortest=min(candidates), recent=recent)
+            for length in {recent, min(candidates)}:
+                other = holes.copy()
+                other[other.index(length)] -= size
+                result[str(length)] = packing_certificate(other, pending[1:])
+        print(json.dumps(result), flush=True)
+
+
+def placement_comparison(across_parents=False):
     import os
     import subprocess
     cluster = import_module('cluster.run')
@@ -549,15 +702,19 @@ def placement_comparison():
     with TemporaryDirectory() as temporary:
         folder = Path(temporary)
         executable = cluster.build_tensor('slots256.matched', folder)
-        for workers, cases, blocks, modes in [
-            (1, mixed, cluster.placement_blocks, ('time',)),
-            (8, mixed + [('unsplit', 224), ('unsplit', 248)], range(1801, 1813), ('time', 'latency', 'audit'))
-        ]:
+        trials = [
+            (1, 8, mixed, cluster.placement_blocks, ('time',)),
+            (8, 8, mixed + [('unsplit', 224), ('unsplit', 248)], range(1801, 1813), ('time', 'latency', 'audit'))
+        ]
+        if across_parents:
+            trials = [(8, size, [('mixed', size * count) for count in (24, 30, 31)],
+                       range(3601, 3613), ('time', 'latency', 'audit')) for size in (8, 64)]
+        for workers, size, cases, blocks, modes in trials:
             for pattern, count in cases:
                 for mode in modes:
                     generator.shuffle(policies)
                     for index, block in enumerate(blocks):
-                        case = ('tensorbudget', block, '', '', pattern, 8, count, workers, 'rotate', mode)
+                        case = ('tensorbudget', block, '', '', pattern, size, count, workers, 'rotate', mode)
                         arguments, metadata = cluster.tensor_input(case, folder)
                         start = index % len(policies)
                         for policy in policies[start:] + policies[:start]:
@@ -571,7 +728,11 @@ if __name__ == "__main__":
     actions = dict(build=compile_all, capture=store_capture, restore=restore_capture, measure=measure,
                    archive=assemble, report=report)
     actions['capacity-margin'] = capacity_margin
+    actions['capacity-proof'] = capacity_proof
+    actions['projection'] = lambda: capacity_margin(projection=True)
     actions['placement-comparison'] = placement_comparison
+    actions['parent-counts'] = parent_counts
+    actions['parent-comparison'] = lambda: placement_comparison(across_parents=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=actions)
     actions[parser.parse_args().action]()
