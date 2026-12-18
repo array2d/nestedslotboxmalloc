@@ -120,6 +120,14 @@ static void check_best_run(void) {
             }
             nestedslotboxmalloc_fit result = nestedslotboxmalloc_best_run(&slots, length);
             if (result.start != expected || result.length != shortest) abort();
+            unsigned longest = 0;
+            for (unsigned slot = 0; slot < count; ++slot) {
+                bool taken = expected >= 0 && slot >= (unsigned)expected && slot < (unsigned)expected + length;
+                bool available = atomic_load(&slots.free_mask[slot / 64]) & nestedslotboxmalloc_bit(slot);
+                run = available && !taken ? run + 1 : 0;
+                if (run > longest) longest = run;
+            }
+            if (result.longest_remaining != longest) abort();
         }
     }
 }
@@ -130,12 +138,48 @@ static void check_sibling_choice(nestedslotboxmalloc_placement placement, size_t
     nestedslotboxmalloc_head *head = calloc(1, bytes);
     size_t body = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE * width;
     if (nestedslotboxmalloc_initialize(head, bytes, body, NESTEDSLOTBOXMALLOC_SEPARATE, placement)) abort();
-    if (nestedslotboxmalloc_allocate(head, body - 2 * width) != 2 * width ||
+    if (nestedslotboxmalloc_allocate(head, body - 3 * width) != 3 * width ||
         nestedslotboxmalloc_allocate(head, width - 6 * unit) != 6 * unit ||
-        nestedslotboxmalloc_allocate(head, width - 3 * unit) != width + 3 * unit) abort();
+        nestedslotboxmalloc_allocate(head, width - 3 * unit) != width + 3 * unit ||
+        nestedslotboxmalloc_allocate(head, width - 3 * unit) != 2 * width + 3 * unit) abort();
     bool best = placement == NESTEDSLOTBOXMALLOC_SIBLING_BEST_FIT;
+    nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
+    context.access = nestedslotboxmalloc_enter(head);
+    nestedslotboxmalloc_protect(context.access, 0);
+    nestedslotboxmalloc_usage usage = nestedslotboxmalloc_round_request(2 * unit / 8);
+    uint64_t offset = nestedslotboxmalloc_find_allocation(&context, context.nodes, 0, usage, 0, NULL);
+    if (offset != (best ? width + unit : 4 * unit) || context.access->protected_offset / width != offset / width) abort();
+    nestedslotboxmalloc_leave(context.access);
+    nestedslotboxmalloc_free(head, offset);
+    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
+        for (unsigned group = 0; group < NESTEDSLOTBOXMALLOC_BITS_PER_SLOT_INDEX; ++group)
+            if (head->access[index].search_offsets[group]) abort();
     if (nestedslotboxmalloc_allocate(head, 3 * unit) != (best ? width : 3 * unit)) abort();
     if (nestedslotboxmalloc_allocate(head, 6 * unit) != (best ? 0 : NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)) abort();
+    nestedslotboxmalloc_destroy(head);
+    free(head);
+}
+
+static void check_child_run_bound(void) {
+    const size_t count = NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
+    const size_t unit = count * 8, width = count * unit;
+    size_t bytes = nestedslotboxmalloc_metadata_size(65536);
+    nestedslotboxmalloc_head *head = calloc(1, bytes);
+    if (nestedslotboxmalloc_initialize(head, bytes, count * width, NESTEDSLOTBOXMALLOC_SEPARATE,
+                                      NESTEDSLOTBOXMALLOC_SIBLING_BEST_FIT)) abort();
+    nestedslotboxmalloc_node *root = nestedslotboxmalloc_tree(head).nodes;
+    if (nestedslotboxmalloc_allocate(head, (count - 1) * width) != width ||
+        nestedslotboxmalloc_allocate(head, width - 4 * unit) != 4 * unit ||
+        root->child_run_bound[0] != nestedslotboxmalloc_prefix_groups(4)) abort();
+    if (nestedslotboxmalloc_allocate(head, 8) != unit - 8 ||
+        nestedslotboxmalloc_allocate(head, 3 * unit) != unit ||
+        nestedslotboxmalloc_allocate(head, unit - 8) != 0) abort();
+    nestedslotboxmalloc_free(head, 0);
+    nestedslotboxmalloc_free(head, unit - 8);
+    if (nestedslotboxmalloc_allocate(head, unit) != 0 || root->child_run_bound[0]) abort();
+    nestedslotboxmalloc_free(head, 0);
+    nestedslotboxmalloc_free(head, unit);
+    if (nestedslotboxmalloc_allocate(head, 4 * unit) != 0) abort();
     nestedslotboxmalloc_destroy(head);
     free(head);
 }
@@ -876,10 +920,10 @@ static void *allocate_when_available(void *head) {
     return NULL;
 }
 
-static void check_busy_boxes(void) {
+static void check_busy_boxes(nestedslotboxmalloc_placement placement) {
     size_t bytes = nestedslotboxmalloc_metadata_size(4096);
     nestedslotboxmalloc_head *head = calloc(1, bytes);
-    if (nestedslotboxmalloc_initialize(head, bytes, 32768, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING)) abort();
+    if (nestedslotboxmalloc_initialize(head, bytes, 32768, NESTEDSLOTBOXMALLOC_SEPARATE, placement)) abort();
     nestedslotboxmalloc_node *root = nestedslotboxmalloc_tree(head).nodes;
     for (unsigned leaf = 0; leaf < 2; ++leaf)
         if (nestedslotboxmalloc_allocate(head, 504) != leaf * 512 + 8) abort();
@@ -892,7 +936,7 @@ static void check_busy_boxes(void) {
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     context.access = nestedslotboxmalloc_enter(head);
     nestedslotboxmalloc_protect(context.access, 0);
-    if (nestedslotboxmalloc_find_allocation(&context, root, 0, (nestedslotboxmalloc_usage){1, 1}, 0)
+    if (nestedslotboxmalloc_find_allocation(&context, root, 0, (nestedslotboxmalloc_usage){1, 1}, 0, NULL)
             != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || !context.contended) abort();
     nestedslotboxmalloc_leave(context.access);
     pthread_t worker;
@@ -950,12 +994,14 @@ static void *release_last_object(void *head) {
     return NULL;
 }
 
-static void check_reclamation_waits_for_readers(unsigned protected_index) {
+static void check_reclamation_waits_for_readers(unsigned protected_index, nestedslotboxmalloc_placement placement) {
     size_t bytes = nestedslotboxmalloc_metadata_size(4096);
     nestedslotboxmalloc_head *head = calloc(1, bytes);
-    if (nestedslotboxmalloc_initialize(head, bytes, 2097152, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING)) abort();
+    if (nestedslotboxmalloc_initialize(head, bytes, 2097152, NESTEDSLOTBOXMALLOC_SEPARATE, placement)) abort();
     nestedslotboxmalloc_node *root = nestedslotboxmalloc_tree(head).nodes;
     if (nestedslotboxmalloc_allocate(head, 8) != 504 || __builtin_popcount(head->registered_accesses) != 1) abort();
+    if (nestedslotboxmalloc_allocate(head, 63 * 32768) != 32768 ||
+        nestedslotboxmalloc_allocate(head, 63 * 512) != 512) abort();
     for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
         nestedslotboxmalloc_enter(head);
     if (head->registered_accesses != UINT32_MAX) abort();
@@ -972,8 +1018,13 @@ static void check_reclamation_waits_for_readers(unsigned protected_index) {
         parent->inline_leaves[0].free_mask[0] != UINT64_MAX) abort();
     nestedslotboxmalloc_context context = nestedslotboxmalloc_tree(head);
     context.access = reader;
-    if (nestedslotboxmalloc_claim_shared_run(&context, &parent->inline_leaves[0], 1, &parent->leaf_prefix[0]) != -1 ||
+    if (nestedslotboxmalloc_find_allocation(&context, root, 0, (nestedslotboxmalloc_usage){2, 1}, 0, NULL)
+            != NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE || !context.contended) abort();
+    context.contended = false;
+    if (nestedslotboxmalloc_claim_shared_run(&context, &parent->inline_leaves[0], 1, &parent->child_run_bound[0], NULL) != -1 ||
         !context.contended || parent->inline_leaves[0].free_mask[0] != UINT64_MAX) abort();
+    nestedslotboxmalloc_free(head, 512);
+    nestedslotboxmalloc_free(head, 32768);
     uint64_t other = nestedslotboxmalloc_allocate(head, 8);
     if (other != 512 + 504 || nestedslotboxmalloc_allocated_size(head, other) != 8) abort();
     nestedslotboxmalloc_leave(reader);
@@ -1019,6 +1070,7 @@ static void check_owner_death(bool pool) {
 
 int main(int argc, char **argv) {
     check_best_run();
+    check_child_run_bound();
     check_grouped_search();
     check_large_object_leaves();
     check_slot_count();
@@ -1063,12 +1115,12 @@ int main(int argc, char **argv) {
         check_concurrent_recycling(512, placements[index]);
         check_concurrent_recycling(32768, placements[index]);
         check_full_arena_replacement(placements[index]);
+        check_busy_boxes(placements[index]);
+        for (unsigned reader = 0; reader < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++reader)
+            check_reclamation_waits_for_readers(reader, placements[index]);
     }
-    check_busy_boxes();
     check_busy_parent();
     check_construction_rollback();
-    for (unsigned index = 0; index < NESTEDSLOTBOXMALLOC_ACCESS_COUNT; ++index)
-        check_reclamation_waits_for_readers(index);
     phase_edges();
     phase_small_arenas();
     check_root_slots();

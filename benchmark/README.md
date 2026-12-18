@@ -44,6 +44,8 @@ From the repository root run `python3 -B benchmark/dynamic-tensor/run.py placeme
 
 Mixed uses 192, 216, 224, 232, 240, 244 and 248 streams. The single-process replay uses blocks 1601–1620. Eight unpinned processes on macOS used blocks 1801–1812, rotating stream assignments across phases. Timing, payload checks and latency each replay the same inputs in separate processes. We cycle policy order within each configuration and mode. Each policy appears in each position four times across twelve blocks. Linux uses the existing processor affinity and POSIX barriers. The macOS driver uses shared atomic barriers.
 
+The next two tables report the archived runs at `0dc9aa9`. The [follow-up comparison](#skipping-siblings-that-cannot-fit) measures the change to sibling search.
+
 **Mixed completion, by descending eight-process timed completions.** The final column counts inputs finishing both timing and payload checks. The Unsplit control uses 224 and 248 streams with eight processes.
 
 | Placement | One process / 140 | Eight timed / 84 ↓ | Checked / 84 | Latency / 84 | Both / 84 |
@@ -65,6 +67,23 @@ All three finished 24 Unsplit timings. Sibling best fit and first fit finished a
 Filter `results.csv` by `question=tensor-placement`. The `round` column identifies the block. `experiment` encodes pattern, stream count and mode. For successful timings divide `replacements` by `total_nanoseconds` and multiply by 1,000 to get millions of pairs per second including barriers. The `epoch` field counts completed phases. A refusal records the requested bytes. For latency use `allocation_p99_nanoseconds` only on completed runs.
 
 The serial `candidate_checks` column comes from a separate counted build using `benchmark/cluster/run.py`'s `experimental_header` with counting enabled. Replay the same events in order with the corresponding initializer policy, count entries to `nestedslotboxmalloc_enter_open_child` including repeat visits, and divide by `objects` for completed runs. The counted builds matched the refusal size or completion of all 420 serial timing trials. No counters were active in timings.
+
+### Skipping siblings that cannot fit
+
+With the [per-child run bound](../README.md#choose-a-placement-policy), sibling best fit returned the same offsets as `0dc9aa9` for all 845,880 allocations in the 140 serial Mixed traces. Median entries to `nestedslotboxmalloc_enter_open_child` per allocation fell from 43.64 to 24.90 at 192 streams and from 55.96 to 31.13 at 248. A rejected internal child still costs a bound read. The counter measures entry to the protection and validation path.
+
+In a fresh run of the same 1,392 trials on the Apple M4, sibling best fit completed all 84 eight-process Mixed timings, all 84 independent payload checks and all 84 latency trials. First fit completed 62 timing and payload pairs and grouped completed 55. At 192 streams, grouped still led at 7.71 million pairs/s, followed by first fit at 4.00 and sibling best fit at 3.72. The median of the twelve allocation 99th percentiles for sibling best fit was 2,938 ns.
+
+To isolate the change, build `slots256.matched` separately at each revision with `benchmark/cluster/run.py`'s `build_tensor`. Use `tensor_input` with Mixed blocks 3201–3224, 8 GiB, rotating assignments and timing mode. Run both executables with `sibling-best-fit` for each input, starting with the old build on odd blocks and the new build on even blocks. Both builds finished every trial.
+
+**Median throughput in million pairs/s, ordered by increasing process and stream counts.** Speedup is the median of the 24 per-block ratios. A win means higher throughput on that block.
+
+| Processes ↑ | Streams ↑ | Before | With bound | Speedup | Wins / 24 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 192 | 2.59 | 3.07 | 1.17× | 23 |
+| 1 | 248 | 2.20 | 2.59 | 1.19× | 22 |
+| 8 | 192 | 3.06 | 3.79 | 1.27× | 18 |
+| 8 | 248 | 2.68 | 3.65 | 1.28× | 21 |
 
 ### A constant number of bytes with changing tensor shapes
 

@@ -632,7 +632,7 @@ def experimental_header(temporary,policy,counted):
     if policy=='reclamation':
         anchor='    unsigned attempt = 0;\n    while (!blockmalloc_mutex_try_lock'
         change(anchor,'    group = actor;\n'+anchor)
-        anchor='    if (parent->level == 2 &&\n        atomic_load_explicit(&parent->leaf_prefix[slot]'
+        anchor='    if (parent->level == 2 &&\n        atomic_load_explicit(&parent->child_run_bound[slot]'
         change(anchor,'    if (actor == 1 && schedule < 2 && parent->level == 2 && slot == 16 && preferred != slot) rendezvous();\n'+anchor)
         anchor='        empty = nestedslotboxmalloc_detach_child(context, box, slot);'
         change(anchor,'        if (actor && schedule >= 2 && schedule <= 4 && box->level == 2) rendezvous();\n'+anchor)

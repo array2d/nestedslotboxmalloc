@@ -201,6 +201,8 @@ For example, a 512 KiB buffer and a 28.5 MiB buffer use the same level at 256 sl
 
 `NESTEDSLOTBOXMALLOC_SIBLING_BEST_FIT` compares free runs in open children of the same parent at the target level. It chooses the shortest run that fits. Ties favor the lower child index, then the higher address within that child. For example, given holes of six and three slots in that order, a three-slot request uses the second hole. The next six-slot request can still fit. The search can stop on an exact fit.
 
+The parent uses one existing byte per child to bound the longest free run. The allocator rounds both the bound and the request up to groups of slots. It skips a child only when the bound is smaller, and only for a request at that child's level. Smaller objects can still use descendants. Under the child lock, the scan computes the longest run left after the chosen placement. It tightens the bound only when the child has no descendants. Opening a descendant consumes a slot and closing it can at most restore that slot. Releasing a directly placed object invalidates the bound under the same lock.
+
 The ranking is local and provisional. No positions are reserved during the scan. The allocator protects the chosen child again, checks the open mask and selects the run under the existing box lock. A competing allocation can change the result. Both policies use the same metadata budget as grouped search. Comparing siblings costs extra bitmap reads. Check [completion and latency](benchmark/README.md#comparing-placement-in-one-executable) at the intended occupancy before choosing a policy.
 
 ## Share an object safely

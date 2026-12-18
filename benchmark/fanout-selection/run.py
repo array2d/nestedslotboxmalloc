@@ -37,7 +37,7 @@ def instrument(target):
         ("    unsigned end = word * 64 + __builtin_popcountll(available);", "    ++search_totals[2];"),
         ("    context->contended = true;\n    return false;\n}\n\nstatic inline uint8_t nestedslotboxmalloc_prefix_groups", "    ++search_totals[3];"),
         ("    nestedslotboxmalloc_publish_child(parent, slot);", "    ++search_totals[4];"),
-        ("        offset = nestedslotboxmalloc_find_allocation(&context, context.nodes, 0, usage, hint);", "        ++search_totals[5];"),
+        ("        offset = nestedslotboxmalloc_find_allocation(&context, context.nodes, 0, usage, hint, NULL);", "        ++search_totals[5];"),
         ("    return index;\n}\n\nstatic inline void nestedslotboxmalloc_return_record", "    search_totals[6] += index < 0;"),
         ("        if (!nestedslotboxmalloc_enter_open_child(context, box, slot,", "        ++search_totals[7];"),
     ]
