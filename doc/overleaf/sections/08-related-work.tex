@@ -1,5 +1,7 @@
 \section{Related work}\label{section:related}
 
+Classical dynamic storage allocation asks how tightly one can pack objects given their lifetimes and sizes~\cite{storageallocation}. A replay poses a related question with a different constraint. A prefix has already fixed some addresses. Section~\ref{section:model} tests whether those commitments alone rule out a particular future live set, even after relaxing the constraints on intervening objects.
+
 Size distributions provide a useful way to read the comparisons, provided we also ask who will reuse the space. A short-lived buffer that returns to its original worker exercises a different part of an allocator from an equally sized buffer whose producer has stopped. Table~\ref{table:contexts} summarizes these distinctions. Each entry describes a reason to consider a design and a workload that can expose its cost.
 
 \begin{table*}[t]

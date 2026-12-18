@@ -417,9 +417,129 @@ def report():
         list(repetitions).index(row[0]), *row[1:4], -(row[8] or 0), row[4])))
 
 
+def first_deficit(layout, placements, requests):
+    from collections import Counter
+
+    def witness(count):
+        state = layout.copy()
+        for start, length in placements[count:]:
+            state[start:start + length] = bytes(length)
+        runs = Counter(len(run) for box in range(0, len(state), 256)
+                       for run in state[box:box + 256].split(b'\1') if run)
+        demand = Counter(requests[count:])
+        for size in range(1, max(demand) + 1):
+            reserve = sum(length // size * number for length, number in runs.items())
+            required = sum(length // size * number for length, number in demand.items())
+            if reserve < required:
+                return size, reserve, required
+
+    lower, upper = -1, len(placements)
+    while upper - lower > 1:
+        middle = (lower + upper) // 2
+        if witness(middle):
+            upper = middle
+        else:
+            lower = middle
+    size, reserve, demand = witness(upper)
+    excess = layout.count(0) - sum(requests[len(placements):])
+    trigger = ("", "", "")
+    losses = []
+    for index in range(len(placements), 0, -1):
+        start, length = placements[index - 1]
+        base = start // 256 * 256
+        end = start + length
+        left = layout[base:start].split(b'\1')[-1]
+        right = layout[end:base + 256].split(b'\1')[0]
+        if index == upper:
+            trigger = len(left), length, len(right)
+        run = len(left) + length + len(right)
+        loss = run // size - len(left) // size - length // size - len(right) // size
+        losses.extend([index] * loss)
+        layout[start:end] = bytes(length)
+    return upper, len(placements) - upper, size, reserve, demand, ' '.join(map(str, reversed(losses))), excess, *trigger
+
+
+def serial_history(library, events):
+    from ctypes import create_string_buffer
+    from itertools import groupby
+
+    head = create_string_buffer(659456)
+    allocate = library.nestedslotboxmalloc_allocate
+    release = library.nestedslotboxmalloc_free
+    if library.initialize_region(head, len(head), 32 << 30) or allocate(head, 24 << 30) != 8 << 30:
+        raise ValueError("Invalid reserved tail")
+    live = {}
+    layout = bytearray(64 * 256)
+    try:
+        for phase, group in groupby(events, key=lambda event: event[0]):
+            batch = list(group)
+            placements = []
+            for _, _, identity, length in batch:
+                if identity < 0:
+                    start, size = live.pop(-identity)
+                    release(head, start << 19)
+                    layout[start:start + size] = bytes(size)
+                    continue
+                offset = allocate(head, length)
+                size = (length + 524287) >> 19
+                if offset == 2**64 - 1:
+                    requests = [(event[3] + 524287) >> 19 for event in batch]
+                    return phase, size, *first_deficit(layout, placements, requests)
+                start = offset >> 19
+                if offset % 524288 or start >= len(layout) or start % 256 + size > 256 or any(layout[start:start + size]):
+                    raise ValueError("Invalid single-level placement")
+                layout[start:start + size] = b'\1' * size
+                live[identity] = start, size
+                placements.append((start, size))
+        if live:
+            raise ValueError("Incomplete drain")
+        return ('',) * 12
+    finally:
+        library.nestedslotboxmalloc_destroy(head)
+
+
+def capacity_margin():
+    import ctypes
+    import os
+    import subprocess
+    cluster = import_module('cluster.run')
+    if sys.platform == 'linux':
+        os.sched_setaffinity(0, [min(os.sched_getaffinity(0))])
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow('streams pattern policy seed phase refused_slots prefix lead threshold reserve demand losses '
+                    'excess_slots left_slots placed_slots right_slots'.split())
+    with TemporaryDirectory() as temporary:
+        libraries = {}
+        for policy in ('grouped', 'singleminimum'):
+            folder = Path(temporary) / policy
+            cluster.experimental_header(folder, policy, False)
+            target = folder / (policy + '.so')
+            subprocess.run(['cc', '-std=gnu11', '-O3', '-DNDEBUG', '-fPIC', '-shared', '-pthread',
+                            '-DNESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=256', '-I', folder, '-I../../include',
+                            '-I../../../blockmalloc/include', 'records.c', '-o', target], cwd=cluster.directory, check=True)
+            library = ctypes.CDLL(str(target))
+            address, number = ctypes.c_void_p, ctypes.c_uint64
+            library.initialize_region.argtypes = [address, number, number]
+            library.nestedslotboxmalloc_allocate.argtypes = [address, number]
+            library.nestedslotboxmalloc_allocate.restype = number
+            library.nestedslotboxmalloc_free.argtypes = [address, number]
+            library.nestedslotboxmalloc_free.restype = None
+            library.nestedslotboxmalloc_destroy.argtypes = [address]
+            library.nestedslotboxmalloc_destroy.restype = None
+            libraries[policy] = library
+        for streams in (192, 216, 224, 232, 240, 244, 248):
+            for pattern in ('mixed', 'unsplit'):
+                for seed in cluster.placement_blocks:
+                    trace, _, _ = cluster.tensor_trace(pattern, streams, seed)
+                    events = [tuple(map(int, line.split())) for line in trace.splitlines()[2:]]
+                    for policy, library in libraries.items():
+                        writer.writerow([streams, pattern, policy, seed, *serial_history(library, events)])
+
+
 if __name__ == "__main__":
     actions = dict(build=compile_all, capture=store_capture, restore=restore_capture, measure=measure,
                    archive=assemble, report=report)
+    actions['capacity-margin'] = capacity_margin
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=actions)
     actions[parser.parse_args().action]()

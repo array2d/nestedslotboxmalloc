@@ -89,7 +89,8 @@ C(r)&=m w_k,\\
 0&\leq C(r)-r<w_k.
 \end{aligned}
 \end{equation}
-An empty candidate set means that the request exceeds the maximum object size $(N-1)B_K/N$. Even a representable request can fail when free slots are scattered or the node pool is exhausted.
+\paragraph{Five tests of feasibility.}
+A request is \emph{representable} if it has a candidate level. A live set \emph{fits by volume} if its rounded sizes sum to at most the usable Body. A \emph{static placement} must also respect box boundaries and the record budget. A trace \emph{admits completion} if one can choose such placements consistently, keeping each survivor at its original address. A particular concurrent run \emph{succeeds} if the allocator actually serves all requests under the observed schedule. For the same ordered events each condition requires the preceding ones at every relevant event. A negative margin rules out completion from a given prefix even if the target admits a fresh static placement.
 
 \begin{figure*}[t]
 \centering
@@ -180,7 +181,7 @@ For the 600-byte stream in the introduction, increasing the width from 64 to 128
 At depth three the predicted sign changes at $q=1+\alpha/\beta$. Early stopping varies $q$ without rebuilding the tree. This extension assumes that the costs transfer across widths. The experiment below tests that assumption.
 
 \paragraph{Which widths can fit?}
-\textit{[Derived]} Let $h_{k,m}$ count simultaneously live objects that use $m$ slots at level $k$ after Equation~\eqref{equation:rounding}. Include any reservations that exclude the tail. Let $A_k$ be a lower bound on the number of level-$k$ boxes, with $A_0=0$. Write $g_k$ for the number of objects using strictly more than half a box at level $k$. For our even fanouts,
+\textit{[Derived]} Before fixing any offsets, we can screen each target live set across levels. Let $h_{k,m}$ count simultaneously live objects that use $m$ slots at level $k$ after Equation~\eqref{equation:rounding}. Include any reservations that exclude the tail. Let $A_k$ be a lower bound on the number of level-$k$ boxes, with $A_0=0$. Write $g_k$ for the number of objects using strictly more than half a box at level $k$. For our even fanouts,
 \begin{equation}\label{equation:packing}
 \begin{aligned}
 P_k &= A_{k-1}+\sum_m m h_{k,m},\\
@@ -221,19 +222,8 @@ Two requests at the same level can require very different runs. With $N=256$, a 
 \paragraph{An online choice with two continuations.}
 \textit{[Derived]} Suppose the only free runs have lengths four and five. A two-slot request arrives. Placing it at the edge of the shorter run leaves lengths two and five, enough for subsequent requests of five and one. Using the longer run leaves four and three, enough for two requests of three. Each continuation asks for six more slots. Keeping five consecutive slots necessarily leaves at most two elsewhere, so no immediate, nonmoving placement can accept both continuations. If the first continuation has conditional probability $p$, the best attainable probability of completing this example is $\max(p,1-p)$. Even perfect knowledge of the current free runs leaves the future order relevant.
 
-\paragraph{How placement feeds back into capacity.}
-At a fixed level let $n_t(r)$ count maximal free runs of length $r$ inside open boxes at time $t$. For a request of $m$ slots, the geometric capacity of these runs, with no intervening releases or other sizes, is
-\begin{equation}\label{equation:runreserve}
- R_t(m)=\sum_{r=1}^{N}n_t(r)\lfloor r/m\rfloor .
-\end{equation}
-Each run attains its bound by taking objects from one end. This count excludes space that requires opening another box. If releasing $s$ slots joins free runs of lengths $a$ and $b$ in a box that stays open, its contribution changes by
-\begin{equation}\label{equation:runjoin}
- \Delta R_t(m)=
- \left\lfloor\frac{a+s+b}{m}\right\rfloor
- -\left\lfloor\frac{a}{m}\right\rfloor
- -\left\lfloor\frac{b}{m}\right\rfloor .
-\end{equation}
-A missing neighbor contributes zero. Thus the same number of released bytes can produce different future capacities. An empty box returns to its parent and leaves this count.
+\paragraph{What a short request can cost.}
+At $m=48$, placing three slots at the edge of a seven-slot hole leaves the margin unchanged. Using a 50-slot hole instead leaves 47 slots and consumes one unit of margin. A search starting in a different box can make this choice without changing the total free space. Equation~\eqref{equation:loss} quantifies the cost once the future live set is known.
 
 \paragraph{Grouped starting offsets.}
 For each shared access record $a$, we keep $\log_2 N$ Body offsets, initially zero. A request uses its rounded slot count $m$, with $1\le m<N$, to select
@@ -249,7 +239,7 @@ Let $x$ denote an object's Body offset. Only the operation's borrowed record cha
  \min(h_{a,i},x) & \text{release}.
  \end{cases}
 \end{equation}
-The rule uses the same group across levels for equal slot counts. A release at a lower address draws subsequent searches back toward the hole, even if a different size can reuse it. A release above a starting offset leaves it in place. The update costs one position write on allocation and $\log_2 N$ comparisons on release. We never need to maintain the histogram in Equation~\eqref{equation:runreserve}.
+The rule uses the same group across levels for equal slot counts. A release at a lower address draws subsequent searches back toward the hole, even if a different size can reuse it. A release above a starting offset leaves it in place. The update costs one position write on allocation and $\log_2 N$ comparisons on release. The search needs neither a future trace nor the margin in Equation~\eqref{equation:runreserve}.
 
 A group owns no slots. A stale position can lengthen a search, but it cannot authorize an allocation or hide another box. The traversal wraps around and applies the same eligibility checks to every candidate it visits. At initialization a caller can instead select spread, which advances a single offset to the next box at the target level after allocation and resets it to the released offset on release.
 
