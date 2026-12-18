@@ -357,6 +357,8 @@ def build_tensor(name, temporary):
     adapter = Path('../allocation-through-release')
     name, _, budget = name.partition('.')
     budget, _, placement = budget.partition('.')
+    if placement == 'histogram':
+        flags.append('-DNESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM')
     if placement == 'gaps':
         flags.append('-DTENSOR_GAPS')
     if placement in ('recent', 'spread', 'singleminimum', 'groupedlatest'):

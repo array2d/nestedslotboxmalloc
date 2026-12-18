@@ -689,36 +689,43 @@ def capacity_proof():
         print(json.dumps(result), flush=True)
 
 
-def placement_comparison(across_parents=False):
+def placement_comparison(study='placement'):
     import os
     import subprocess
     cluster = import_module('cluster.run')
     os.chdir(cluster.directory)
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(['pattern', 'streams', 'block', 'policy', 'mode', *cluster.columns['tensorbudget'].split()])
-    policies = ['grouped', 'first-fit', 'sibling-best-fit']
     generator = random.Random(62031)
     mixed = [('mixed', count) for count in (192, 216, 224, 232, 240, 244, 248)]
     with TemporaryDirectory() as temporary:
         folder = Path(temporary)
-        executable = cluster.build_tensor('slots256.matched', folder)
+        standard = cluster.build_tensor('slots256.matched', folder)
+        policies = {name: (standard, name) for name in ('grouped', 'first-fit', 'sibling-best-fit')}
+        if study == 'histogram':
+            counted = cluster.build_tensor('slots256.matched.histogram', folder)
+            policies = {'sibling-best-fit': (standard, 'sibling-best-fit'),
+                        'counted-best-fit': (counted, 'sibling-best-fit'),
+                        'live-weighted-fit': (counted, 'live-weighted-fit')}
+        order = list(policies)
         trials = [
             (1, 8, mixed, cluster.placement_blocks, ('time',)),
             (8, 8, mixed + [('unsplit', 224), ('unsplit', 248)], range(1801, 1813), ('time', 'latency', 'audit'))
         ]
-        if across_parents:
-            trials = [(8, size, [('mixed', size * count) for count in (24, 30, 31)],
-                       range(3601, 3613), ('time', 'latency', 'audit')) for size in (8, 64)]
+        parents = [(8, size, [('mixed', size * count) for count in (24, 30, 31)],
+                    range(3601, 3613), ('time', 'latency', 'audit')) for size in (8, 64)]
+        trials = {'placement': trials, 'parents': parents, 'histogram': trials + parents}[study]
         for workers, size, cases, blocks, modes in trials:
             for pattern, count in cases:
                 for mode in modes:
-                    generator.shuffle(policies)
+                    generator.shuffle(order)
                     for index, block in enumerate(blocks):
                         case = ('tensorbudget', block, '', '', pattern, size, count, workers, 'rotate', mode)
                         arguments, metadata = cluster.tensor_input(case, folder)
-                        start = index % len(policies)
-                        for policy in policies[start:] + policies[:start]:
-                            output = subprocess.check_output([executable, *map(str, arguments), policy],
+                        start = index % len(order)
+                        for policy in order[start:] + order[:start]:
+                            executable, placement = policies[policy]
+                            output = subprocess.check_output([executable, *map(str, arguments), placement],
                                                              text=True, timeout=30)
                             values = list(map(int, output.strip().split(',')))
                             writer.writerow([pattern, count, block, policy, mode, *metadata, *values])
@@ -732,7 +739,8 @@ if __name__ == "__main__":
     actions['projection'] = lambda: capacity_margin(projection=True)
     actions['placement-comparison'] = placement_comparison
     actions['parent-counts'] = parent_counts
-    actions['parent-comparison'] = lambda: placement_comparison(across_parents=True)
+    actions['parent-comparison'] = lambda: placement_comparison('parents')
+    actions['histogram-comparison'] = lambda: placement_comparison('histogram')
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=actions)
     actions[parser.parse_args().action]()

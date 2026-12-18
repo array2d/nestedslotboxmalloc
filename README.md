@@ -205,6 +205,16 @@ The parent uses one existing byte per child to bound the longest free run. The a
 
 The ranking is local and provisional. No positions are reserved during the scan. The allocator protects the chosen child again, checks the open mask and selects the run under the existing box lock. A competing allocation can change the result. Both policies use the same metadata budget as grouped search. Comparing siblings costs extra bitmap reads. Check [completion and latency](benchmark/README.md#comparing-placement-in-one-executable) at the intended occupancy before choosing a policy.
 
+### Optional live object histogram
+
+Set `-DNESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM=ON` when configuring CMake, or define `NESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM` in every translation unit for a header-only build. The default is off. All participants must use the same setting. The two layouts have distinct signatures. Size each new Head with `nestedslotboxmalloc_metadata_size`.
+
+With the option enabled, `nestedslotboxmalloc_live_count(head, level, slots)` reads one shared 64-bit counter. Levels and slot counts start at one. An invalid Head or an index outside the compiled ranges returns `UINT64_MAX`. Each successful allocation adds one to its rounded size bin. A valid release removes one even in a different process. Internal boxes have no entry. Reservations made through the allocation interface do count. A set of concurrent reads can span several updates. Read after a barrier to obtain the exact live distribution.
+
+With fanout N on a 64-bit system the extra bytes are `8 × (N − 1) × floor(60 / log2(N))`. This costs 5,040 bytes at 64 slots and 14,280 at 256. A fixed Head therefore leaves fewer records. Every enabled placement policy updates the counts.
+
+Only `NESTEDSLOTBOXMALLOC_LIVE_WEIGHTED_FIT` uses those counts to rank runs. For an allocation of s slots, it weights the loss of capacity for each size m by the number of live objects of that size at the target level. It prefers the lowest loss, breaking ties by the sibling best-fit rule. The weights never exclude a hole. This policy is experimental. Long-lived objects can dominate their bins even when few replacements of that size arrive.
+
 ## Share an object safely
 
 1. Call `nestedslotboxmalloc_allocate(head, size)`. Check for `NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE`. Offset zero is valid.
@@ -224,6 +234,6 @@ ctest --test-dir build --output-on-failure
 ./build/tutorial/18_model_check 8 50000
 ```
 
-[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, all four placement policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
+[Model checks](tutorial/18_model_check.c) exercise search-group boundaries, release rewind, all compiled placement policies and both index types at all seven slot counts, every legal leaf interval, three-process reuse of the only free run, reuse after fragmentation, the deepest legal tree, page recycling and concurrent allocation. The default configuration also checks slot zero, independent parent and child progress, concurrent recycling, metadata exhaustion, fragmentation and overlapping objects. The [benchmark guide](benchmark/README.md) describes how to build all cases, run the workloads and check the results.
 
 **Migration.** Rebuild all callers and the library together. Nested Slot Boxes uses shared library ABI 2. The initializer now requires five arguments, including the layout and placement policy. Recompile header-only clients and relink shared library clients against the new version. Create a fresh Head with the new library. Heads created with blockmalloc 0.2.1 lack a defined pool lock mode and cannot be reused. The 32-bit and 64-bit record indices use `nestedslotbox:lock4` and `nestedslotbox:lock8` respectively. To migrate live data, stop writers, read the original arena with the old build, copy the objects into the new arena and update published offsets before switching users.

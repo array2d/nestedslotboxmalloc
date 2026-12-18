@@ -69,6 +69,9 @@ int main(int count, char **arguments) {
         std::string policy = arguments[--count];
         if (policy == "first-fit") Allocator::placement = NESTEDSLOTBOXMALLOC_FIRST_FIT;
         else if (policy == "sibling-best-fit") Allocator::placement = NESTEDSLOTBOXMALLOC_SIBLING_BEST_FIT;
+#ifdef NESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM
+        else if (policy == "live-weighted-fit") Allocator::placement = NESTEDSLOTBOXMALLOC_LIVE_WEIGHTED_FIT;
+#endif
         else if (policy != "grouped") return 2;
     }
 #endif
