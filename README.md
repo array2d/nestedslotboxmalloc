@@ -189,13 +189,19 @@ In contiguous mode the Head occupies the low prefix and the Body occupies the hi
 
 ## Choose a placement policy
 
-Pass `NESTEDSLOTBOXMALLOC_BIN_PACKING` for general use. The examples and benchmarks use this policy. The creator sets the fifth argument once for the whole arena. There is no need to predict the smallest or largest request.
+Pass `NESTEDSLOTBOXMALLOC_BIN_PACKING` for general use. The examples use this policy. The creator sets the fifth argument once for the whole arena. There is no need to predict the smallest or largest request.
 
 After rounding, an object occupies $m$ consecutive slots in its target box. Each shared access record remembers one starting offset for each group $g=\lfloor\log_2 m\rfloor$. With 64 slots, the six groups cover 1, 2–3, 4–7, 8–15, 16–31 and 32–63 slots. A successful allocation updates only its group's starting point. Releasing an object moves any higher starting points in the borrowed record back to the freed offset.
 
 For example, a 512 KiB buffer and a 28.5 MiB buffer use the same level at 256 slots, but occupy 1 and 57 slots respectively. Separating their starting points lets a stream of small allocations leave the larger search in place. No group owns a box. Every process can still search all eligible space.
 
 `NESTEDSLOTBOXMALLOC_SPREAD` advances a single starting point to the next box at the allocation level, wrapping at the end of the Body. A release resets that starting point to the freed offset. Select this policy when replaying your workload shows a benefit. [Placement measurements](benchmark/README.md#placement-in-new-runs) show why the number of levels alone cannot decide.
+
+`NESTEDSLOTBOXMALLOC_FIRST_FIT` starts at box zero on every search. It visits open children in ascending order and takes the highest fitting address in the first suitable box. It keeps no search history.
+
+`NESTEDSLOTBOXMALLOC_SIBLING_BEST_FIT` compares free runs in open children of the same parent at the target level. It chooses the shortest run that fits. Ties favor the lower child index, then the higher address within that child. For example, given holes of six and three slots in that order, a three-slot request uses the second hole. The next six-slot request can still fit. The search can stop on an exact fit.
+
+The ranking is local and provisional. No positions are reserved during the scan. The allocator protects the chosen child again, checks the open mask and selects the run under the existing box lock. A competing allocation can change the result. Both policies use the same metadata budget as grouped search. Comparing siblings costs extra bitmap reads. Check [completion and latency](benchmark/README.md#comparing-placement-in-one-executable) at the intended occupancy before choosing a policy.
 
 ## Share an object safely
 

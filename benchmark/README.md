@@ -10,7 +10,7 @@ The [allocator selection guide](../README.md#choosing-an-allocator) groups desig
 
 ### Placement in new runs
 
-New runs use [grouped bin packing](../README.md#choose-a-placement-policy) without looking ahead at request sizes. The historical tables and the H024 workload at `915249b` used earlier search rules. Cluster reports identify the allocator header by its SHA-256 digest.
+The default policy uses [grouped bin packing](../README.md#choose-a-placement-policy) without looking ahead at request sizes. The historical tables and the H024 workload at `915249b` used earlier search rules. Cluster reports identify the allocator header by its SHA-256 digest.
 
 We replayed 40 configurations on a Core i9-9900KF with 8 GiB usable Body and 659,456 bytes of Head. The controls used the same padded records as the new implementation. Recent shares one offset across sizes and updates it on both allocation and release. Spread advances one box on allocation. Grouped bin packing uses one offset per power-of-two range of slot counts and rewinds on release.
 
@@ -37,6 +37,34 @@ For each stream fill, Unsplit draws two integers from 1 through 7 and discards b
 Each row identifies one history. Blank phase means completion. Phase 0 is the initial fill and phase 2k is refill k. For a rejected batch, `prefix` is the first count of successful placements with a negative margin, `lead` counts further successes, and `reserve` and `demand` are the two sums at the smallest witnessing threshold. The space-separated `losses` list gives one-based placement numbers, repeated once per unit lost. Add the losses through `prefix` to `reserve - demand` to recover the initial margin. Subtract all losses in order for the curve. `excess_slots` is the constant one-slot margin. The final three fields split the triggering hole into the left remainder, placement and right remainder.
 
 Use `python3 run.py tensorpressure A` for paired payload checks on the same input. Four shared allocators replay ten seeds at each of 75%, 87.5%, 93.75% and 96.875% requested occupancy in 8 GiB. Each seed runs once for timing and once with payload checks, giving 320 invocations per host. The report counts a pair only when both runs finish. It reports throughput only for ten complete pairs. The trace fixes the requests and their worker assignments. The operating system can interleave them differently in each run.
+
+### Comparing placement in one executable
+
+From the repository root run `python3 -B benchmark/dynamic-tensor/run.py placement-comparison` with a sibling blockmalloc checkout and C and C++17 compilers. The driver builds once and passes the policy at launch. All policies use 256 slots, an 8 GiB usable Body, a 659,456-byte Head and the same locks. On our Apple M4 the Head held 424 records. The 64 target boxes share one parent, so sibling best fit can compare every open target box here. With multiple parents its choice is local.
+
+Mixed uses 192, 216, 224, 232, 240, 244 and 248 streams. The single-process replay uses blocks 1601–1620. Eight unpinned processes on macOS used blocks 1801–1812, rotating stream assignments across phases. Timing, payload checks and latency each replay the same inputs in separate processes. We cycle policy order within each configuration and mode. Each policy appears in each position four times across twelve blocks. Linux uses the existing processor affinity and POSIX barriers. The macOS driver uses shared atomic barriers.
+
+**Mixed completion, by descending eight-process timed completions.** The final column counts inputs finishing both timing and payload checks. The Unsplit control uses 224 and 248 streams with eight processes.
+
+| Placement | One process / 140 | Eight timed / 84 ↓ | Checked / 84 | Latency / 84 | Both / 84 |
+|---|---:|---:|---:|---:|---:|
+| Sibling best fit | 140 | 84 | 84 | 84 | 84 |
+| First fit | 99 | 67 | 66 | 68 | 63 |
+| Grouped | 60 | 64 | 59 | 61 | 58 |
+
+All three finished 24 Unsplit timings. Sibling best fit and first fit finished all 24 checks. Grouped finished 17. At 248 mixed streams only sibling best fit completed any timing or payload check. It finished all twelve of each. The following speed comparison uses the 192-stream case where all policies finished every run.
+
+**Mixed at 192 streams, ordered by descending median throughput.** The first two columns of measurements are medians over twelve eight-process trials per mode. The final column uses twenty separate serial trials.
+
+| Placement | Million pairs/s ↓ | 99th percentile allocation (ns) | Candidate checks per allocation |
+|---|---:|---:|---:|
+| Grouped | 8.97 | 2,146 | 1.80 |
+| First fit | 3.97 | 2,021 | 23.80 |
+| Sibling best fit | 2.84 | 2,667 | 43.64 |
+
+Filter `results.csv` by `question=tensor-placement`. The `round` column identifies the block. `experiment` encodes pattern, stream count and mode. For successful timings divide `replacements` by `total_nanoseconds` and multiply by 1,000 to get millions of pairs per second including barriers. The `epoch` field counts completed phases. A refusal records the requested bytes. For latency use `allocation_p99_nanoseconds` only on completed runs.
+
+The serial `candidate_checks` column comes from a separate counted build using `benchmark/cluster/run.py`'s `experimental_header` with counting enabled. Replay the same events in order with the corresponding initializer policy, count entries to `nestedslotboxmalloc_enter_open_child` including repeat visits, and divide by `objects` for completed runs. The counted builds matched the refusal size or completion of all 420 serial timing trials. No counters were active in timings.
 
 ### A constant number of bytes with changing tensor shapes
 

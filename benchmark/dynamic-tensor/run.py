@@ -536,10 +536,42 @@ def capacity_margin():
                         writer.writerow([streams, pattern, policy, seed, *serial_history(library, events)])
 
 
+def placement_comparison():
+    import os
+    import subprocess
+    cluster = import_module('cluster.run')
+    os.chdir(cluster.directory)
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow(['pattern', 'streams', 'block', 'policy', 'mode', *cluster.columns['tensorbudget'].split()])
+    policies = ['grouped', 'first-fit', 'sibling-best-fit']
+    generator = random.Random(62031)
+    mixed = [('mixed', count) for count in (192, 216, 224, 232, 240, 244, 248)]
+    with TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        executable = cluster.build_tensor('slots256.matched', folder)
+        for workers, cases, blocks, modes in [
+            (1, mixed, cluster.placement_blocks, ('time',)),
+            (8, mixed + [('unsplit', 224), ('unsplit', 248)], range(1801, 1813), ('time', 'latency', 'audit'))
+        ]:
+            for pattern, count in cases:
+                for mode in modes:
+                    generator.shuffle(policies)
+                    for index, block in enumerate(blocks):
+                        case = ('tensorbudget', block, '', '', pattern, 8, count, workers, 'rotate', mode)
+                        arguments, metadata = cluster.tensor_input(case, folder)
+                        start = index % len(policies)
+                        for policy in policies[start:] + policies[:start]:
+                            output = subprocess.check_output([executable, *map(str, arguments), policy],
+                                                             text=True, timeout=30)
+                            values = list(map(int, output.strip().split(',')))
+                            writer.writerow([pattern, count, block, policy, mode, *metadata, *values])
+
+
 if __name__ == "__main__":
     actions = dict(build=compile_all, capture=store_capture, restore=restore_capture, measure=measure,
                    archive=assemble, report=report)
     actions['capacity-margin'] = capacity_margin
+    actions['placement-comparison'] = placement_comparison
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=actions)
     actions[parser.parse_args().action]()

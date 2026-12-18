@@ -3,6 +3,7 @@ extern "C" {
 }
 
 struct Allocator {
+    static inline nestedslotboxmalloc_placement placement = NESTEDSLOTBOXMALLOC_BIN_PACKING;
 #if defined(TENSOR_MATCHED_BUDGET)
     size_t bytes = TENSOR_MATCHED_BUDGET * ((arena_bytes >> 19) * 40 + 4096);
 #elif defined(TENSOR_RECORD_MEBIBYTES)
@@ -16,7 +17,7 @@ struct Allocator {
         if (process) return;
         size_t logical = 8;
         while (logical < arena_bytes) logical *= NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE;
-        if (nestedslotboxmalloc_initialize(head, bytes, logical, NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING))
+        if (nestedslotboxmalloc_initialize(head, bytes, logical, NESTEDSLOTBOXMALLOC_SEPARATE, placement))
             std::abort();
         if (logical > arena_bytes && nestedslotboxmalloc_allocate(head, logical - arena_bytes) != arena_bytes)
             std::abort();
