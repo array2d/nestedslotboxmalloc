@@ -203,7 +203,57 @@ def peer_report(samples):
     return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
 
 
+def placement_factor_report(samples):
+    trials = len(run.placement_blocks)
+    completed = defaultdict(set)
+    rates = defaultdict(dict)
+    details = []
+    for (_, pattern, target, workers, _, name), modes in samples.items():
+        width, _, policy = name.split('.')
+        case = int(width[5:]), target, workers, pattern
+        timing = {row['block']: row['released'] / row['wall_nanoseconds']
+                  for row in modes['time'] if not row['failed_request']}
+        completed[policy].update((case, block) for block in timing)
+        paired, timed, audited, _ = paired_measurements(modes, trials)
+        if paired == trials:
+            rates[policy][case] = timing
+        details.append((case, -timed, policy, audited, paired))
+    total = len(details) * trials // len(run.placement_policies)
+    lines = ['## 搜索起点与释放更新', '',
+             f'每种策略在相同的 {total} 个输入上独立计时和校验。按计时完成数降序。', '',
+             '|策略|计时完成 ↓|全部配对完成的配置|', '|---|---:|---:|']
+    for policy in sorted(run.placement_policies, key=lambda name: (-len(completed[name]), name)):
+        lines.append(f'|{policy}|{len(completed[policy])}|{len(rates[policy])}|')
+    lines += ['', '按计时净增降序。吞吐比用含阶段等待的计时，只保留双方计时和校验全部完成的配置。'
+              '先取同种子比值的中位数，再跨配置取中位数。', '',
+              '|甲 / 乙|净增 ↓|仅甲完成|仅乙完成|双方完成|双方拒绝|可比配置|吞吐比|',
+              '|---|---:|---:|---:|---:|---:|---:|---:|']
+    comparisons = []
+    for left, right in [('grouped', 'singleminimum'), ('groupedlatest', 'recent'),
+                        ('singleminimum', 'recent'), ('grouped', 'groupedlatest')]:
+        first, second = completed[left], completed[right]
+        common = rates[left].keys() & rates[right].keys()
+        ratios = [median(rates[left][case][block] / rates[right][case][block] for block in run.placement_blocks)
+                  for case in common]
+        ratio = f'{median(ratios):.3f}' if ratios else '—'
+        gain = len(first) - len(second)
+        comparisons.append((-gain, f'|{left} / {right}|{gain}|{len(first - second)}|{len(second - first)}|'
+                                   f'{len(first & second)}|{total - len(first | second)}|{len(common)}|{ratio}|'))
+    lines.extend(row for _, row in sorted(comparisons))
+    interaction = (len(completed['grouped']) - len(completed['singleminimum'])
+                   - len(completed['groupedlatest']) + len(completed['recent']))
+    lines += ['', f'采用较小地址时的分组净增减去采用最近地址时的分组净增为 {interaction} 次。', '',
+              f'按槽数、目标占用、进程数和轨迹升序，组内按计时完成数降序。每项分母为 {trials}。', '',
+              '|槽数 ↑|目标 MiB ↑|进程 ↑|轨迹|策略|计时完成 ↓|校验完成|同种子均完成|',
+              '|---:|---:|---:|---|---|---:|---:|---:|']
+    for case, negative_count, policy, audited, paired in sorted(details):
+        lines.append('|' + '|'.join(map(str, (*case, policy, -negative_count, audited, paired))) + '|')
+    return lines + ['']
+
+
 def tensor_report(samples, stage):
+    if stage == 'tensorplacementfactors':
+        return placement_factor_report(samples)
     if stage in run.peer_stages:
         return peer_report(samples)
     if stage == 'tensorgaps':
@@ -255,7 +305,7 @@ def inspect(folder):
             require(re.fullmatch('[a-f0-9]{64}',settings[dependency]))
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
     require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
-    processors=16 if stage in ('tensor','tensorplacement') else 8
+    processors=16 if stage in ('tensor',*run.placement_stages) else 8
     require(settings['cpu_quota'] is None or settings['cpu_quota']>=processors)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
     require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=processors and settings['representative_processors']==processors)
@@ -486,7 +536,8 @@ def inspect(folder):
             full=sum(row['final_records']==row['record_capacity'] for row in failures)
             bounds.append([target,streams,pairs,1+(streams+3)//4+pairs*streams,rows[0]['record_capacity'],f'{len(failures)}/{len(rows)}',full])
         lines+=['|'+'|'.join(map(str,row))+'|' for row in sorted(bounds)]+['']
-    if tensor_samples:lines+=tensor_report(tensor_samples,stage)
+    if tensor_samples and (complete or stage != 'tensorplacementfactors'):
+        lines += tensor_report(tensor_samples, stage)
     if stage=='reclamation':
         lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']
         labels=['兄弟入口关闭后改用旧记录','兄弟入口以不同记录重开','同组两叶先左后右','同组两叶先右后左','同组两叶同时放行','扫描快照后注册','已注册但尚未发布保护','扫描命中已发布保护']
