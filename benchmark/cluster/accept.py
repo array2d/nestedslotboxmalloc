@@ -21,6 +21,46 @@ def read(path):
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
+def check_gaps(key, values, snapshot):
+    failure = values['failed_request']
+    if not failure:
+        require(snapshot == '-')
+        return
+    rank, *entries = snapshot.split()
+    offsets = dict(tuple(map(int, entry.split(':'))) for entry in entries)
+    require(len(offsets) == len(entries))
+    completed = values['completed_phases']
+    live, refused = {}, {}
+    for event in run.tensor_trace(*key)[0].splitlines()[2:]:
+        step, stream, identity, length = map(int, event.split())
+        if step > completed:
+            break
+        if identity < 0:
+            del live[-identity]
+            continue
+        worker = (stream + step) % values['workers']
+        if step == completed and identity not in offsets:
+            refused.setdefault(worker, length)
+            continue
+        require(worker not in refused)
+        live[identity] = length
+    require(live.keys() == offsets.keys() and refused and int(rank) == min(refused) and refused[int(rank)] == failure)
+    unit = 1 << 19
+    ends = [0] * (values['body_mebibytes'] // 128)
+    gaps = []
+    for identity, offset in sorted(offsets.items(), key=lambda pair: pair[1]):
+        require(0 <= offset < values['body_mebibytes'] << 20 and offset % unit == 0)
+        box, start = divmod(offset // unit, 256)
+        end = start + (live[identity] + unit - 1) // unit
+        require(ends[box] <= start and end <= 256)
+        gaps.append(start - ends[box])
+        ends[box] = end
+    gaps.extend(256 - end for end in ends)
+    needed = (failure + unit - 1) // unit
+    values.update(free_slots=sum(gaps), largest_gap=max(gaps), needed=needed,
+                  cause='总量不足' if sum(gaps) < needed else '盒内连续段不足' if max(gaps) < needed else '存在可用段')
+
+
 def check_tensor(case, row, cache):
     _, block, _, _, pattern, size, groups, workers, _, mode = case
     key = pattern, groups, block
@@ -39,11 +79,11 @@ def check_tensor(case, row, cache):
         cache[key] = sha256(trace).hexdigest(), objects, phases, counts, released, requested
     digest_value, objects, phases, counts, released, requested = cache[key]
     require(row['trace_digest'] == digest_value)
-    values = {k: int(v) for k, v in row.items() if k != 'trace_digest'}
+    values = {k: int(v) for k, v in row.items() if k not in ('trace_digest', 'live_offsets')}
     require(min(values.values()) >= 0)
     require([values[k] for k in ('workers', 'body_mebibytes', 'live_bytes', 'objects', 'phases')] ==
-            [workers, size * 1024, groups << 25, objects, phases])
-    if case[0] == 'tensorbudget':
+            [workers, size * 1024, groups * run.tensor_stream_bytes(pattern), objects, phases])
+    if case[0] in ('tensorbudget', 'tensorgaps'):
         name, budget = case[3].split('.')[:2]
         total = values['metadata_bytes']
         available = values['record_bytes']
@@ -73,10 +113,20 @@ def check_tensor(case, row, cache):
     require(0 < values['elapsed_nanoseconds'] <= values['wall_nanoseconds'])
     require(values['reused_bytes'] <= values['replaced_bytes'] ==
             (sum(counts[:completed]) if mode == 'audit' else 0))
-    require(values['quiet_retry'] <= int(bool(failure) and mode == 'audit'))
+    if case[0] == 'tensorgaps':
+        check_gaps(key, values, row['live_offsets'])
+    require(values['quiet_retry'] <= int(bool(failure) and (mode == 'audit' or case[0] == 'tensorgaps')))
     for column in ('allocation_percentile_99', 'release_percentile_99'):
         require(bool(values[column]) == (mode == 'latency' and not failure))
     return values
+
+
+def paired_measurements(modes, trials):
+    timing, audit = ({row['block']: row for row in modes[mode] if not row['failed_request']}
+                     for mode in ('time', 'audit'))
+    paired = len(timing.keys() & audit.keys())
+    rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing.values()) if paired == trials else 0
+    return paired, len(timing), len(audit), rate
 
 
 def pressure_report(samples):
@@ -87,19 +137,132 @@ def pressure_report(samples):
              '|---:|---|---:|---:|---:|---:|']
     entries = []
     for (_, _, target, _, _, name), modes in samples.items():
-        timing, audit = ({row['block']: row for row in modes[mode] if not row['failed_request']}
-                         for mode in ('time', 'audit'))
-        paired = len(timing.keys() & audit.keys())
-        rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing.values()) if paired == 10 else 0
+        paired, timed, audited, rate = paired_measurements(modes, 10)
         entries.append(((target, -paired, -rate, name),
-                        [target, name, f'{paired}/10', f'{len(timing)}/10', f'{len(audit)}/10', f'{rate:.3f}' if rate else '—']))
+                        [target, name, f'{paired}/10', f'{timed}/10', f'{audited}/10', f'{rate:.3f}' if rate else '—']))
     return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
 
 
+def gap_report(samples):
+    lines = ['## 拒绝后的空闲分布', '',
+             '按目标占用和模式升序。每个种子独立执行。选取报告失败的最低进程编号，在所有进程停稳后、单次重试前重建布局。'
+             '单槽为 512 KiB，每盒 256 槽，空闲段不能跨盒合并。快照只描述停稳时刻。', '',
+             '|目标 MiB ↑|模式|批数|完成|总量不足|盒内连续段不足|存在可用段|重试成功|',
+             '|---:|---|---:|---:|---:|---:|---:|---:|']
+    details = []
+    for (_, _, target, *_), modes in sorted(samples.items()):
+        for mode, rows in sorted(modes.items()):
+            failures = [row for row in rows if row['failed_request']]
+            counts = Counter(row['cause'] for row in failures)
+            summary = [target, mode, len(rows), len(rows) - len(failures), counts['总量不足'],
+                       counts['盒内连续段不足'], counts['存在可用段'], sum(row['quiet_retry'] for row in failures)]
+            lines.append('|' + '|'.join(map(str, summary)) + '|')
+            for row in failures:
+                details.append([target, mode, row['block'], row['trial'], row['completed_phases'], row['failed_request'],
+                                row['needed'], row['free_slots'], row['largest_gap'], row['final_records'],
+                                row['record_capacity'], row['quiet_retry']])
+    lines += ['', '|目标 MiB ↑|模式|种子|批次|已完成阶段|请求字节|所需槽|空闲槽|最大连续槽|已用记录|记录容量|重试成功|',
+              '|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+    return lines + ['|' + '|'.join(map(str, row)) + '|' for row in sorted(details)] + ['']
+
+
+def boundary_report(samples):
+    lines = ['## 512 KiB 分界', '',
+             '按请求字节升序，组内按包含阶段间隔的吞吐中位数降序。每次 8 进程共 4,096 对。'
+             '仅展示 15 次计时和一次载荷校验全部完成的吞吐。Cxlalloc 的 8 GiB 是初始映射参数，不能当成固定容量上限。', '',
+             '|字节 ↑|配置|计时完成|校验完成|百万对每秒 ↓|', '|---:|---|---:|---:|---:|']
+    entries = []
+    for (_, pattern, *_, name), modes in samples.items():
+        size = run.tensor_stream_bytes(pattern)
+        timing = [row for row in modes['time'] if not row['failed_request']]
+        valid = sum(not row['failed_request'] for row in modes['audit'])
+        rate = median(row['released'] * 1000 / row['wall_nanoseconds'] for row in timing) if len(timing) == 15 and valid else 0
+        entries.append(((size, -rate, name), [size, name, f'{len(timing)}/15', valid, f'{rate:.3f}' if rate else '—']))
+    return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
+
+
+def peer_report(samples):
+    trials = len(run.peer_models)
+    lines = ['## 同种子共享分配器对照', '',
+             '按满载拆分组数和目标占用递增，混合尺寸单列。组内按完整配对数、吞吐中位数降序。'
+             f'每对使用同一种子的计时和载荷校验，只有 {trials} 对全部完成才报告含同步等待的吞吐。'
+             '不同实现的管理区、对齐开销和扩展行为可能不同，Cxlalloc 的初始映射不代表容量上限。', '',
+             '|轨迹|目标 MiB|拆分组数 ↑|配置|完整配对 ↓|计时完成|校验完成|百万对每秒 ↓|',
+             '|---|---:|---:|---|---:|---:|---:|---:|']
+    entries = []
+    for (_, pattern, target, _, _, name), modes in samples.items():
+        paired, timed, audited, rate = paired_measurements(modes, trials)
+        split = -1
+        if pattern in run.tensor_split_counts:
+            split = target // 32 * run.tensor_split_counts[pattern]
+        if pattern.startswith('split-'):
+            split = int(pattern.split('-')[1])
+        entries.append(((split, target, -paired, -rate, name),
+                        [pattern, target, split if split >= 0 else '—', name, f'{paired}/{trials}',
+                         timed, audited, f'{rate:.3f}' if rate else '—']))
+    return lines + ['|' + '|'.join(map(str, row)) + '|' for _, row in sorted(entries)] + ['']
+
+
+def placement_factor_report(samples):
+    trials = len(run.placement_blocks)
+    completed = defaultdict(set)
+    rates = defaultdict(dict)
+    details = []
+    for (_, pattern, target, workers, _, name), modes in samples.items():
+        width, _, policy = name.split('.')
+        case = int(width[5:]), target, workers, pattern
+        timing = {row['block']: row['released'] / row['wall_nanoseconds']
+                  for row in modes['time'] if not row['failed_request']}
+        completed[policy].update((case, block) for block in timing)
+        paired, timed, audited, _ = paired_measurements(modes, trials)
+        if paired == trials:
+            rates[policy][case] = timing
+        details.append((case, -timed, policy, audited, paired))
+    total = len(details) * trials // len(run.placement_policies)
+    lines = ['## 搜索起点与释放更新', '',
+             f'每种策略在相同的 {total} 个输入上独立计时和校验。按计时完成数降序。', '',
+             '|策略|计时完成 ↓|全部配对完成的配置|', '|---|---:|---:|']
+    for policy in sorted(run.placement_policies, key=lambda name: (-len(completed[name]), name)):
+        lines.append(f'|{policy}|{len(completed[policy])}|{len(rates[policy])}|')
+    lines += ['', '按计时净增降序。吞吐比用含阶段等待的计时，只保留双方计时和校验全部完成的配置。'
+              '先取同种子比值的中位数，再跨配置取中位数。', '',
+              '|甲 / 乙|净增 ↓|仅甲完成|仅乙完成|双方完成|双方拒绝|可比配置|吞吐比|',
+              '|---|---:|---:|---:|---:|---:|---:|---:|']
+    comparisons = []
+    for left, right in [('grouped', 'singleminimum'), ('groupedlatest', 'recent'),
+                        ('singleminimum', 'recent'), ('grouped', 'groupedlatest')]:
+        first, second = completed[left], completed[right]
+        common = rates[left].keys() & rates[right].keys()
+        ratios = [median(rates[left][case][block] / rates[right][case][block] for block in run.placement_blocks)
+                  for case in common]
+        ratio = f'{median(ratios):.3f}' if ratios else '—'
+        gain = len(first) - len(second)
+        comparisons.append((-gain, f'|{left} / {right}|{gain}|{len(first - second)}|{len(second - first)}|'
+                                   f'{len(first & second)}|{total - len(first | second)}|{len(common)}|{ratio}|'))
+    lines.extend(row for _, row in sorted(comparisons))
+    interaction = (len(completed['grouped']) - len(completed['singleminimum'])
+                   - len(completed['groupedlatest']) + len(completed['recent']))
+    lines += ['', f'采用较小地址时的分组净增减去采用最近地址时的分组净增为 {interaction} 次。', '',
+              f'按槽数、目标占用、进程数和轨迹升序，组内按计时完成数降序。每项分母为 {trials}。', '',
+              '|槽数 ↑|目标 MiB ↑|进程 ↑|轨迹|策略|计时完成 ↓|校验完成|同种子均完成|',
+              '|---:|---:|---:|---|---|---:|---:|---:|']
+    for case, negative_count, policy, audited, paired in sorted(details):
+        lines.append('|' + '|'.join(map(str, (*case, policy, -negative_count, audited, paired))) + '|')
+    return lines + ['']
+
+
 def tensor_report(samples, stage):
+    if stage == 'tensorplacementfactors':
+        return placement_factor_report(samples)
+    if stage in run.peer_stages:
+        return peer_report(samples)
+    if stage == 'tensorgaps':
+        return gap_report(samples)
+    if stage == 'tensorboundary':
+        return boundary_report(samples)
     if stage == 'tensorpressure':
         return pressure_report(samples)
-    clock = 'wall_nanoseconds' if stage in ('tensorlevels', 'tensorplacement') else 'elapsed_nanoseconds'
+    clock = 'wall_nanoseconds' if stage in ('tensorlevels', 'tensorplacement', 'tensorrecords') else 'elapsed_nanoseconds'
     gaps = '保留阶段间隔。' if clock == 'wall_nanoseconds' else '去除阶段间隔。'
     lines = ['## 多进程张量分配回放', '',
              '每行是一个配置。按容量、轨迹、占用、进程和交接方式分组，组内按完整计时批次数和吞吐中位数降序。'
@@ -109,12 +272,12 @@ def tensor_report(samples, stage):
              '|可用 GiB|轨迹|目标 MiB|进程|交接|配置|校验|计时完成 ↓|对数每秒 ↓|旧字节覆盖|申请第 99 百分位 ns|释放第 99 百分位 ns|',
              '|---:|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|']
     entries = []
-    trials = {'tensor': 5, 'tensorlarge': 1, 'tensorbudget': 5, 'tensorlevels': 10, 'tensorplacement': 18}[stage]
+    trials = {'tensor': 5, 'tensorlarge': 1, 'tensorbudget': 5, 'tensorlevels': 10, 'tensorplacement': 18, 'tensorrecords': 10}[stage]
     for key, modes in samples.items():
         audit, timing, latency = (modes[m] for m in ('audit', 'time', 'latency'))
         rates = [r['released'] * 1e9 / r[clock] for r in timing if not r['failed_request']]
-        rate = round(median(rates)) if len(rates) == trials else 0
         valid = bool(audit and not audit[0]['failed_request'])
+        rate = round(median(rates)) if len(rates) == trials and (stage != 'tensorrecords' or valid) else 0
         reuse = f"{audit[0]['reused_bytes'] / audit[0]['replaced_bytes']:.2%}" if valid else '—'
         tails = [median(r[k] for r in latency) if len(latency) == 3 and all(not r['failed_request'] for r in latency)
                  else '—' for k in ('allocation_percentile_99', 'release_percentile_99')]
@@ -129,15 +292,20 @@ def tensor_report(samples, stage):
 def inspect(folder):
     require(not folder.is_symlink())
     settings=json.loads((folder/'environment.json').read_text())
-    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_header_sha256 blockmalloc_commit stage node start manifest boost_version baseline_header'.split()))
+    require(set(settings) <= set('architecture linux_release cgroup_version oom_kills_observable cpu_quota allowed_count representative_processors memory_limit_bytes compiler record_index_bits allocator_header_sha256 blockmalloc_commit stage node start manifest boost_version baseline_header cxlalloc_header_sha256 cxlalloc_library_sha256 control_sha256'.split()))
     stage=settings['stage']
     require(stage in ('reclamation','smoke','diagnose','regions','supplement','sustained','search','frontier','readers','paired','filter',*run.tensor_stages,*run.scales) and settings['node'] in ('A','B','C'))
     require(re.fullmatch('nestedslotboxmalloc-'+settings['node']+'-'+stage+r'-\d{8}T\d{6}Z-[a-f0-9]{12}',folder.name))
     require(settings['manifest']==run.manifest(stage))
     require(settings['allocator_header_sha256']==run.allocator_header_sha256)
+    if stage in run.peer_controls:
+        require(re.fullmatch('[a-f0-9]{64}',settings['control_sha256']))
+    if stage in run.cxlalloc_stages:
+        for dependency in ('cxlalloc_header_sha256','cxlalloc_library_sha256'):
+            require(re.fullmatch('[a-f0-9]{64}',settings[dependency]))
     if stage=='paired':require(settings['baseline_header']==run.baseline_digest)
-    require(settings['blockmalloc_commit']=='781d8ce8b378bc73c83332b0e9c89ea77a2581a0')
-    processors=16 if stage in ('tensor','tensorplacement') else 8
+    require(settings['blockmalloc_commit']==run.blockmalloc_commit)
+    processors=16 if stage in ('tensor',*run.placement_stages) else 8
     require(settings['cpu_quota'] is None or settings['cpu_quota']>=processors)
     require(settings['cgroup_version']==1 and type(settings['oom_kills_observable']) is bool)
     require((3<<30)<=settings['memory_limit_bytes']<(1<<60) and settings['allowed_count']>=processors and settings['representative_processors']==processors)
@@ -156,7 +324,7 @@ def inspect(folder):
             number=int(row['trial'])
             require(1<=number<=len(ledger) and schedule[number-1][0]==kind)
             for key,value in row.items():
-                if key not in ('outcome','kind','trace_digest'):int(value)
+                if key not in ('outcome','kind','trace_digest','live_offsets'):int(value)
             results[number].append(row)
     complete=len(ledger)==len(schedule)
     groups=defaultdict(Counter)
@@ -193,12 +361,13 @@ def inspect(folder):
             if kind=='pages':page_failures.append((number,configuration,'mapping-error' if entry['status']=='exit-70' else entry['status'],0,0))
             complete=False
             continue
-        if kind in ('tensor','tensorbudget'):
+        if kind in run.tensor_kinds:
             require(len(rows)==1)
             pattern,size,groups_count,workers,assignment,mode=arguments
             values=check_tensor(schedule[number-1],rows[0],tensor_inputs)
             values['block']=block
-            tensor_samples[(size,pattern,groups_count*32,workers,assignment,configuration)][mode].append(values)
+            target=values['live_bytes'] >> 20
+            tensor_samples[(size,pattern,target,workers,assignment,configuration)][mode].append(values)
             if int(entry['memory_limit_hits']):complete=False
             continue
         if kind=='reclamation':
@@ -350,7 +519,25 @@ def inspect(folder):
                 '每流保留 32 MiB。unsplit、onepair、twopairs 每流八个对象，其中小于 512 KiB 的对象对分别有零、一、两对。'
                 'flat 直接搜索空闲位，summary 维护区间摘要。wide 和 coarse 的粒度分别是 64 和 512 KiB。'
                 'double 将 256 槽的管理区加倍，仅用于诊断。每组十次计时，容量拒绝保留。','']
-    if tensor_samples:lines+=tensor_report(tensor_samples,stage)
+    if stage=='tensorrecords':
+        lines+=['## 管理区容量与必要下界','',
+                '256 槽下，每流 32 MiB，每流拆分 p 对，g 流至少需要 1 + ⌈g/4⌉ + pg 条记录。'
+                '下界只说明必要条件，实际布局可能需要更多记录。按目标占用和拆分对数递增。'
+                '下表统计所有模式，后续吞吐表要求载荷校验和十次计时全部完成。','',
+                '|目标 MiB ↑|流数|每流拆分对|必要下界|容量|拒绝批数 / 已跑批数|拒绝时记录已满|',
+                '|---:|---:|---:|---:|---:|---:|---:|']
+        bounds=[]
+        for (_,pattern,target,_,_,name),modes in tensor_samples.items():
+            if name!='slots256.matched':continue
+            streams=target//32
+            pairs=run.tensor_split_counts[pattern]
+            rows=[row for group in modes.values() for row in group]
+            failures=[row for row in rows if row['failed_request']]
+            full=sum(row['final_records']==row['record_capacity'] for row in failures)
+            bounds.append([target,streams,pairs,1+(streams+3)//4+pairs*streams,rows[0]['record_capacity'],f'{len(failures)}/{len(rows)}',full])
+        lines+=['|'+'|'.join(map(str,row))+'|' for row in sorted(bounds)]+['']
+    if tensor_samples and (complete or stage != 'tensorplacementfactors'):
+        lines += tensor_report(tensor_samples, stage)
     if stage=='reclamation':
         lines+=['','## 受控回收交错','','按调度编号递增。成功要求到达暂停点、16 个存活对象逐字节不变、回收后仅根记录存活。','','|编号|交错|成功次数|','|---:|---|---:|']
         labels=['兄弟入口关闭后改用旧记录','兄弟入口以不同记录重开','同组两叶先左后右','同组两叶先右后左','同组两叶同时放行','扫描快照后注册','已注册但尚未发布保护','扫描命中已发布保护']

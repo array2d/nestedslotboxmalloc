@@ -1,4 +1,49 @@
-\section{Which space is eligible for search?}\label{section:model}
+\section{A space--time model of placement}\label{section:model}
+
+\subsection{Which objects must coexist?}
+Index events by their position in a serial history. Object $i$ arrives at $a_i$, departs at $d_i$ and holds $c_i$ bytes after rounding. A placement fixes its offset $x_i$ for the whole lifetime. In the time--address plane its rectangle is
+\[
+ [a_i,d_i)\times[x_i,x_i+c_i).
+\]
+Rectangles must have disjoint interiors~\cite{storageallocation}. We use half-open intervals so that a released address can be reused. Our allocator also requires each object to lie inside one box of the appropriate level (Section~\ref{section:design}). We ask whether a partially placed history can still reach a particular live set without moving any object.
+
+Fix a target event $u$ in the planned trace. After event $t\le u$, project the layout onto that target. Keep the offsets of objects with $a_i\le t\le u<d_i$. Erase every object that dies by $u$, even if it is still live at $t$. The objects with $t<a_i\le u<d_i$ still need positions. This relaxation can make a placement look feasible too long, but a failure even with these extra holes rules out completion.
+
+\subsection{A bound that changes with each placement}
+Consider one level with a fixed partition into boxes of $N$ slots. Count every box that could be used, including empty boxes whose records have yet to be created. Assume all objects considered here use this level, with sizes $s_i$ in whole slots. A run cannot cross a box boundary. Treat a reserved region as permanently occupied. Let $\mathcal F_{t,u}$ be the multiset of maximal free run lengths in the projection and $\mathcal Q_{t,u}$ the multiset of sizes still to place at $u$.
+
+For each integer threshold $1\le m\le N$, we measure supply, demand and their margin in units of $m$ consecutive slots.
+\begin{equation}\label{equation:runreserve}
+\begin{aligned}
+ R_{t,u}(m)&=\sum_{r\in\mathcal F_{t,u}}\lfloor r/m\rfloor,\\
+ D_{t,u}(m)&=\sum_{s\in\mathcal Q_{t,u}}\lfloor s/m\rfloor,\\
+ B_{t,u}(m)&=R_{t,u}(m)-D_{t,u}(m).
+\end{aligned}
+\end{equation}
+At $m=1$ this is ordinary space accounting. Larger thresholds distinguish a long run from several smaller holes. The threshold need not itself occur as a request. We omit $t,u$ when the prefix and target are clear.
+
+\begin{proposition}[Loss of capacity at a fixed target]\label{proposition:margin}
+A continuation reaching $u$ requires $B_{t,u}(m)\ge0$ for every $m$. As $t$ advances toward the same $u$, each margin is nonincreasing. Placing a surviving object of $s$ slots in a projected run of length $r=a+s+b$, leaving fragments $a,b$, decreases the margin by
+\begin{equation}\label{equation:loss}
+ \lfloor r/m\rfloor-\lfloor a/m\rfloor
+ -\lfloor s/m\rfloor-\lfloor b/m\rfloor .
+\end{equation}
+This loss is at most two units, or one at a run boundary.
+\end{proposition}
+
+\begin{proof}
+Each object still to place must fit in one projected run. In any run the sum of the floors of its assigned sizes divided by $m$ is at most the floor of the run length divided by $m$. Summing proves necessity. A release or an allocation that dies by $u$ leaves both projected multisets unchanged. A surviving allocation replaces $r$ by $a,b$ in supply and removes $s$ from demand. Subtracting gives Equation~\eqref{equation:loss}, the floor of the sum of the three remainders modulo $m$ divided by $m$. Each remainder lies in $[0,m)$, and at a boundary one is zero.
+\end{proof}
+
+\paragraph{What a certificate means.}
+A negative margin proves that every continuation to this target fails. The converse is false. Runs of lengths 1 and 4 pass every threshold for requests of 2 and 3, yet both requests need the longer run. The first negative margin can therefore occur after the last feasible placement. For an allocation-only refill we choose its end as $u$. All current objects survive to that point, so the projection is the observed layout.
+
+\paragraph{What changes across targets.}
+A release can restore capacity for a later target. At a snapshot, freeing $s$ slots between holes of lengths $a,b$ increases the supply at threshold $m$ by
+\begin{equation}\label{equation:runjoin}
+ \lfloor(a+s+b)/m\rfloor-\lfloor a/m\rfloor-\lfloor b/m\rfloor .
+\end{equation}
+Two identical histograms of free runs can thus evolve differently depending on which object dies next. The monotonicity claim holds only for fixed $u$. Across levels a child consumes a parent slot, so we cannot add their supplies. Section~\ref{section:fanout} bounds the boxes and records needed by the live set across levels.
 
 \subsection{Eligibility at handoff}
 To identify a loss of reusable space, we follow a producer's objects through a change of workers. We focus on groups that retain at least one live neighbor because an empty group can return to a global pool even when individual holes cannot.
@@ -8,33 +53,4 @@ G_c(r)=E(r)\cap P\cap A_c .
 \end{equation}
 A position drops out of the intersection if the bitmap still shows it as occupied or the slab belongs to a different worker. In the database replay we change these two conditions independently and measure which positions a successor recovers (Appendix~\ref{section:handoffresults}). For variable-length runs, the successor must also satisfy alignment and box boundaries. Since two candidate runs can overlap, their lengths do not in general add up to the available capacity.
 
-For each released block $h$, let $I_h$ denote its old requested byte interval. For replacements with intervals $J_i$, define distinct and cumulative overlap
-\begin{equation}\label{equation:overlap}
-D=\sum_{h\in H}\left|I_h\cap\bigcup_i J_i\right|,\qquad
-R=\sum_{h\in H}\sum_i |I_h\cap J_i|.
-\end{equation}
-We merge half-open intersections per old object for $D$. $R$ counts repeated coverage. Both exclude padding. A new payload page is an offset page absent before handoff. Neither measure tracks residency.
-
-\paragraph{Capacity reserved by ownership.}
-\textit{[Derived]} Consider one pool and size class before any release. Each owner $i$ packs $n_i$ live blocks into exclusive slabs holding $b$ blocks of $d$ bytes each. A new owner cannot use the spare capacity
-\begin{equation}\label{equation:slack}
-S=d\sum_{i=1}^{T}\bigl(b\lceil n_i/b\rceil-n_i\bigr).
-\end{equation}
-Here $T$ counts distinct allocation identities with live blocks in this class. Only partly filled slabs contribute, so $0\le S\le T(b-1)d$. Adding owners can increase $S$ even at fixed live payload. A partition into full slabs still gives $S=0$. In a multi-host service, 10,000--100,000 threads might share far fewer allocation identities. If each identity held one 4~KiB block in its own 512~KiB slab, the unused 508~KiB per owner would total 4.84~GiB for 10,000 owners or 48.45~GiB for 100,000. These are hypothetical scales.
-
-\textit{[Cited]} The tested Cxlalloc revision~\cite{cxlalloc} limits thread identifiers to 512 per heap (\nolinkurl{lib.rs}, \nolinkurl{thread.rs}). Its default cache of unassigned slabs is empty. Partly filled slabs still belong to individual threads (\nolinkurl{heap.rs}).
-
-\subsection{How a few survivors can pin many slabs}\label{section:prediction}
-
-The same number of survivors can confine a successor to different fractions of the original range. Keeping the first few objects in allocation order may leave most slabs completely empty. Scattering the same objects across slabs can instead leave a live neighbor beside many more holes. To quantify this effect, let $M$ objects of $d$ bytes fill $M/b$ slabs with $b$ blocks each. Assume whole-page blocks and a successor unable to use remote frees in nonempty slabs. Choose $s$ survivors uniformly without replacement. Let $Z$ count slabs with survivors and $U_1$ count distinct payload page bytes through the first refill.
-
-\textit{[Derived]} A slab avoids all survivors exactly when the sample comes from the other $M-b$ blocks. By linearity of expectation and counting the slots available to the new writer,
-\begin{equation}\label{equation:pinned}
-\begin{aligned}
-\mathbb{E}[Z]&=\frac{M}{b}\left(1-\frac{\binom{M-b}{s}}{\binom{M}{s}}\right),\\
-U_1&\ge d\,(M-s+bZ).
-\end{aligned}
-\end{equation}
-All $M$ blocks were touched. At most $M-bZ$ can absorb the $M-s$ replacements, leaving $bZ-s$ fresh blocks to write. Prefix survivors give $Z=\lceil s/b\rceil$. Shared runs avoid this ownership constraint but still incur padding and placement costs.
-
-\textit{[Cited]} In the tested Cxlalloc revision~\cite{cxlalloc}, \nolinkurl{size/large.rs} gives 128 blocks per 512~KiB slab for 4,096-byte requests. \textit{[Derived]} For $M=2048$, $b=128$ and $s=32$, the expected lower bound is 14.8771~MiB for random survivors. \textit{[Measured]} We also evaluated the bound with the actual survivors, treating each consecutive group of 128 allocation indices as one slab. In all 32 random and 32 prefix Linux trials of the paired series (Section~\ref{section:provenance}), the observed $U_1$ equaled the resulting bound. The random mean was 14.84375~MiB (range 13.875 to 15.875) and all prefix trials covered 8.375~MiB. The theoretical expectation averages over all possible samples. We performed this check after observing the traces. It does not reconstruct internal slab identities or predict later rounds.
+Appendix~\ref{section:ownershipbounds} quantifies how ownership restricts supply. Appendix~\ref{section:owners} tests that bound while holding live payload fixed.

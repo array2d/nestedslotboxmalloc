@@ -17,6 +17,7 @@ function(add_model_check slots record_index_type)
     endif()
     add_executable(${model} 18_model_check.c)
     target_compile_definitions(${model} PRIVATE
+        $<$<BOOL:${NESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM}>:NESTEDSLOTBOXMALLOC_LIVE_HISTOGRAM>
         NESTEDSLOTBOXMALLOC_SLOTS_PER_NODE=${slots}
         NESTEDSLOTBOXMALLOC_RECORD_INDEX_TYPE=${record_index_type}
     )

@@ -2,7 +2,7 @@ Source: nestedslotboxmalloc
 Section: libs
 Priority: optional
 Maintainer: miaobyte <peng.li24@nio.com>
-Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev (>= 0.2.1)
+Build-Depends: debhelper (>= 12), cmake, build-essential, libblockmalloc2-dev (>= 0.2.2)
 Standards-Version: 4.5.0
 Homepage: https://github.com/array2d/nestedslotboxmalloc
 
@@ -17,6 +17,6 @@ Section: libdevel
 Conflicts: libnestedslotboxmalloc1-dev
 Replaces: libnestedslotboxmalloc1-dev
 Architecture: any
-Depends: libnestedslotboxmalloc2 (= ${binary:Version}), libblockmalloc2-dev (>= 0.2.1), ${misc:Depends}
+Depends: libnestedslotboxmalloc2 (= ${binary:Version}), libblockmalloc2-dev (>= 0.2.2), ${misc:Depends}
 Description: development files for libnestedslotboxmalloc2
  Header files and CMake configuration for developing against libnestedslotboxmalloc2.

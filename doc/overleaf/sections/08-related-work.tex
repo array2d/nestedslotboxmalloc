@@ -1,5 +1,7 @@
 \section{Related work}\label{section:related}
 
+Classical dynamic storage allocation asks how tightly one can pack objects given their lifetimes and sizes~\cite{storageallocation}. A replay poses a related question with a different constraint. A prefix has already fixed some addresses. Section~\ref{section:model} tests whether those commitments alone rule out a particular future live set, even after relaxing the constraints on intervening objects.
+
 Size distributions provide a useful way to read the comparisons, provided we also ask who will reuse the space. A short-lived buffer that returns to its original worker exercises a different part of an allocator from an equally sized buffer whose producer has stopped. Table~\ref{table:contexts} summarizes these distinctions. Each entry describes a reason to consider a design and a workload that can expose its cost.
 
 \begin{table*}[t]
@@ -15,7 +17,7 @@ Allocator or index & Workload to consider & Evidence and tradeoff\\
 Binary buddy & Aligned requests near powers of two & Splitting and merging preserve alignment. A request just above a power of two nearly doubles its charge~\cite{buddy}.\\
 Boost sequential fit & Small live sets with short free lists & It covered the fewest payload pages in the staged refill (Table~\ref{table:six}), but timed out under rotation (Table~\ref{table:comparison}).\\
 Boost tree best fit & Mixed lengths near a fixed capacity limit & Shared trees sustained a larger live set than boxes. A request must fit within one partition (Table~\ref{table:sustained}).\\
-Cxlalloc & Repeated sizes with short lifetimes and local reuse & It led the decoder replay. Thread-owned slabs can restrict a new owner's reach (Table~\ref{table:dynamic}, Figure~\ref{figure:owners}).\\
+Cxlalloc & Repeated sizes with short lifetimes and local reuse & It led the one- and sixteen-process decoder replays. Both eight-process assignments had an incomplete trial. Thread-owned slabs can restrict a new owner's reach (Table~\ref{table:dynamic}, Figure~\ref{figure:owners}).\\
 Flat bitmap & Repeated small requests or fixed cache units & Partitioning helped short rotations. Longer histories left gaps too short for the next run (Section~\ref{section:flatcontrol}).\\
 Lightning & Applications that require logged allocation & Logging is part of the tested buddy design~\cite{lightning}. We did not evaluate recovery, and wide replays had abnormal exits (Table~\ref{table:dynamic}).\\
 Nested Slot Boxes & Cross-process handoff of buffers that fit whole slots & No worker reserves free slots. A change in tensor shape can still exhaust boxes at constant live demand (Figure~\ref{figure:shapes}).\\
@@ -24,6 +26,8 @@ Process heaps & Threads sharing one process & The thread controls in Table~\ref{
 \bottomrule
 \end{tabular}
 \end{table*}
+
+The floor count in Equation~\eqref{equation:runreserve} is an instance of a familiar packing bound. A nonnegative superadditive weight for each size bounds the total weight that fits in a bin~\cite{dualfeasible}. Here each surviving interval fixes a boundary, so bin capacities differ and change with the prefix. Our use of the bound is to follow those changes for one target and compare the first detectable deficit with both the loss of feasibility and the eventual refusal.
 
 \paragraph{Placement and ownership.}
 Wilson et al.\ distinguish allocation policy from the mechanisms used to implement it and question the use of random lifetimes to stand in for applications~\cite{wilson}. That distinction motivates our paired histories. We change which objects survive while keeping their count fixed, or change the order of requests while preserving the size histogram. These interventions expose particular costs of a policy without assuming that a random sample describes a service.

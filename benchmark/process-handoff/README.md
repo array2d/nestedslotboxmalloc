@@ -2,48 +2,46 @@
 
 [Driver](main.cpp) · [Schedule and validation](run.py) · [Recorded trials](../results.csv) · [Model](../../doc/overleaf/sections/03-model.tex) · [Evaluation](../../doc/overleaf/sections/07-evaluation.tex)
 
-A worker takes the next stripe of objects, checks every requested byte, frees the old objects and installs replacements. At eight workers, Nested Slot Boxes led on the mixed sequence and Cxlalloc led on fixed 600-byte objects. Faster individual calls did not always yield faster replacement. First writes, reading the old data and delays between workers all affect throughput.
+A worker takes the next stripe, verifies the bytes, releases each object and fills its replacement. The local rerun uses the current grouped starting offsets and blockmalloc 0.2.2.
 
 ## Concurrent replacement
 
-Each row gives millions of verified replacements per second. Both tables are sorted by **eight workers, descending**. Each cell divides 16,384 replacements by the median elapsed time across six fresh services. A single worker is a local control. Sixteen workers share eight physical cores.
+Rates in million replacements/s divide 16,384 replacements by median elapsed time over six trials. Rows descend by eight-worker rate.
 
 ### Mixed sizes
 
 | Allocator | 1 | 2 | 4 | 8 ↓ | 16 |
-|---|---:|---:|---:|---:|---:|
-| Nested Slot Boxes | 2.487 | 4.665 | 6.298 | 9.248 | 7.044 |
-| Cxlalloc | 2.833 | 3.775 | 4.617 | 7.529 | 5.558 |
-| Lightning | 2.651 | 2.385 | 2.019 | 1.331 | 1.074 |
-| Binary buddy | 0.930 | 0.797 | 0.833 | 0.873 | 0.510 |
-| Boost sequential fit | 2.963 | 1.483 | 0.868 | 0.664 | 0.505 |
-| Boost tree best fit | 2.234 | 1.963 | 1.338 | 0.479 | 0.643 |
-
-At eight workers, the six runs ranged from 1.602 to 9.841 for Nested Slot Boxes and 7.024 to 7.863 for Cxlalloc. Their median group peaks were 5.71 and 15.91 MiB. The ordering of medians does not imply a win in every run.
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cxlalloc | 3.345 | 3.563 | 5.150 | 7.251 | 4.570 |
+| Boxes | 1.611 | 2.360 | 3.719 | 5.149 | 6.209 |
+| Lightning | 2.718 | 2.350 | 2.068 | 1.679 | 1.389 |
+| Boost tree | 2.200 | 1.687 | 1.338 | 1.032 | 0.725 |
+| Binary buddy | 1.017 | 0.741 | 0.788 | 0.825 | 0.659 |
+| Boost sequential | 3.491 | 1.412 | 0.823 | 0.672 | 0.419 |
 
 ### Fixed 600-byte objects
 
 | Allocator | 1 | 2 | 4 | 8 ↓ | 16 |
-|---|---:|---:|---:|---:|---:|
-| Cxlalloc | 4.414 | 7.547 | 12.255 | 14.884 | 8.004 |
-| Nested Slot Boxes | 3.664 | 5.039 | 9.612 | 11.467 | 7.567 |
-| Lightning | 3.593 | 3.485 | 2.579 | 2.381 | 1.487 |
-| Boost sequential fit | 5.259 | 5.053 | 3.329 | 2.018 | 1.124 |
-| Boost tree best fit | 2.221 | 1.679 | 1.431 | 1.125 | 0.498 |
-| Binary buddy | 1.447 | 0.892 | 0.927 | 0.868 | 0.522 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cxlalloc | 4.206 | 7.947 | 12.528 | 16.288 | 10.449 |
+| Boxes | 2.566 | 4.023 | 5.978 | 8.176 | 7.497 |
+| Boost sequential | 3.454 | 5.808 | 3.710 | 2.669 | 1.951 |
+| Lightning | 3.585 | 3.456 | 3.045 | 2.418 | 2.083 |
+| Boost tree | 2.648 | 1.860 | 1.513 | 1.173 | 0.807 |
+| Binary buddy | 1.433 | 0.839 | 0.910 | 0.870 | 0.597 |
 
 ### Time inside each call
 
-Eight workers, mixed sizes, nanoseconds. Rows follow **allocation 99th percentile, ascending**. A separate service measures each call. Each cell is the median of six nearest-rank percentiles, each computed over 16,384 operations. These measurements include clock overhead and exclude payload verification and writes.
+Eight workers, mixed sizes. Median of six trial percentiles in nanoseconds, ordered by increasing allocation 99th percentile. Each percentile uses separate runs.
 
 | Allocator | Allocate 50th | 99th ↑ | 99.9th | Release 50th | 99th | 99.9th |
-|---|---:|---:|---:|---:|---:|---:|
-| Cxlalloc | 32 | 93 | 1,124 | 79.5 | 166 | 388.5 |
-| Nested Slot Boxes | 96 | 292.5 | 761.5 | 103 | 281 | 520 |
-| Binary buddy | 2,144 | 21,364.5 | 33,578.5 | 2,556 | 21,774 | 36,055 |
-| Boost tree best fit | 2,025.5 | 22,646 | 54,908 | 1,985.5 | 22,960 | 59,687 |
-| Boost sequential fit | 1,568.5 | 44,004.5 | 79,775.5 | 1,844 | 46,751 | 85,148 |
-| Lightning | 100 | 53,241 | 178,471 | 126.5 | 106,255 | 220,677.5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cxlalloc | 32.5 | 94.5 | 1,277.5 | 78.5 | 170 | 388 |
+| Boxes | 260.5 | 1,779 | 3,901 | 153.5 | 395.5 | 618 |
+| Binary buddy | 2,193 | 20,548.5 | 33,330 | 2,023 | 21,158 | 38,768.5 |
+| Boost tree | 1,720.5 | 21,055.5 | 51,591 | 1,782.5 | 21,193.5 | 55,634.5 |
+| Boost sequential | 1,665.5 | 36,193 | 68,313 | 1,868.5 | 38,119.5 | 72,620.5 |
+| Lightning | 65 | 52,458.5 | 156,906 | 77.5 | 104,584 | 209,178 |
 
 ## Protocol and reproduction
 

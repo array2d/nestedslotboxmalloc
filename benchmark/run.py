@@ -58,10 +58,18 @@ columns = ["question", "execution", "allocator", "round", "workers_per_group", "
 fanout_columns = ("epoch failed_request_bytes replacement_p99_nanoseconds allocation_p99_nanoseconds "
                   "box_visits candidate_checks bitmap_words busy_locks child_links placement_passes "
                   "pool_failures open_children").split()
-tensor_questions = ("owner-capacity", "tensor-events", "dynamic-tensor")
+supplementary_archives = {
+    "decoder-followup": "40dc26573e0ba6543548782afb7262c33aa4de3aed9471fc31d77fdee826b517",
+    "pressure-offsets": "5d2d53193d9c31c868c0911d72546df46302aabd25eedc33b4068e553311e069",
+    "region-search": "a251859f6226f3a890a119d2f3dd2638d046d3edca08b4f153cb47d7e82a32e9",
+    "tensor-histogram": "cd2fb45f6aab02572cd39f97dbc0af1c64e0e7ffc7e6c6254dfbd585ca6a513a",
+    "tensor-parents": "c0df75c49babba64b66e36c23db841e8b735097aabe76a638da4eb6d6d8ca81d",
+    "tensor-placement": "8eb935f88012be1f6848dac0a837ecfdef9b96c8becb4b407d1bc5602f32830b",
+}
+replay_questions = (*supplementary_archives, "owner-capacity", "tensor-events", "dynamic-tensor")
 validation_questions = ("fanout-repetition", "fanout-path")
 additional_questions = ("fanout-selection", "theoretical-head-only", "bitmap-fragmentation",
-                        *tensor_questions, *validation_questions)
+                        *replay_questions, *validation_questions)
 additional_columns = fanout_columns + (
     "logical_body_bytes head_bytes highest_offset record_index_bits dense_records dense_record_header_bytes dense_pool_bytes "
     "dense_indexable dense_head_bytes dense_objects short_pool_objects free_bytes longest_run_bytes").split()
@@ -172,6 +180,13 @@ def check(path):
         if question != "bitmap-fragmentation":
             raise ValueError(question)
         diagnostics = fanout.validate_bitmap(csv.DictReader(records, fieldnames=header))
+        supplementary_count = 0
+        for expected, digest in supplementary_archives.items():
+            question, records = next(sections)
+            placement = "".join(records)
+            if question != expected or sha256(placement.encode()).hexdigest() != digest:
+                raise ValueError(f"Changed {expected} archive")
+            supplementary_count += placement.count("\n")
         events, trials = import_module("dynamic-tensor.run").check(sections)
         counts = []
         for expected, validate_section in zip(validation_questions, (fanout.validate_repetitions, fanout.validate_path)):
@@ -184,7 +199,7 @@ def check(path):
     print(f"Verified {sum(1 for _ in schedule())} original, {count} shared-lifetime, "
           f"{concurrent} handoff, {archived} archived, {epochs} fanout observations, "
           f"{theoretical} theoretical Head-only trials, {diagnostics} serial bitmap diagnostics, "
-          f"360 ownership observations, {events} decoder events, {trials} tensor trials, "
+          f"{supplementary_count} supplementary observations, 360 ownership observations, {events} decoder events, {trials} tensor trials, "
           f"{counts[0]} fanout repeat trials and {counts[1]} direct-path observations")
 
 
