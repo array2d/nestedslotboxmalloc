@@ -243,6 +243,11 @@ The rule uses the same group across levels for equal slot counts. A release at a
 
 A group owns no slots. A stale position can lengthen a search, but it cannot authorize an allocation or hide another box. The traversal wraps around and applies the same eligibility checks to every candidate it visits. At initialization a caller can instead select spread, which advances a single offset to the next box at the target level after allocation and resets it to the released offset on release.
 
+\paragraph{Searching without recent offsets.}
+First fit starts at child zero and takes the highest fitting address in the first suitable box. Sibling best fit follows the same tree order until it reaches a parent of target boxes. Among that parent's open children it prefers the shortest sufficient run, breaking ties by lower child index and then higher address. An exact fit ends the comparison. For two sufficient runs $x\le y$ and a request $s$, taking from $x$ leaves a largest run of $y$ in the pair, whereas taking from $y$ leaves $\max(x,y-s)$. Preserving the largest run helps a single long successor but can hurt a pair of medium requests, as in the four-and-five example.
+
+The scan protects one child at a time and retains only its index and the best length seen. It republishes the chosen offset and rechecks the open mask before using the child. The allocator selects the run again under the box lock. If the candidate is no longer usable, the ordinary circular search continues. Ranking siblings requires no new metadata and can inspect all their bitmap words. The ranking is local to one parent and can change under contention.
+
 \subsection{Selecting a run}
 
 \textit{[Cited]} In each box, bit $i$ of $F$ marks a free slot and bit $i$ of $S$ marks an object start. A parent also has a child mask $J$. A leaf needs only $F$ and $S$, with $J=0$ by definition. A start bit distinguishes adjacent objects even if there is no free slot between them.
@@ -263,7 +268,7 @@ R_m&=\bigwedge_{i=0}^{m-1}(F\gg i),\\
 R_{2m}&=R_m\wedge(R_m\gg m).
 \end{aligned}
 \end{equation}
-The first identity excludes runs crossing the end of the box. Within one word, the second doubles the length tested in each step. A final intersection of overlapping runs handles intermediate lengths. For $N>64$ the search walks words from high indices to low indices, carrying the length of the adjacent free run across the boundary. It chooses the highest legal start.
+The first identity excludes runs crossing the end of the box. Within one word, the second doubles the length tested in each step. A final intersection of overlapping runs handles intermediate lengths. For $N>64$ the search walks words from high indices to low indices, carrying the length of the adjacent free run across the boundary. It chooses the highest legal start. Sibling best fit instead enumerates maximal runs from low to high addresses, joining runs across word boundaries. It updates the choice on equal lengths so the highest address wins within a box.
 
 \paragraph{Skipping leaves.}
 \textit{[Derived]} Before the first release, a leaf has one free prefix $[0,f)$. Let $g$ be the number of slots per group and $q$ the stored upper bound in groups. On creation,

@@ -302,32 +302,32 @@ We retain 32 of 2,048 objects of 4,096 bytes and change writers. Restricting non
 
 \subsection{One fixed live set, two survivor layouts}
 
-Even when two runs have identical requests and the same number of releases, the locations of the remaining objects can change what the next writer has to touch. To isolate this effect, we alternate two writers and use a third process to verify all live words and free short-lived objects between fills. Pipes separate the phases. The mixed batch comprises 4,096, 3,456, 512 and 64 requests for 512, 600, 4,096 and 32,768 bytes respectively. Single-size batches contain 16,384, 13,952 or 2,048 objects of the first three sizes. Each refill retains an additional $1/64$ of the original count per size. We select the first eligible indices (prefix) or sample uniformly without replacement (random). All allocators receive the same indices and refill in index order. We verify generations, disjoint intervals and survivor fingerprints. Eight refills leave $1/8$ retained.
+Two writers alternate. A third process checks live words and frees short-lived objects between fills. Pipes separate phases. The mixed batch comprises 4,096, 3,456, 512 and 64 requests for 512, 600, 4,096 and 32,768 bytes respectively. Single-size batches contain 16,384, 13,952 or 2,048 objects of the first three sizes. Each refill retains an additional $1/64$ of the original count per size. We select the first eligible indices (prefix) or sample uniformly without replacement (random). All allocators receive the same indices and refill in index order. We verify generations, disjoint intervals and survivor fingerprints. Eight refills leave $1/8$ retained.
 
 \paragraph{Accounting.}
 For budget trials a fresh Linux control group includes workers and coordinator. We disable swap, limit group memory and retain out-of-memory kills as failures. The sampled peak includes newly charged shared pages, private memory, metadata and kernel charges. For page size $p$, let $P(o,r)$ be the pages intersecting $[o,o+r)$ and $L_j$ the live objects at batch $j$. Cumulative payload coverage is
 \begin{equation}\label{equation:union}
 U_t=p\left|\bigcup_{j=0}^{t}\ \bigcup_{(o,r)\in L_j}P(o,r)\right|.
 \end{equation}
-We count a page once across processes and batches. Allocator metadata outside these intervals contributes no pages to this measure. The measure describes address reuse and does not track physical residency.
+Each payload page counts once across processes and batches, regardless of residency.
 
-\begin{table*}[t]
-\caption{Nested Slot Boxes had the lowest median mixed refill time, while Boost sequential fit covered the fewest payload pages. Six-allocator series, random survivors, seeds 301--312. Rows follow $T$ ascending. Brackets give the inclusive lower and upper quartiles. Page coverage is $U_8$ from Equation~\eqref{equation:union}.}
+\begin{table}[!t]
+\caption{Mixed refill with random survivors, seeds 301--312. Rows follow median $T$ ascending. Times and inclusive quartiles are in ns/object, $U_8$ in MiB.}
 \label{table:six}
-\centering\footnotesize
+\centering\footnotesize\setlength{\tabcolsep}{2pt}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
-Allocator & $T$ (ns/object) & Quartiles (ns/object) & $T_v$ (ns/object) & $U_8$ (MiB)\\
+Allocator & $T$ & Quartiles & $T_v$ & $U_8$\\
 \midrule
-Nested Slot Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
+Boxes & 207.98 & [187.87, 434.41] & 322.26 & 14.44\\
 Cxlalloc & 376.54 & [297.72, 647.97] & 501.36 & 43.39\\
-Boost tree best fit & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
+Boost tree & 456.28 & [371.00, 584.12] & 553.75 & 8.27\\
 Binary buddy & 468.11 & [362.31, 827.21] & 588.00 & 9.47\\
 Lightning & 761.13 & [732.38, 842.67] & 871.63 & 14.81\\
-Boost sequential fit & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
+Boost sequential & 1,477.90 & [1,380.23, 1,585.82] & 1,560.45 & 8.13\\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{table}
 
 \paragraph{Time per replacement.}
 For refill $t$, let $F_t,A_t,W_t,V_t$ denote nanoseconds spent releasing, allocating, writing and verifying respectively. Let $n_t$ count replacements. Workers time whole phases on a monotonic clock, excluding pipe handoffs. We aggregate within a trial before comparing medians,
@@ -349,7 +349,7 @@ At 32~MiB, both Boost policies, boxes and buddy completed all 24 mixed trials pe
 \begin{figure}[t]
 \centering
 \resizebox{\linewidth}{!}{\input{page-reuse.tex}}
-\caption{Scattering survivors widened the gap in peak charge over successive refills. Each point is a median over budget seeds 101--112 under the 128~MiB limit. Round zero is the initial fill. Solid lines show random retention and dashed lines show prefix retention. The dotted line marks the separate 32~MiB test.}
+\caption{Median peak charge from initial fill (round zero), seeds 101--112 at 128~MiB. Solid lines show random retention, dashed lines prefix retention and dots the separate 32~MiB limit.}
 \Description{The random Cxlalloc series rises from 10.48 to 48.08 MiB across eight refills. The corresponding Nested Slot Boxes series rises from 11.79 to 17.29 MiB. Both prefix medians stay below 20 MiB.}
 \label{figure:charge}
 \end{figure}
