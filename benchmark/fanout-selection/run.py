@@ -714,7 +714,7 @@ def archive():
             with (build / filename).open() as observations:
                 writer.writerows(csv.DictReader(observations))
         original.seek(0)
-        writer.writerows(row for row in csv.DictReader(original) if row["question"] in benchmark.tensor_questions + benchmark.validation_questions)
+        writer.writerows(row for row in csv.DictReader(original) if row["question"] in benchmark.replay_questions + benchmark.validation_questions)
     benchmark.check(destination)
 
 

@@ -2,7 +2,7 @@
 
 We distinguish three questions about the same history. Can the planned live sets fit at a given fanout? Do the offsets chosen so far leave room for later requests? How fast is a search policy on histories it completes? For the first question we count objects by size and level. For the second we record offsets in a serial replay (Section~\ref{section:marginresults}). For the third we compare timed runs on matched inputs and report failures separately.
 
-We distinguish builds by the question they test. The original tree and server comparisons used prefix bounds. The exclusion experiment in Section~\ref{section:exclusiontest} varies the use of a bitmap of large objects. The two-server starting-offset trials use grouped or single offsets and a common record layout. Our new Core i9 and M4 path and placement trials use the per-child run bound, caller locking and fresh metadata. Only the live-count experiment enables the optional histogram. Its layout has a distinct signature. Appendix~\ref{section:replays} gives the tensor and database protocols.
+The local rerun uses caller locking and blockmalloc 0.2.2. Unless specified otherwise, the box builds use grouped offsets with the minimum update on release. Only the live-count comparison enables the histogram. We reran the fanout screen, pressure and wide traces, decoder, staged refill, cross-process replacement and placement experiments. The earlier regional pressure and fixed-slab interventions, application case studies and two-server experiments retain their original builds. We keep their results separate from the local rerun.
 
 \subsection{Choosing a fanout before replay}\label{section:choice}
 

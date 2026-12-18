@@ -36,16 +36,16 @@ For a multi-host service, count distinct owners in each shared pool and size cla
 
 The [fixed-budget experiment](README.md#repeated-refill-under-a-fixed-budget) holds live bytes constant while changing which objects stay live. The following uncapped paired Linux series uses seeds 101–132. Rows follow median refill time ascending within each layout. Times are nanoseconds per replacement. Each column has its own median.
 
-| Mixed survivors | Allocator | Release | Allocate | Write | Refill ↓ | Checked |
+| Mixed survivors | Allocator | Release | Allocate | Write | Refill ↑ | Checked |
 |---|---|---:|---:|---:|---:|---:|
-| Prefix | Cxlalloc | 33.73 | 19.33 | 151.67 | 203.65 | 310.29 |
-| Prefix | Nested Slot Boxes | 64.73 | 92.38 | 89.70 | 248.39 | 381.02 |
-| Random | Nested Slot Boxes | 53.98 | 72.08 | 126.30 | 251.99 | 372.91 |
-| Random | Cxlalloc | 30.90 | 21.96 | 329.73 | 381.80 | 500.26 |
+| Prefix | Cxlalloc | 22.31 | 12.99 | 121.48 | 156.46 | 253.60 |
+| Prefix | Nested Slot Boxes | 42.86 | 65.78 | 93.78 | 207.46 | 326.88 |
+| Random | Nested Slot Boxes | 42.74 | 61.81 | 124.44 | 229.29 | 354.86 |
+| Random | Cxlalloc | 23.14 | 16.44 | 254.84 | 294.87 | 417.82 |
 
-For random survivors, Nested Slot Boxes saved a median **36.81%** on refill across seed pairs. The original writer can stay idle because individual holes are published in the shared bitmap. For prefix survivors, Cxlalloc used less time overall. On the Apple M4 port the random comparison gave −1.86% with the 10th and 23rd observations at −6.39% and 4.07%.
+With random survivors on Linux, Nested Slot Boxes saved a median **21.84%** on refill across 32 seed pairs. Cxlalloc was faster with prefix survivors. On the Apple M4 port the random comparison gave −4.05% with the 10th and 23rd observations at −9.28% and −0.93%.
 
-A separate immediate-rewrite experiment tested whether writing the same addresses twice changes the result. In the random mixed workload, first writes took 408.71 ns for Nested Slot Boxes and 1,159.89 ns for Cxlalloc. Repeat writes took 159.57 and 152.50 ns. Median minor faults fell from 4,620 and 14,112 to zero for both. Caching and translations also change on the second pass. The test cannot assign the entire difference to faults.
+A separate immediate-rewrite experiment tested whether writing the same addresses twice changes the result. In the random mixed workload, first writes took 118.56 ns for Nested Slot Boxes and 252.75 ns for Cxlalloc. Repeat writes took 62.25 and 45.55 ns. Median minor faults fell from 4,858.5 and 14,112 to zero for both. Caching and translations also change on the second pass. The test cannot assign the entire difference to faults.
 
 For a 4,096-byte request the tested Cxlalloc class packs 128 objects per slab. Keeping 32 of the initial 2,048 objects at the front can pin a single slab. Spreading them can pin many. The [first-refill calculation](../doc/overleaf/sections/03-model.tex) matched the page totals in all 64 paired first refills. Later rounds and mixed sizes do not satisfy the same assumptions.
 
@@ -89,7 +89,7 @@ Both designs require the application to finish reading an object before it is fr
 
 ### Fresh batches
 
-The [historical results](results.csv) from [`78b704c`][baseline] cover a mixed distribution, 23 bytes and 600 bytes with 1, 8 or 16 workers per group. Cxlalloc led on complete transfers in all nine conditions. The table shows the **mixed** case with 16 producers followed by 16 consumers. Rates are median **millions of objects per second** over twelve runs, sorted by complete transfer throughput.
+The [historical results](https://github.com/array2d/nestedslotboxmalloc/blob/78b704c/benchmark/results.csv) from [`78b704c`][baseline] cover a mixed distribution, 23 bytes and 600 bytes with 1, 8 or 16 workers per group. Cxlalloc led on complete transfers in all nine conditions. The table shows the **mixed** case with 16 producers followed by 16 consumers. Rates are median **millions of objects per second** over twelve runs, sorted by complete transfer throughput.
 
 | Allocator | Allocate | Release | Allocate and release | Complete transfer ↓ |
 |---|---:|---:|---:|---:|

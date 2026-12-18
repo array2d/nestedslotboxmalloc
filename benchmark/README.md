@@ -2,7 +2,7 @@
 
 [All observations](results.csv) · [Runner](run.py) · [Cxlalloc vs Nested Slot Boxes](cxlalloc-vs-nestedslotboxmalloc.md) · [Dependency build](prepare.sh) · [Experimental design](../doc/overleaf/sections/06-implementation.tex) · [Evaluation](../doc/overleaf/sections/07-evaluation.tex)
 
-The refresh uses allocator revision `05a7091` and blockmalloc 0.2.2. The new `tensor-histogram`, `tensor-placement`, `tensor-parents`, `region-search` and `fanout-path` sections contain local runs. The earlier server comparisons and the original tables below describe their own builds. Use `git show 05a7091:benchmark/results.csv` for the preceding archive.
+The refresh uses allocator revision `05a7091` and blockmalloc 0.2.2. The local rerun covers fresh allocation and reuse, staged and concurrent handoff, fanout and path trials, decoder replays and placement. We reuse the captured decoder events. The `fixed-slab-handoff` and `shared-region-pressure` sections and server tables retain the earlier builds. Use `git show 05a7091:benchmark/results.csv` for the preceding archive.
 
 ## Choosing an allocator for a size distribution
 
@@ -183,6 +183,8 @@ The current M4 comparison uses 64 MiB, eight processes and four replacement epoc
 | 128 | Grouped | Latest | 5.003 | 32.93 |
 | 128 | Grouped | Minimum | 1.818 | 240.84 |
 
+The Core i9 repeated all 104 trials. At 64 slots, one latest offset reached 5.365 million replacements/s with 30.47 probes per replacement. Grouped minimum reached 1.431 with 250.33 probes. At 128 slots, the corresponding rates were 5.781 and 0.929. The different 16-epoch experiment at 96 MiB is reported [below](#starting-offsets-at-96-mib).
+
 Filter `region-search` by host, stage and workload in `experiment`. Each trial retains four epochs. Sum `replacements` and `total_nanoseconds` before division and pair by block within each width. The stages `paired`, `filter` and `readers` follow [the cluster plans](cluster/run.py). For `paired` use header `181f680` against the current build, both with blockmalloc 0.2.2. The M4 uses a shared atomic barrier, a 1 GiB address reservation and no processor binding.
 
 For the `rotation` stage use `run.build` with the same arguments as the rotating elapsed case of `paired`. Within each of ten elapsed and three separate counts blocks, start with widths 64 and 128 in that order. Within each width use `original` (grouped minimum), `recent` (one latest), `singleminimum` and `groupedlatest`. Shuffle all eight cases with `random.Random(69600 + block)`, numbering from one in each mode. In the counts blocks set the workload to `rotation-counts`.
@@ -216,11 +218,9 @@ Join `runs.csv` and `pages.csv` by trial. Mapping errors use exit code 70. A fai
 
 [Replay driver](dynamic-tensor/main.cpp) · [Capture, schedule and report](dynamic-tensor/run.py) · [Raw observations](results.csv) · [Paper protocol](../doc/overleaf/sections/06-implementation.tex)
 
-**Does a lead on large synthetic buffers predict a lead on a decoder trace?** Cxlalloc led all four process assignments for the complete decoder. With eight rotating processes it reached 47.83 million pairs per second against 14.07 for the default 64 slots. When the workload cycled through 1 KiB to 1 GiB instead, 64 slots led Cxlalloc 3.56 to 0.301 with release first. Including synchronization gaps narrowed that lead to 1.25 versus 0.249. Allocating first narrowed it further to 0.298 versus 0.213 with gaps. The last two ranges overlap. These are allocator replays without inference or tensor copies.
+Cxlalloc led the complete decoder replays at one and sixteen processes. At eight rotating processes, 1,024-slot boxes led among complete process configurations at 10.54 million pairs/s. At eight workers Cxlalloc exited abnormally in the fifth timing round for each assignment, despite passing verification. Its successful runs were faster than the fastest complete process configuration. Across all 580 configurations, 489 completed. The following replay uses the archived 7,616 events and fresh allocator processes. The subsequent server interventions retain their own input sets and builds.
 
-Across the five traces at eight rotating workers, the highest observed box medians belonged to five different widths. Decoder, cache, retained, release first and allocate first favored 1,024, 64, 16, 256 and 512 slots respectively. All seven repetitions enter each median here. These descriptive maxima do not test a selection rule on held-out trials.
-
-All 29 configurations took part at each of 20 conditions. Of the 580 groups, 480 completed, 83 reported allocation failure, eight exceeded the size limit of nOS-V, and nine exited abnormally. Five groups passed verification and failed later. The abnormal exits occurred in three nOS-V decoder checks and six Lightning wide checks. No failure is counted as zero throughput.
+The separate `decoder-followup` rows contain four new payload checks and 120 timing trials. For each block, start from local then rotating assignment, each with `boxes-1024` then `cxlalloc`. Shuffle with `random.Random(69800 + block)`. Use one verification block and 30 timing blocks numbered from one. All completed. Cxlalloc led at 46.77 million pairs/s local and 45.65 rotating, compared with 10.44 and 10.37 for 1,024-slot boxes. Keep the follow-up separate from the original seven timings.
 
 ### What changes between traces?
 
@@ -322,59 +322,46 @@ With the pinned dependencies from `benchmark/prepare.sh`, run `tensorbuddy`, `te
 
 ### Eight workers with handoff
 
-Median millions of completed allocation and release pairs per second across seven trials, with inclusive quartiles in brackets. The first five rates sum the active step spans. The last two include the gaps between steps on the same wide runs. Rows follow decreasing decoder median within each group. **F** means allocation failure, **X** abnormal exit and **U** unsupported size. A single failed run, including verification or a latency trial, disqualifies the rate.
+Million pairs/s on the Core i9, sorted within execution mode by descending decoder median, then by name for incomplete cases. Brackets give the inclusive quartiles. The first five rates exclude gaps. The last two include them. F denotes refusal, X abnormal exit, T timeout and U unsupported size.
 
-| Separate processes | Decoder ↓ [Q1, Q3] | Cache | Retained | Release first | Allocate first | Release first with gaps | Allocate first with gaps |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Cxlalloc | 47.83 [43.95, 48.45] | 15.40 | 7.76 | 0.301 | 0.267 | 0.249 | 0.213 |
-| Boxes 1024 | 16.34 [14.66, 17.10] | 10.04 | 6.43 | 3.35 | 3.32 | 1.17 | 1.20 |
-| Boxes 512 | 14.94 [14.36, 16.01] | 9.88 | 8.54 | 3.41 | 3.49 | 1.19 | 1.16 |
-| Boxes 256 | 14.61 [14.33, 14.88] | 10.65 | 4.05 | 3.81 | 0.715 | 1.23 | 0.234 |
-| Boxes 64 | 14.07 [12.85, 14.56] | 11.20 | 6.22 | 3.56 | 0.940 | 1.25 | 0.298 |
-| Boxes 128 | 12.25 [11.29, 12.91] | 1.22 | 1.62 | F | F | F | F |
-| Boxes 32 | 12.08 [11.54, 12.14] | 10.11 | 5.90 | 1.64 | 2.73 | 0.610 | 1.04 |
-| Boxes 16 | 7.72 [7.67, 7.89] | 10.70 | 8.71 | F | F | F | F |
-| Bitmap 16 | 7.35 [6.80, 7.44] | 1.71 | 0.458 | F | F | F | F |
-| Bitmap 8 | 7.28 [7.02, 7.43] | 1.50 | 0.410 | F | F | F | F |
-| Bitmap 32 | 7.21 [6.77, 7.23] | 1.78 | 0.269 | F | F | F | F |
-| Bitmap 4 | 5.87 [5.69, 5.93] | 0.793 | 0.448 | F | F | F | F |
-| Boost trees 8 | 5.17 [5.03, 5.24] | 1.13 | 1.38 | F | F | F | F |
-| Boost trees 32 | 5.04 [4.82, 5.20] | 2.97 | 1.83 | F | F | F | F |
-| Boost trees 16 | 4.93 [4.64, 5.20] | 1.21 | 1.52 | F | F | F | F |
-| Boost trees 4 | 4.90 [4.81, 4.98] | 0.977 | 1.01 | 0.653 | 0.416 | 0.470 | 0.316 |
-| Bitmap 2 | 2.62 [2.57, 2.76] | 0.509 | 0.203 | F | F | F | F |
-| Lightning | 2.25 [2.22, 2.30] | 0.239 | 0.179 | X | X | X | X |
-| Boost trees 2 | 1.94 [1.92, 1.95] | 0.919 | 0.727 | 0.277 | 0.280 | 0.239 | 0.242 |
-| Boost sequential | 1.75 [1.68, 1.78] | 0.959 | 0.431 | 0.207 | 0.296 | 0.172 | 0.255 |
-| Bitmap 1 | 1.11 [1.08, 1.16] | 0.240 | 0.041 | F | F | F | F |
-| Binary buddy | 1.07 [1.06, 1.08] | 0.906 | 0.519 | 0.495 | 0.385 | 0.344 | 0.304 |
-| Boost tree | 0.904 [0.889, 0.909] | 0.440 | 0.238 | 0.157 | 0.173 | 0.140 | 0.155 |
-| nOS-V | X | 9.59 | 7.32 | U | U | U | U |
+**Separate processes**
 
-| Threads in one process | Decoder ↓ [Q1, Q3] | Cache | Retained | Release first | Allocate first | Release first with gaps | Allocate first with gaps |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| TCMalloc | 57.24 [54.26, 64.52] | 16.28 | 5.78 | 0.954 | 0.667 | 0.616 | 0.421 |
-| jemalloc | 44.70 [40.96, 50.51] | 4.86 | 3.86 | 1.13 | 0.374 | 0.668 | 0.216 |
-| glibc malloc | 32.99 [31.77, 33.79] | 1.97 | 2.16 | 0.365 | 0.334 | 0.286 | 0.276 |
-| mimalloc | 15.39 [13.71, 15.68] | 5.02 | 3.34 | 0.046 | 0.034 | 0.040 | 0.029 |
-| Boxes 64 | 14.53 [13.71, 14.65] | 11.36 | 7.69 | 4.06 | 3.95 | 1.35 | 1.30 |
+| Implementation | Decoder ↓ | Cache | Retained | Release first | Allocate first | Release with gaps | Allocate with gaps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Boxes 1024 | 10.54 [10.12, 10.80] | 7.407 | 6.793 | 3.092 | 1.797 | 0.819 | 0.519 |
+| Boxes 64 | 9.24 [8.41, 9.31] | 6.762 | 7.678 | 2.950 | 0.784 | 0.836 | 0.199 |
+| Boxes 512 | 9.17 [8.97, 9.23] | 6.823 | 6.561 | 2.735 | 2.931 | 0.736 | 0.825 |
+| Boxes 32 | 8.71 [8.48, 8.84] | 6.481 | 4.696 | 1.972 | 0.710 | 0.563 | 0.202 |
+| Boxes 128 | 8.52 [8.31, 8.95] | 1.653 | 1.428 | 2.763 | 1.818 | 0.748 | 0.472 |
+| Boxes 256 | 8.46 [8.25, 8.58] | 7.431 | 5.883 | 2.381 | 2.028 | 0.660 | 0.522 |
+| Bitmap 32 | 7.41 [7.23, 7.47] | 1.489 | 0.560 | F | F | F | F |
+| Bitmap 16 | 7.26 [7.24, 7.36] | 1.454 | 0.511 | F | F | F | F |
+| Bitmap 8 | 6.84 [6.55, 7.04] | 1.308 | 0.555 | F | F | F | F |
+| Boxes 16 | 6.60 [6.34, 6.66] | 6.444 | 6.118 | 2.849 | 2.306 | 0.815 | 0.673 |
+| Bitmap 4 | 5.92 [5.80, 5.98] | 0.587 | 0.394 | F | F | F | F |
+| Boost trees 32 | 5.07 [4.99, 5.11] | 2.712 | 1.853 | F | F | F | F |
+| Boost trees 8 | 5.04 [4.91, 5.06] | 2.001 | 1.688 | F | F | F | F |
+| Boost trees 16 | 5.01 [4.77, 5.08] | 1.376 | 1.205 | F | F | F | F |
+| Boost trees 4 | 4.90 [4.80, 4.92] | 1.251 | 1.352 | 0.585 | 0.372 | 0.385 | 0.270 |
+| Bitmap 2 | 2.56 [2.54, 2.58] | 0.481 | 0.170 | F | F | F | F |
+| Lightning | 2.03 [1.92, 2.16] | 0.293 | 0.202 | X | X | X | X |
+| Boost trees 2 | 1.88 [1.86, 1.89] | 0.772 | 0.621 | 0.168 | 0.245 | 0.133 | 0.198 |
+| Boost sequential | 1.60 [1.56, 1.62] | 0.559 | 0.285 | 0.143 | 0.240 | 0.112 | 0.190 |
+| Binary buddy | 1.09 [1.08, 1.09] | 1.082 | 0.868 | 0.436 | 0.370 | 0.305 | 0.271 |
+| Bitmap 1 | 1.06 [0.99, 1.08] | 0.219 | 0.051 | F | F | F | F |
+| Boost tree | 0.86 [0.84, 0.87] | 0.345 | 0.112 | 0.139 | 0.128 | 0.118 | 0.109 |
+| Cxlalloc | X | 11.911 | 7.986 | 0.247 | 0.181 | 0.188 | 0.140 |
+| nOS-V | X | 9.250 | 6.427 | U | U | U | U |
 
-### Fixed assignment and handoff
+**Threads in one process**
 
-Each trace compares the default 64 slots with Cxlalloc across four assignments. Rows within a trace follow decreasing eight-process handoff rate. The last three columns use eight processes with handoff. Call latencies are medians of three trial-wide 99th percentiles in nanoseconds, collected separately. Rates are millions of pairs per second.
-
-| Trace | Allocator | 1 local | 8 local | 8 rotate ↓ [Q1, Q3] | 16 rotate | With gaps | Allocate p99 | Release p99 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Decoder | Cxlalloc | 22.94 | 46.09 | 47.83 [43.95, 48.45] | 39.06 | 36.72 | 682 | 333 |
-| Decoder | Boxes 64 | 9.48 | 14.57 | 14.07 [12.85, 14.56] | 17.10 | 12.88 | 991 | 764 |
-| Cache | Cxlalloc | 21.58 | 6.93 | 15.40 [15.02, 15.54] | 5.48 | 5.55 | 362 | 314 |
-| Cache | Boxes 64 | 12.06 | 10.16 | 11.20 [6.55, 11.42] | 3.89 | 4.78 | 488 | 561 |
-| Retained | Cxlalloc | 23.89 | 6.27 | 7.76 [5.23, 10.75] | 1.19 | 2.72 | 517 | 452 |
-| Retained | Boxes 64 | 9.57 | 3.07 | 6.22 [3.29, 10.80] | 3.96 | 2.51 | 818 | 495 |
-| Wide, release first | Boxes 64 | 10.21 | 3.30 | 3.56 [1.89, 4.00] | 0.502 | 1.25 | 2,489 | 1,412 |
-| Wide, release first | Cxlalloc | 0.135 | 0.300 | 0.301 [0.280, 0.315] | 0.133 | 0.249 | 145,963 | 153,623 |
-| Wide, allocate first | Boxes 64 | 9.85 | 3.80 | 0.940 [0.762, 3.51] | 0.459 | 0.298 | 1,790 | 1,126 |
-| Wide, allocate first | Cxlalloc | 0.122 | 0.269 | 0.267 [0.156, 0.281] | 0.140 | 0.213 | 41,418 | 29,601 |
+| Implementation | Decoder ↓ | Cache | Retained | Release first | Allocate first | Release with gaps | Allocate with gaps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TCMalloc | 55.26 [51.55, 61.17] | 11.383 | 4.406 | 0.685 | 0.375 | 0.384 | 0.217 |
+| jemalloc | 47.21 [44.18, 51.29] | 3.917 | 3.916 | 0.980 | 0.689 | 0.481 | 0.336 |
+| glibc malloc | 31.33 [29.64, 31.75] | 1.682 | 2.011 | 0.281 | 0.320 | 0.213 | 0.245 |
+| mimalloc | 14.40 [14.15, 14.46] | 4.663 | 2.562 | 0.051 | 0.030 | 0.042 | 0.026 |
+| Boxes 64 | 8.88 [8.65, 9.03] | 4.076 | 7.212 | 2.676 | 1.857 | 0.688 | 0.476 |
 
 ### Reproduce the decoder replay
 
@@ -441,66 +428,27 @@ The table follows increasing slot count for full scans. Times are medians of per
 
 [Measured protocol] Each of ten new blocks uses seven rounds on all 15 short cases with all 29 configurations, following one separate verification round. Each round randomizes both case and implementation order. Each timing trial starts with a fresh heap and new workers. The first three rounds choose among the seven widths. The last four evaluate that choice without changing it. Ties favor smaller fanout. Fixed choices share the same validation measurements. Timing omits fill and drain and sums eight complete replacement epochs. There is no calibration cost in the reported rates.
 
-[Measured] The selector and fixed 64 both matched the fastest validation median in 40 of 150 comparisons. All 7,350 box timing trials completed. Across blocks, the median geometric change relative to fixed 64 was −0.004% (95% block bootstrap interval −5.00% to +8.22%). Relative to fixed 256 the change was +25.65% (+14.66% to +31.09%). We keep 64 as the default. A short calibration has no demonstrated advantage over it on these cases. Relative to fixed 64 there were 51 wins, 53 ties and 46 losses. Against fixed 256 the counts were 95, 14 and 41.
+Short calibration identified 96 of 150 validation leaders and fixed 64 identified 106. Against fixed 64, the selector won 16, tied 106 and lost 28. The median geometric change across blocks was -3.64% (95% block bootstrap interval -5.43 to +0.08%). Against fixed 256, the selector won 127, tied 5 and lost 18. The median geometric change across blocks was +73.17% (95% block bootstrap interval +67.16 to +80.86%).
 
-Across all configurations, 29,889 of 30,450 scheduled timing trials completed. The 32-region bitmap failed allocation for all three tensor verification cases. Two nOS-V verification runs exited abnormally on 16-process stable and rotating mixed traces. These five exclusions account for 350 skipped trials. Another 210 tensor trials exceeded the nOS-V size limit. One 16-process Lightning tensor trial timed out. The full report keeps all cases and separates thread controls from processes.
+Median million replacements/s by increasing worker count and width, then blocks led out of ten for two fixed choices.
 
-**New repetitions.** Millions of replacements per second. Each cell is the median across ten block medians from the four validation rounds. Bold marks the highest unrounded median in a row. Both matrices group traces by name and order rows by increasing process count and columns by increasing slot count.
-
-| Trace | Processes ↑ | 16 | 32 | 64 | 128 | 256 | 512 | 1024 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Boundary | 1 | 1.72 | **6.78** | 6.78 | 2.99 | 1.57 | 2.03 | 1.76 |
-| Boundary | 8 | 5.62 | **14.79** | 11.04 | 7.85 | 6.55 | 10.81 | 13.89 |
-| Boundary | 16 | 7.97 | 13.42 | 13.06 | 6.14 | 9.51 | **15.53** | 15.31 |
-| Fixed 600 | 1 | 6.82 | **8.91** | 7.76 | 1.35 | 8.33 | 7.28 | 7.02 |
-| Fixed 600 | 8 | 19.53 | 18.98 | **25.51** | 6.85 | 22.72 | 22.86 | 17.79 |
-| Fixed 600 | 16 | 19.11 | 20.24 | **22.85** | 7.15 | 17.62 | 21.16 | 21.05 |
-| Rotating | 1 | 6.75 | 3.75 | 6.00 | **6.91** | 5.44 | 1.88 | 1.13 |
-| Rotating | 8 | 7.66 | 9.14 | 11.77 | 11.87 | **12.54** | 6.08 | 7.26 |
-| Rotating | 16 | 9.03 | 8.02 | 10.60 | **12.15** | 9.74 | 5.64 | 8.55 |
-| Stable | 1 | 8.26 | 7.76 | **9.79** | 8.23 | 7.37 | 8.42 | 6.50 |
-| Stable | 8 | 15.93 | 21.00 | **22.31** | 19.94 | 20.31 | 20.01 | 20.59 |
-| Stable | 16 | 15.53 | **16.46** | 11.96 | 15.16 | 14.62 | 12.65 | 14.55 |
-| Tensor | 1 | **8.34** | 6.94 | 7.93 | 6.51 | 7.26 | 4.34 | 4.57 |
-| Tensor | 8 | 2.66 | 2.25 | 1.81 | 2.37 | 1.89 | 1.68 | **2.87** |
-| Tensor | 16 | 1.63 | 1.71 | 1.40 | **2.26** | 1.54 | 1.37 | 1.64 |
-
-**Original screen.** Medians of trials four through seven, in the same units. None of these trials contributes to the ten new blocks.
-
-| Trace | Processes ↑ | 16 | 32 | 64 | 128 | 256 | 512 | 1024 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Boundary | 1 | 2.22 | 1.51 | **4.13** | 1.39 | 1.97 | 1.26 | 1.71 |
-| Boundary | 8 | 5.91 | 9.64 | 11.81 | 8.50 | 5.34 | 12.21 | **15.72** |
-| Boundary | 16 | 7.02 | **19.98** | 17.22 | 9.84 | 8.41 | 16.69 | 14.76 |
-| Fixed 600 | 1 | 8.26 | 9.45 | **10.11** | 0.68 | 7.42 | 2.28 | 7.93 |
-| Fixed 600 | 8 | 19.07 | 12.52 | **24.29** | 7.00 | 18.54 | 12.90 | 16.50 |
-| Fixed 600 | 16 | 16.67 | 22.38 | 18.13 | 7.24 | 12.51 | **24.43** | 14.62 |
-| Rotating | 1 | **5.73** | 4.31 | 4.85 | 5.25 | 4.62 | 1.09 | 0.60 |
-| Rotating | 8 | 3.46 | 5.34 | **15.23** | 14.35 | 12.59 | 7.05 | 7.89 |
-| Rotating | 16 | 9.29 | 11.07 | 5.59 | **16.50** | 13.62 | 5.70 | 13.00 |
-| Stable | 1 | 8.13 | 7.14 | **11.35** | 2.65 | 10.28 | 8.33 | 5.24 |
-| Stable | 8 | 14.73 | 19.34 | 12.79 | 10.37 | 21.17 | 19.89 | **22.07** |
-| Stable | 16 | 4.90 | 4.60 | 5.42 | 4.34 | 12.02 | **16.73** | 13.42 |
-| Tensor | 1 | 5.68 | 5.98 | 4.96 | 6.25 | **6.47** | 3.40 | 3.11 |
-| Tensor | 8 | 2.38 | 1.85 | 1.01 | 2.36 | 1.19 | **2.73** | 2.18 |
-| Tensor | 16 | **1.88** | 1.64 | 1.33 | 1.17 | 1.61 | 1.49 | 0.93 |
-
-**Paired changes relative to a fixed build.** Win (W), tie (T) and loss (L) counts compare the chosen width with each fixed width across the 15 cases in a block. Percentages are the median of individual percentage changes and the geometric mean of rate ratios minus one, expressed as a percentage. Positive values favor selection. The same fixed width can win a comparison and still trail a third width.
-
-| Block ↑ | vs 64, W / T / L | Median | Geometric | vs 256, W / T / L | Median | Geometric |
-|---|---:|---:|---:|---:|---:|---:|
-| 1 | 4 / 5 / 6 | +0.00% | +0.06% | 9 / 4 / 2 | +14.16% | +26.25% |
-| 2 | 4 / 6 / 5 | +0.00% | -5.00% | 11 / 2 / 2 | +28.20% | +31.09% |
-| 3 | 5 / 6 / 4 | +0.00% | +12.81% | 11 / 0 / 4 | +15.25% | +25.04% |
-| 4 | 5 / 8 / 2 | +0.00% | +4.10% | 10 / 1 / 4 | +18.94% | +32.48% |
-| 5 | 7 / 5 / 3 | +0.00% | -0.07% | 10 / 1 / 4 | +5.62% | +11.59% |
-| 6 | 5 / 7 / 3 | +0.00% | +3.63% | 9 / 0 / 6 | +10.28% | +29.74% |
-| 7 | 8 / 3 / 4 | +1.14% | +15.57% | 11 / 1 / 3 | +14.83% | +32.23% |
-| 8 | 4 / 5 / 6 | +0.00% | -9.49% | 9 / 1 / 5 | +11.77% | +14.66% |
-| 9 | 4 / 4 / 7 | +0.00% | -14.63% | 7 / 2 / 6 | +0.00% | +12.05% |
-| 10 | 5 / 4 / 6 | +0.00% | -0.47% | 8 / 2 / 5 | +10.18% | +18.89% |
-
-The 95% percentile intervals resample whole blocks 10,000 times with seed 54011 and use the median of the ten geometric changes in each resample. They describe variation on one host for this specific set of traces. The 150 choices do not constitute 150 independent machines or workloads.
+| Workload | Workers ↑ | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 64 leads | 256 leads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Boundary | 1 | 4.04 | 9.05 | 9.42 | 3.45 | 3.20 | 6.53 | 6.55 | 10 | 0 |
+| Boundary | 8 | 3.16 | 8.11 | 9.26 | 3.50 | 2.10 | 3.99 | 4.40 | 8 | 0 |
+| Boundary | 16 | 2.76 | 7.46 | 10.68 | 3.50 | 2.12 | 4.54 | 4.93 | 9 | 0 |
+| Fixed | 1 | 8.10 | 9.70 | 10.17 | 7.30 | 8.97 | 8.46 | 7.85 | 7 | 1 |
+| Fixed | 8 | 8.40 | 14.15 | 16.05 | 8.90 | 7.84 | 8.45 | 12.41 | 5 | 0 |
+| Fixed | 16 | 6.71 | 12.23 | 16.12 | 10.34 | 5.26 | 8.32 | 12.69 | 10 | 0 |
+| Rotation | 1 | 2.87 | 1.71 | 6.95 | 6.66 | 5.29 | 2.31 | 1.56 | 8 | 0 |
+| Rotation | 8 | 4.20 | 4.16 | 7.05 | 6.21 | 4.46 | 3.45 | 2.43 | 7 | 0 |
+| Rotation | 16 | 4.58 | 3.83 | 7.76 | 7.30 | 5.44 | 4.19 | 3.04 | 6 | 0 |
+| Stable | 1 | 2.63 | 2.23 | 8.52 | 7.15 | 6.25 | 2.20 | 1.50 | 10 | 0 |
+| Stable | 8 | 4.79 | 4.56 | 8.17 | 7.91 | 4.63 | 4.59 | 2.98 | 8 | 0 |
+| Stable | 16 | 4.92 | 4.55 | 9.09 | 8.35 | 5.11 | 5.11 | 3.54 | 10 | 0 |
+| Tensor | 1 | 6.90 | 6.30 | 6.57 | 7.30 | 6.76 | 4.58 | 4.71 | 2 | 2 |
+| Tensor | 8 | 3.78 | 2.68 | 3.51 | 3.53 | 3.32 | 2.67 | 3.39 | 3 | 0 |
+| Tensor | 16 | 2.41 | 2.13 | 2.68 | 2.37 | 2.52 | 1.98 | 2.37 | 3 | 1 |
 
 ### Reproduce the selection and path experiments
 
@@ -532,119 +480,81 @@ python3 benchmark/fanout-selection/run.py archive-validation
 - In `fanout-path`, seeds 54101 and 54102 govern calibration and prediction. The separate baseline and confirmation runs use 54103 and 54104, with 21 new rounds each. The saturated usable range is `payload_bytes`. The enclosing root capacity is `logical_body_bytes`. Field `epoch` records the hit word in search order. Round zero carries counters only. Later rows store cumulative allocation time in nanoseconds and a repetition count.
 - **Scope.** The controlled path revisits the same hole and measures hot metadata. It does not time a complete replacement or model the number of candidate boxes examined. The 29-configuration screen measures concurrent replacement. The two rates answer different questions.
 
-### Seven fanouts on the same mixed rotation
+### Search work on eight-process rotation
 
-Eight processes replace 2,048 objects per epoch for eight epochs. Rows follow slots per box in ascending order. Depth counts the logical root levels including any reserved tail. Candidate and free-mask counts are medians of per-run means from three separate instrumented trials. The rate is millions of complete replacements per second, with inclusive quartiles across four validation runs. Latency is the median across three trials of the median within-epoch 99th percentile in nanoseconds. Timed work excludes payload access.
+The first screen rotates 2,048 mixed objects for eight epochs. Widths increase across rows. Candidate and word counts are medians from three separate counted trials, per completed replacement. Rates are medians of validation runs 4–7.
 
-| Slots ↑ | Levels | Candidates | Free-mask words | Failed box locks | Rate [Q1, Q3] | Replacement p99 | Allocation p99 |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 6 | 3.18 | 4.02 | 0.010 | 3.46 [2.26, 6.69] | 2,003.0 | 1,519.5 |
-| 32 | 5 | 10.03 | 10.84 | 0.008 | 5.34 [1.98, 9.31] | 18,631.5 | 17,404.5 |
-| 64 | 4 | 2.12 | 3.01 | 0.007 | 15.23 [10.56, 17.31] | 912.0 | 685.5 |
-| 128 | 4 | 2.59 | 5.95 | 0.017 | 14.35 [10.82, 15.42] | 1,699.5 | 1,301.5 |
-| 256 | 3 | 5.08 | 21.21 | 0.030 | 12.59 [10.52, 13.33] | 2,053.0 | 1,808.5 |
-| 512 | 3 | 8.70 | 70.90 | 0.030 | 7.05 [6.75, 7.63] | 5,194.5 | 4,961.0 |
-| 1024 | 3 | 5.11 | 81.70 | 0.009 | 7.89 [6.05, 8.76] | 5,868.5 | 5,672.5 |
+| Slots ↑ | Depth | Candidates | Words | Million/s |
+| --- | ---: | ---: | ---: | ---: |
+| 16 | 6 | 38.75 | 39.62 | 2.58 |
+| 32 | 5 | 50.42 | 51.29 | 2.77 |
+| 64 | 4 | 16.27 | 17.18 | 5.24 |
+| 128 | 4 | 16.78 | 34.46 | 2.74 |
+| 256 | 3 | 36.77 | 147.96 | 3.67 |
+| 512 | 3 | 30.14 | 242.27 | 3.60 |
+| 1024 | 3 | 43.94 | 706.64 | 1.20 |
 
-Only widths 16, 64 and 256 have exact 128 MiB roots. The other widths reserve the high tail of the smallest legal root before filling. Each process maps only the usable Body. Each width uses a 4 MiB record pool and the same fixed prefix. The pool holds fewer records as the nodes grow. All programs use fresh arenas. The experiments do not change the public allocator interface or choose a new width while an arena is live.
+### Starting offsets at 96 MiB
+
+In a separate follow-up on Ubuntu, all four builds completed payload verification, ten timings and three counted trials. The inputs use eight workers and 94,720 objects with a 128 MiB range, 64 slots and 16 rotation epochs. Rows descend by median million replacements/s. The last column gives the median paired rate relative to one latest offset.
+
+| Offsets | Release | Million/s ↓ | Candidates/replacement | Rate ratio |
+|---|---|---:|---:|---:|
+| One | Latest | 8.718 | 29.42 | 1.000 |
+| Grouped | Latest | 6.576 | 49.46 | 0.736 |
+| One | Minimum | 6.308 | 52.83 | 0.701 |
+| Grouped | Minimum | 0.844 | 468.02 | 0.094 |
+
+For `pressure-offsets`, generate headers with the cluster driver's `experimental_header`. Begin each block with `original`, `recent`, `singleminimum` and `groupedlatest`. Shuffle with `random.Random(69700 + block)`, numbering blocks from one within each mode. Build each variant with the fanout driver, instrumenting only the counted binaries. Exclude epoch zero before dividing summed completions by summed elapsed time or summed candidate checks by summed completions. This driver counts checks at the run search. The regional driver counts child inspections at a different point.
 
 ### Cross-process and thread controls
 
-The tables report millions of replacements per second. Each group is sorted by the column marked ↓. Boxes are labeled by slots per box. Numbered bitmaps and trees are labeled by region count. A region is available to any worker. Objects cannot straddle regions. The initial region comes from a hash of the object number, and replacement starts in the region just released. Bitmap cursors are shared. Each bitmap stores one free bit and one start bit per eight bytes, with a 64-byte control per region. At 128 MiB the masks take 4 MiB. At 8 GiB they take 256 MiB. The other allocators retain their own metadata, ownership and growth policies.
+Within each mode, rows descend by the median geometric ratio to its 64-slot control with 95% whole-block bootstrap intervals. Cases missing any of the 150 paired validation sets follow alphabetically without a ratio. Done counts timing trials out of 1,050. The five short rates are medians of ten validation medians at eight workers. The last three rates use separate rotation and wide trials. All rates are in millions of replacements/s. F denotes allocation failure, X abnormal exit, T timeout and U unsupported.
 
-**F** denotes an allocation failure, **T** a 30-second deadline, **X** an abnormal exit and **U** an unsupported size. No rate is assigned to a configuration with an incomplete trial. An exit alone does not identify the cause. The benchmark runs a full payload check separately from timing. A failed worker or timeout in that check suppresses timing for that configuration. A returned allocation failure is recorded in every attempted run.
+**Separate processes**
 
-#### Shared allocators
+| Implementation | Ratio ↓ | Done | Pairs | Fixed | Stable | Rotating | Boundary | Tensor | 64 MiB | 96 MiB | Wide |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cxlalloc | 2.425 [2.357, 2.502] | 1050 | 150 | 61.61 | 57.87 | 55.05 | 59.54 | 0.65 | 111.28 | 126.85 | 0.23 |
+| Boxes 64 | 1.000 [1.000, 1.000] | 1050 | 150 | 16.05 | 8.17 | 7.05 | 9.26 | 3.51 | 1.44 | 0.84 | 1.84 |
+| Boxes 128 | 0.717 [0.688, 0.749] | 1050 | 150 | 8.90 | 7.91 | 6.21 | 3.50 | 3.53 | 1.17 | 0.52 | 1.39 |
+| Boost trees 32 | 0.693 [0.661, 0.751] | 1050 | 150 | 17.66 | 13.74 | 6.31 | 10.26 | 1.24 | 7.01 | 7.71 | F |
+| Boxes 32 | 0.643 [0.609, 0.677] | 1050 | 150 | 14.15 | 4.56 | 4.16 | 8.11 | 2.68 | 0.44 | 0.29 | 1.39 |
+| Bitmap 16 | 0.595 [0.571, 0.632] | 1050 | 150 | 19.99 | 17.65 | 8.21 | 15.38 | 0.24 | F | F | F |
+| Boxes 256 | 0.557 [0.530, 0.590] | 1050 | 150 | 7.84 | 4.63 | 4.46 | 2.10 | 3.32 | 0.43 | 0.30 | 1.33 |
+| Boxes 16 | 0.550 [0.525, 0.577] | 1050 | 150 | 8.40 | 4.79 | 4.20 | 3.16 | 3.78 | 0.37 | F | 1.15 |
+| Boost trees 16 | 0.546 [0.507, 0.569] | 1050 | 150 | 11.74 | 9.31 | 4.68 | 7.15 | 0.83 | 5.95 | 5.93 | F |
+| Boxes 512 | 0.541 [0.516, 0.557] | 1050 | 150 | 8.45 | 4.59 | 3.45 | 3.99 | 2.67 | 0.22 | 0.18 | 1.86 |
+| Boxes 1024 | 0.511 [0.481, 0.554] | 1050 | 150 | 12.41 | 2.98 | 2.43 | 4.40 | 3.39 | 0.10 | 0.09 | 1.37 |
+| Boost trees 8 | 0.392 [0.363, 0.415] | 1050 | 150 | 7.15 | 5.93 | 3.19 | 4.34 | 0.48 | 3.46 | 3.83 | F |
+| Bitmap 8 | 0.350 [0.337, 0.366] | 1050 | 150 | 12.33 | 9.78 | 4.54 | 8.87 | 0.10 | F | F | F |
+| Boost trees 4 | 0.275 [0.259, 0.295] | 1050 | 150 | 4.29 | 3.49 | 2.01 | 2.72 | 0.27 | 2.10 | 2.20 | 0.33 |
+| Boost sequential | 0.240 [0.230, 0.250] | 1050 | 150 | 3.76 | 0.73 | 0.61 | 1.06 | 0.22 | T | T | 0.17 |
+| Boost trees 2 | 0.208 [0.193, 0.218] | 1050 | 150 | 2.35 | 1.97 | 1.46 | 1.66 | 0.19 | 1.34 | 1.38 | 0.23 |
+| Bitmap 4 | 0.204 [0.192, 0.209] | 1050 | 150 | 6.96 | 5.20 | 2.00 | 4.48 | 0.05 | F | F | F |
+| Boost tree | 0.154 [0.148, 0.157] | 1050 | 150 | 1.22 | 1.06 | 0.92 | 0.95 | 0.16 | 0.90 | 0.91 | 0.12 |
+| Bitmap 2 | 0.131 [0.119, 0.134] | 1050 | 150 | 4.39 | 3.47 | 1.09 | 2.54 | 0.03 | F | F | F |
+| Binary buddy | 0.113 [0.109, 0.118] | 1050 | 150 | 0.86 | 0.85 | 0.85 | 0.88 | 0.26 | 0.75 | 0.81 | 0.07 |
+| Bitmap 1 | 0.081 [0.076, 0.087] | 1050 | 150 | 2.85 | 2.47 | 0.55 | 1.33 | 0.02 | F | F | F |
+| Bitmap 32 | -- | 840 | 120 | 29.84 | 27.76 | 16.68 | 24.39 | F | F | F | F |
+| Lightning | -- | 910 | 130 | 4.43 | 4.16 | 4.34 | 4.63 | X | X | X | X |
+| nOS-V | -- | 700 | 100 | 24.41 | 22.27 | 19.19 | 26.47 | U | X | X | U |
 
-| Implementation | Rotating 1 | Rotating 8 ↓ [Q1, Q3] | Rotating 16 | Fixed 8 | Stable 8 | Boundary 8 | Tensor 8 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Cxlalloc | 27.48 | 42.58 [32.94, 47.26] | 42.12 | 58.22 | 55.81 | 46.23 | 0.20 |
-| nOS-V | 7.44 | 20.85 [16.81, 23.95] | X | 25.81 | 22.99 | 21.58 | U |
-| Bitmap 32 | 1.62 | 17.87 [14.54, 18.72] | 3.21 | 27.72 | 25.66 | 22.16 | F |
-| Boxes 64 | 4.85 | 15.23 [10.56, 17.31] | 5.59 | 24.29 | 12.79 | 11.81 | 1.01 |
-| Boxes 128 | 5.25 | 14.35 [10.82, 15.42] | 16.50 | 7.00 | 10.37 | 8.50 | 2.36 |
-| Boxes 256 | 4.62 | 12.59 [10.52, 13.33] | 13.62 | 18.54 | 21.17 | 5.34 | 1.19 |
-| Boxes 1024 | 0.60 | 7.89 [6.05, 8.76] | 13.00 | 16.50 | 22.07 | 15.72 | 2.18 |
-| Boxes 512 | 1.09 | 7.05 [6.75, 7.63] | 5.70 | 12.90 | 19.89 | 12.21 | 2.73 |
-| Boxes 32 | 4.31 | 5.34 [1.98, 9.31] | 11.07 | 12.52 | 19.34 | 9.64 | 1.85 |
-| Boost trees 16 | 7.15 | 5.11 [3.60, 5.77] | 2.84 | 6.89 | 7.65 | 6.13 | 0.75 |
-| Boost trees 32 | 3.86 | 5.06 [3.44, 6.10] | 1.77 | 13.71 | 13.09 | 8.76 | 0.91 |
-| Lightning | 10.22 | 4.01 [3.12, 4.61] | 2.32 | 4.25 | 3.62 | 4.75 | 0.19 |
-| Boxes 16 | 5.73 | 3.46 [2.26, 6.69] | 9.29 | 19.07 | 14.73 | 5.91 | 2.38 |
-| Bitmap 8 | 0.67 | 3.22 [0.88, 5.60] | 5.60 | 11.02 | 9.48 | 7.70 | 0.09 |
-| Boost trees 8 | 6.47 | 2.28 [1.22, 3.41] | 2.11 | 6.79 | 4.96 | 4.09 | 0.19 |
-| Bitmap 16 | 1.61 | 1.77 [1.74, 3.96] | 2.68 | 18.24 | 18.04 | 12.42 | 0.24 |
-| Boost trees 4 | 4.15 | 1.73 [1.32, 1.94] | 1.19 | 2.48 | 3.66 | 2.37 | 0.13 |
-| Bitmap 4 | 0.41 | 1.27 [0.37, 2.21] | 0.64 | 5.14 | 4.33 | 3.23 | 0.03 |
-| Boost trees 2 | 8.52 | 0.94 [0.56, 1.32] | 1.23 | 1.86 | 2.09 | 1.69 | 0.19 |
-| Binary buddy | 2.63 | 0.90 [0.83, 0.95] | 0.40 | 0.82 | 0.59 | 0.94 | 0.22 |
-| Boost tree | 8.90 | 0.81 [0.51, 1.00] | 0.81 | 0.76 | 0.84 | 1.02 | 0.16 |
-| Bitmap 2 | 0.24 | 0.80 [0.34, 1.23] | 0.76 | 3.86 | 2.01 | 1.45 | 0.01 |
-| Boost sequential | 26.76 | 0.46 [0.37, 0.51] | 0.42 | 3.36 | 0.81 | 0.68 | 0.11 |
-| Bitmap 1 | 0.12 | 0.41 [0.31, 0.49] | 0.35 | 2.46 | 1.63 | 1.34 | 0.02 |
+**Threads in one process**
 
-#### Thread controls within one process
-
-| Implementation | Rotating 1 | Rotating 8 ↓ [Q1, Q3] | Rotating 16 | Fixed 8 | Stable 8 | Boundary 8 | Tensor 8 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| jemalloc | 93.23 | 77.75 [47.77, 125.19] | 166.46 | 127.05 | 131.49 | 134.57 | 0.70 |
-| TCMalloc | 89.70 | 71.88 [41.91, 99.38] | 86.81 | 152.15 | 104.85 | 61.71 | 0.42 |
-| mimalloc | 37.61 | 49.42 [25.41, 75.14] | 75.40 | 71.15 | 51.92 | 37.23 | 0.11 |
-| glibc malloc | 29.02 | 29.86 [27.98, 30.01] | 32.80 | 79.99 | 14.11 | 104.50 | 0.29 |
-| Boxes 64 | 6.25 | 8.99 [2.88, 15.58] | 15.57 | 16.30 | 19.51 | 13.92 | 4.86 |
-
-### Sustained pressure and wide tensors
-
-Fresh 128 MiB arenas start at 63,232 or 94,720 mixed requests, rounding 64 or 96 MiB up to groups of 128. Eight processes keep sizes stable or rotate them over 16 epochs. Wide tensors use 16 buffers from 1 KiB through 1 GiB in a separate 8 GiB run. Each group is ordered by rotating throughput at the 64 MiB target. Values use the same units and failure codes as above. The wide runs compare the same usable range with unequal metadata budgets.
-
-| Processes | Stable 64 | Rotating 64 ↓ [Q1, Q3] | Stable 96 | Rotating 96 | Wide 1 | Wide 8 |
-|---|---:|---:|---:|---:|---:|---:|
-| Cxlalloc | 27.85 | 123.92 [111.26, 125.43] | 84.25 | 126.16 | 0.12 | 0.17 |
-| Boxes 128 | 24.39 | 13.96 [11.76, 14.26] | 21.70 | 12.69 | 3.90 | 1.93 |
-| Boxes 256 | 36.45 | 13.52 [11.07, 14.50] | 36.66 | 14.76 | 4.62 | 1.09 |
-| Boxes 64 | 40.03 | 10.77 [9.44, 10.82] | 32.51 | 9.53 | 6.37 | 2.57 |
-| Boxes 16 | 16.14 | 8.88 [8.72, 9.07] | 15.52 | F | 4.31 | 0.95 |
-| Boost trees 32 | 16.93 | 8.86 [8.51, 8.91] | 15.55 | 8.18 | F | F |
-| Boost trees 16 | 10.56 | 5.89 [5.81, 5.98] | 10.19 | 6.16 | F | F |
-| Boost trees 8 | 6.52 | 3.68 [3.63, 3.72] | 6.23 | 3.71 | F | F |
-| Boxes 512 | 34.21 | 3.57 [3.47, 3.81] | 35.40 | 2.87 | 3.78 | 0.85 |
-| Boxes 32 | 15.89 | 3.27 [3.17, 3.32] | 59.04 | F | 5.66 | 0.77 |
-| Boost trees 4 | 3.85 | 2.15 [1.99, 2.19] | 3.78 | 2.17 | 0.59 | 0.35 |
-| Boost trees 2 | 2.04 | 1.36 [1.31, 1.38] | 1.97 | 1.52 | 0.62 | 0.16 |
-| Boxes 1024 | 36.32 | 1.16 [1.14, 1.17] | 39.67 | F | 3.11 | 1.14 |
-| Binary buddy | 0.83 | 0.83 [0.80, 0.83] | 0.81 | 0.81 | 0.43 | 0.07 |
-| Boost tree | 0.94 | 0.76 [0.73, 0.82] | 1.01 | 0.98 | 0.99 | 0.09 |
-| Bitmap 1 | 1.01 | F | 0.58 | F | F | F |
-| Bitmap 16 | 3.19 | F | 7.30 | F | F | F |
-| Bitmap 2 | 1.21 | F | 1.12 | F | F | F |
-| Bitmap 32 | 17.13 | F | 17.08 | F | F | F |
-| Bitmap 4 | 1.14 | F | F | F | F | F |
-| Bitmap 8 | 3.44 | F | 2.37 | F | F | F |
-| Boost sequential | 0.09 | T | 0.11 | T | 1.09 | 0.13 |
-| Lightning | X | X | X | X | 2.14 | X |
-| nOS-V | X | X | X | X | U | U |
-
-| Threads | Stable 64 | Rotating 64 ↓ [Q1, Q3] | Stable 96 | Rotating 96 | Wide 1 | Wide 8 |
-|---|---:|---:|---:|---:|---:|---:|
-| jemalloc | 444.48 | 624.34 [589.17, 652.64] | 590.37 | 427.30 | 0.98 | 0.64 |
-| TCMalloc | 237.73 | 240.74 [229.20, 247.98] | 179.72 | 196.75 | 1.61 | 0.14 |
-| mimalloc | 63.79 | 56.44 [54.44, 58.96] | 68.63 | 64.12 | 0.02 | 0.03 |
-| glibc malloc | 30.06 | 42.24 [39.15, 45.96] | 47.53 | 45.17 | 0.28 | 0.28 |
-| Boxes 64 | 25.91 | 11.28 [10.87, 11.56] | 32.61 | 9.62 | 7.55 | 1.23 |
-
-### What changes with the workload?
-
-- In the short eight-process rotation, 32 bitmap regions reached 17.87 million replacements/s, compared with 15.23 for 64-slot boxes. Their interquartile ranges overlap. Cxlalloc recorded 42.58 and led both sustained rotations. Its private reuse and capacity growth remain enabled.
-- All seven box widths completed the stable 96 MiB case. Rotating the same multiset caused failures with 16, 32 and 1,024 slots despite rounded totals of 116.62, 100.72 and 96.02 MiB. A bound on total rounded demand alone cannot guarantee placement.
-- All six bitmap configurations failed a sustained rotation at each target. Under `question=bitmap-fragmentation`, one worker replays the same object order serially. At the first rejected request the checker reconstructs every live interval and both masks, then measures free bytes and the longest run within any one region. All 12 replays failed to place 4,096 bytes, with a longest run of 4,072–4,088 bytes. The 64 MiB target still had 67,003,136 bytes free. Concurrent schedules can produce different holes.
-- On the wide trace, 64-slot boxes led the completed process trials at one worker with 6.37 [5.69, 7.63] million replacements/s and at eight with 2.57 [1.05, 4.20]. Cxlalloc reached 0.12 [0.09, 0.13] and 0.17 [0.13, 0.20]. These eight-epoch runs contain only 128 replacements each. They measure allocator work on synthetic lengths and exclude payload copies and model computation.
-- The one-process tensor checks for the single Boost tree and 32 Boost trees stopped abnormally. Thirty subsequent diagnostic repeats for each and for the 64-slot control passed. We retain the original outcomes. The nOS-V logs reported exhaustion of shared memory. The cause of Lightning's exits remains undetermined.
+| Implementation | Ratio ↓ | Done | Pairs | Fixed | Stable | Rotating | Boundary | Tensor | 64 MiB | 96 MiB | Wide |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TCMalloc | 7.057 [6.800, 7.200] | 1050 | 150 | 155.82 | 166.33 | 142.51 | 151.68 | 1.42 | 233.40 | 188.89 | 0.17 |
+| jemalloc | 6.818 [6.491, 7.363] | 1050 | 150 | 202.72 | 170.26 | 161.00 | 178.50 | 2.77 | 589.24 | 672.22 | 0.62 |
+| glibc malloc | 2.551 [2.404, 2.631] | 1050 | 150 | 166.92 | 25.35 | 21.65 | 148.38 | 0.60 | 44.16 | 44.79 | 0.27 |
+| mimalloc | 2.010 [1.908, 2.135] | 1050 | 150 | 60.09 | 81.64 | 56.86 | 56.27 | 0.13 | 61.31 | 64.87 | 0.03 |
+| Boxes 64 | 1.000 [1.000, 1.000] | 1050 | 150 | 15.60 | 8.57 | 7.75 | 9.09 | 3.57 | 1.58 | 1.00 | 1.13 |
 
 ## Theoretical address-space test (Head only)
 
 [Offset test](diagnostics/nestedslotboxmalloc/large-shared-memory.c) · [Runner](fanout-selection/run.py) · [Recorded trials](results.csv) under `question=theoretical-head-only`
 
-**Theoretical test.** All capacities below describe logical offsets. No Body is mapped, reserved or accessed. The C allocator executes against a shared Head on an Apple M4 with macOS 26.3 and Apple Clang 21. Every sparse trial uses a 4 MiB pool plus a 2,984-byte prefix. Its success establishes that this sparse shape fits that pool. A dense population of small objects can require far more metadata.
+**Theoretical test.** All capacities below describe logical offsets. No Body is mapped, reserved or accessed. The C allocator executes against a shared Head on a Core i9 with Ubuntu 22.04 and GCC 11.4. Each sparse run uses a 4 MiB pool plus 4,240 bytes of prefix through 512 slots or 6,288 at 1,024 slots. Its success establishes that this sparse shape fits that pool. A dense population of small objects can require far more metadata.
 
 For fanout $N=2^b$ and depth $K$, the logical capacity is $B=8N^K$ bytes. With 64-bit byte counts the highest legal depth is $\lfloor 60/b\rfloor$. Rows are ordered by fanout. Each depth from 1 through the maximum has three trials for each of two index widths.
 
@@ -684,7 +594,7 @@ $$
 
 Here $P$ counts records, $S$ is the aligned record pool and $H_0$ is the fixed prefix from `nestedslotboxmalloc_metadata_size(0)`. For the block header $h$, try 2, 4 and 8 bytes in order. Select the first whose provisional capacity $\lfloor S/(D+2)\rfloor$ is below $2^{13}$, below $2^{29}$ or unrestricted, respectively. This follows `blocks_init_with_lock` in blockmalloc 0.2.2. The signed index admits $2^{8d-1}$ records including index zero. The calculation covers the final dense tree with no pending reclamation.
 
-**Derived sizes for 64 slots, ordered by depth.** Head includes the current 4,240-byte Linux prefix. The archived trials below used the earlier layout. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
+**Derived sizes for 64 slots, ordered by depth.** Head includes the current 4,240-byte Linux prefix. The denominator is Body bytes. Above 128 MiB the values are projections only. An index limit rules out this population, even if the sparse endpoint test succeeds.
 
 | Depth ↑ | Logical Body | Records, 32-bit | Head, 32-bit | Head / Body | Records, 64-bit | Head, 64-bit | Head / Body |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -701,7 +611,7 @@ Here $P$ counts records, $S$ is the aligned record pool and $H_0$ is the fixed p
 
 **Validation.** Every legal Body up to and including 128 MiB was filled through its Head, once for each of 48 combinations of fanout, depth and index type. All offsets were unique and eight-byte aligned. Each exact pool admitted one object per slot and refused an extra object. Reducing the pool by eight bytes prevented a full population in every case. At 128 MiB and 64 slots, the 32-bit layout required 4,792,968 pool bytes and held 16,777,216 objects. The smaller pool held 16,775,680. One missing page costs 24 leaves of 64 slots each. This test used no Body.
 
-The archive records the index width, predicted record count, header width, aligned pool bytes and index feasibility under `record_index_bits`, `dense_records`, `dense_record_header_bytes`, `dense_pool_bytes` and `dense_indexable`. Only round one contains the additional full-population check, with `dense_head_bytes`, `dense_objects` and `short_pool_objects`. The recorded Head includes the Mac prefix of 2,984 bytes. Blank fields indicate that a dense check was not run. A zero for `dense_indexable` means that the predicted record count exceeds the chosen type.
+The archive records the index width, predicted record count, header width, aligned pool bytes and index feasibility under `record_index_bits`, `dense_records`, `dense_record_header_bytes`, `dense_pool_bytes` and `dense_indexable`. Only round one contains the additional full-population check, with `dense_head_bytes`, `dense_objects` and `short_pool_objects`. The recorded Head includes the width-dependent Linux prefix. Blank fields indicate that a dense check was not run. A zero for `dense_indexable` means that the predicted record count exceeds the chosen type.
 
 ## Reproduce the fanout study
 
@@ -728,49 +638,43 @@ Filter by `question=fanout-selection` for measured comparisons. The `experiment`
 
 ## Concurrent replacement
 
-[Rotating work across processes](process-handoff/README.md) measures six allocators at 1, 2, 4, 8 and 16 workers. Each epoch verifies, releases and replaces the previous worker's objects. At eight workers Nested Slot Boxes completed 9.248 million mixed replacements per second and Cxlalloc completed 7.529. Fixed 600-byte replacements reversed that order, at 11.467 and 14.884 respectively. Separate trials measure individual allocation and release percentiles. A [controlled transfer](process-handoff/README.md#positions-and-allocation-rights) tests why a successor can miss available space. The [fixed-slab replay](process-handoff/README.md#fixed-slab-replay) holds slab membership constant and records 624 memory-limit trials and 24 address observations.
+[Rotating work across processes](process-handoff/README.md) measures six allocators at 1, 2, 4, 8 and 16 workers. Each epoch verifies, releases and replaces the previous worker's objects. At eight workers Nested Slot Boxes completed 5.149 million mixed replacements per second and Cxlalloc completed 7.251. Fixed 600-byte replacements gave 8.176 and 16.288 respectively. Separate trials measure individual allocation and release percentiles. A [controlled transfer](process-handoff/README.md#positions-and-allocation-rights) tests why a successor can miss available space. The [fixed-slab replay](process-handoff/README.md#fixed-slab-replay) holds slab membership constant and records 624 memory-limit trials and 24 address observations.
 
-[Shared regions under pressure](process-handoff/README.md#shared-regions-under-pressure) compares boxes with 1, 2, 4, 8 and 16 independently locked Boost trees. At eight processes and 64 MiB of rotating mixed requests, boxes completed 5.945 million replacements per second against 3.569 for 16 trees. Boxes failed to grow to 112 MiB while all five tree configurations reached 128 MiB. Starting the tree search in the last released region narrowed the throughput gap.
+The earlier [shared regions under pressure study](process-handoff/README.md#shared-regions-under-pressure) compares boxes with 1, 2, 4, 8 and 16 independently locked Boost trees. At eight processes and 64 MiB of rotating mixed requests, boxes completed 5.945 million replacements per second against 3.569 for 16 trees. Boxes failed to grow to 112 MiB while all five tree configurations reached 128 MiB. Starting the tree search in the last released region narrowed the throughput gap.
 
 ## Repeated refill under a fixed budget
 
 How much memory does the next writer need when a few objects from every batch stay live? Two producers alternate. A third process reads all live words, then releases the short-lived objects. All three stay alive. These are staged handoffs. See [parallel fresh batches](#allocation-through-release) for simultaneous workers and [offset reuse](#reuse-by-a-third-worker) for exact address matches.
 
-![Group peak memory with random and prefix survivors](../doc/overleaf/extra/page-reuse.svg)
+Use the [peak charge plot](../doc/overleaf/extra/page-reuse.svg) for the independent 128 MiB budget series. The mixed batch contains 4,096 × 512, 3,456 × 600, 512 × 4,096 and 64 × 32,768 requested bytes.
 
-The mixed batch contains 4,096 × 512, 3,456 × 600, 512 × 4,096 and 64 × 32,768 requested bytes. Each refill retains another 1/64 of the original count per size, choosing from the objects that have not already survived. The prefix takes the first eligible indices. The random trace samples without replacement. Eight refills leave 1/8 retained. All layouts end each round with 8,128 objects and 8,365,056 requested bytes.
+At 32 MiB each layout has 24 trials. Rows descend by random completions, then prefix completions and name.
 
-**Completion, sorted by random successes descending and first peak ascending.** Each test gets a fresh Linux control group, no swap and the same memory limit for the coordinator and all workers combined. The two 32 MiB series use seeds 101–112 and 121–132. Peak columns are medians from separate 128 MiB random trials, in MiB. The plot shows the first series.
+| Allocator | Random ↓ | Prefix |
+| --- | ---: | ---: |
+| Binary buddy | 24 | 24 |
+| Boost sequential | 24 | 24 |
+| Boost tree | 24 | 24 |
+| Boxes | 24 | 24 |
+| Cxlalloc | 0 | 24 |
+| Lightning | 0 | 0 |
 
-| Allocator | Random at 32 MiB ↓ | Prefix at 32 MiB | First peak | Repeat peak |
-|---|---:|---:|---:|---:|
-| Boost sequential fit | 24/24 | 24/24 | 10.64 | 10.63 |
-| Boost tree best fit | 24/24 | 24/24 | 10.92 | 10.93 |
-| Nested Slot Boxes | 24/24 | 24/24 | 17.29 | 17.35 |
-| Binary buddy | 24/24 | 24/24 | 20.52 | 20.28 |
-| Lightning | 0/24 | 0/24 | 47.81 | 48.00 |
-| Cxlalloc | 0/24 | 24/24 | 48.08 | 48.07 |
+Mixed sizes, random survivors, seeds 301–312. Median nanoseconds per replacement in ascending order. The first time includes release, allocation and writing. The second adds verification. Coverage is cumulative payload pages through refill eight.
 
-At 32 MiB the kernel terminated each random Cxlalloc service after the fourth refill and before a fifth result. Lightning stopped before recording its initial fill. The result is an operating-system group kill. No allocator failure code can be inferred. All groups completed at 64 MiB (first series only) and 128 MiB. Peak group charges include private pages, bookkeeping and kernel costs. The driver also holds sets of touched pages.
-
-**Refill time, fastest median first.** The independent six-allocator series used seeds 301–312, random retention and no imposed limit. Divide total release, allocation and write time across refills 1–8 by their total replacement count. The checked column adds all verification time. Quartiles use inclusive interpolation. All times are nanoseconds per replacement. The last column counts distinct pages intersecting requested bytes over all nine batches, expressed in MiB.
-
-| Allocator | Refill ↓ | Quartiles | Checked | Payload pages |
-|---|---:|---:|---:|---:|
-| Nested Slot Boxes | 207.98 | 187.87–434.41 | 322.26 | 14.44 |
-| Cxlalloc | 376.54 | 297.72–647.97 | 501.36 | 43.39 |
-| Boost tree best fit | 456.28 | 371.00–584.12 | 553.75 | 8.27 |
-| Binary buddy | 468.11 | 362.31–827.21 | 588.00 | 9.47 |
-| Lightning | 761.13 | 732.38–842.67 | 871.63 | 14.81 |
-| Boost sequential fit | 1,477.90 | 1,380.23–1,585.82 | 1,560.45 | 8.13 |
-
-Cxlalloc was faster on the allocator calls. A [separate paired study](cxlalloc-vs-nestedslotboxmalloc.md#repeated-refill-and-the-first-write) shows where writing reverses the ordering and where the advantage disappears. The Apple M4 comparison did not establish the same speed gain. The Linux tests used local memory on one Intel Core i9-9900KF. They do not measure a physical Compute Express Link device.
+| Allocator | Time ↓ | Quartiles | With verification | Coverage MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Boxes | 237.04 | [227.16, 240.56] | 359.90 | 14.69 |
+| Cxlalloc | 299.30 | [289.69, 303.92] | 421.16 | 43.39 |
+| Binary buddy | 372.03 | [360.75, 376.97] | 477.98 | 9.47 |
+| Boost tree | 421.97 | [404.79, 437.01] | 514.75 | 8.27 |
+| Lightning | 783.41 | [766.24, 790.53] | 899.55 | 14.81 |
+| Boost sequential | 1,198.97 | [1,189.13, 1,221.99] | 1,278.05 | 8.13 |
 
 ### Evidence and replay
 
 - Filter [results.csv](results.csv) by `question=shared-lifetime`. Use `experiment`, `allocator`, `request_bytes` (zero means mixed), `survival`, `seed`, `limit_mebibytes` and `round`. Blank limits mean uncapped. Round zero is the initial fill. A blank round records termination before any batch. The service status applies to the whole trial. `total_nanoseconds` sums the four original phases. Immediate rewrite is a separate column.
 - `paired` covers 512, 600 and 4,096 bytes and mixed, two layouts, seeds 101–132. `six` covers those four workloads with random retention. `budget` measures mixed completion and peak charges. `rewrite` collects first-write and immediate-rewrite faults at 128 MiB for mixed and 4,096 bytes, both layouts, seeds 113–132. `macos` contains only the paired mixed random control from the Apple M4 port. It is preserved on Linux replay.
-- These records use [27331229](https://github.com/array2d/nestedslotboxmalloc/tree/27331229a0b3e1de487bda3e7543631cf297b9e8) and blockmalloc v0.2.1. The adapters share a 128 MiB arena or initial heap argument. Nested Slot Boxes adds a separate 4 MiB pool plus the Head prefix. Cxlalloc manages its own reservations. Its Linux release library had SHA-256 `6fef70915902fc1de927bad0515bddbfdfe9b0627d76367f69342c49f3f5142a`. The benchmark uses the shared-memory backend without explicit page population. Workers are unpinned. Each worker times its phase locally. Pipe handoffs are outside the timer.
+- The Ubuntu data and the M4 mixed random subset use allocator revision 05a7091 with blockmalloc 0.2.2.
 - [The driver](shared-lifetime/main.cpp) regenerates the original forward shuffle from a 32-bit Mersenne Twister seed. [The study](shared-lifetime/study.py) checks fingerprints across implementations, separately regenerates the first 32 survivors out of 2,048 objects and compares the first 4,096-byte refill with the [slab model](../doc/overleaf/sections/03-model.tex). The original trials replayed saved indices. The consolidated runner generates them in the coordinator. Run the [reproduction commands](#reproduce-and-verify) to obtain a fresh sample.
 
 ## Earlier comparison workloads
@@ -781,69 +685,29 @@ The original two questions apply to eleven allocators. Seven allow another proce
 
 Each sample starts a fresh executable. The controller creates all workers and waits for attachment. One group allocates the entire batch, then writes it. A disjoint group verifies every byte before releasing any object. There are no later allocations in the arena. An arrow separates the group sizes. At 16 → 16, 32 workers participate with at most 16 active in a phase.
 
-All throughput tables report **millions of objects per second** as median (lower–upper quartile) over twelve runs. All four phases count toward a completed object.
+Median million objects/s over twelve runs, with all four phases charged. Rows descend by the mixed 16-worker result in each mode. Each group of three columns varies the worker count.
 
-### Shared processes
+**Separate processes**
 
-| Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 ↓ | 600 bytes, 1 → 1 |
-| --- | ---: | ---: | ---: |
-| Cxlalloc | 2.635 (2.365–2.656) | 10.758 (9.269–11.049) | 3.633 (3.537–3.677) |
-| Nested Slot Boxes | 2.174 (2.159–2.198) | 5.521 (5.057–5.960) | 2.176 (2.137–2.186) |
-| nOS-V | 1.784 (1.743–1.798) | 1.439 (1.224–1.471) | 2.058 (2.021–2.092) |
-| Binary buddy | 1.528 (1.518–1.540) | 0.794 (0.785–0.805) | 1.705 (1.689–1.710) |
-| Boost sequential fit | 2.311 (2.274–2.326) | 0.788 (0.650–0.861) | 3.043 (2.964–3.103) |
-| Lightning | 0.593 (0.575–0.619) | 0.499 (0.442–0.587) | 0.743 (0.733–0.760) |
-| Boost tree best fit | 1.947 (1.922–1.963) | 0.457 (0.397–0.568) | 2.531 (2.445–2.583) |
+| Allocator | Mixed 1 | 8 | 16 ↓ | 23 B 1 | 8 | 16 | 600 B 1 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cxlalloc | 2.555 | 9.979 | 9.921 | 17.306 | 32.305 | 39.524 | 3.466 | 12.888 | 12.008 |
+| Nested Slot Boxes | 1.962 | 4.198 | 4.850 | 7.088 | 12.414 | 14.488 | 2.005 | 5.911 | 6.144 |
+| nOS-V | 1.769 | 2.606 | 1.256 | 17.897 | 18.364 | 11.115 | 2.009 | 6.352 | 6.041 |
+| Binary buddy | 1.504 | 0.902 | 0.721 | 3.915 | 1.235 | 0.968 | 1.671 | 1.026 | 0.804 |
+| Lightning | 0.617 | 0.647 | 0.614 | 1.025 | 0.943 | 0.881 | 0.774 | 0.726 | 0.719 |
+| Boost tree | 1.891 | 0.597 | 0.567 | 7.714 | 0.895 | 0.723 | 2.375 | 0.556 | 0.556 |
+| Boost sequential | 2.261 | 0.871 | 0.486 | 15.558 | 2.406 | 1.894 | 2.892 | 0.903 | 0.532 |
 
-In the mixed 16 → 16 test, Nested Slot Boxes finished second. Cxlalloc completed 1.95 times as many objects per second. Isolating allocation gives a ratio of 5.87 and isolating release gives 1.77. The two allocator phases together give 4.09. Each combined rate uses that run's object count divided by the sum of its two intervals.
+**Threads in one process**
 
-| Allocator | Allocate | Write | Verify | Release | Allocate and release ↓ |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Cxlalloc | 108.692 (97.427–119.226) | 24.384 (23.927–25.147) | 30.168 (28.421–30.518) | 116.076 (112.254–124.023) | 56.733 (49.641–58.373) |
-| Nested Slot Boxes | 18.512 (16.480–19.259) | 14.895 (13.801–15.651) | 27.298 (26.456–28.514) | 65.426 (55.074–75.123) | 13.871 (11.434–15.158) |
-| nOS-V | 1.691 (1.498–1.708) | 19.271 (17.323–21.016) | 32.550 (29.931–33.670) | 99.706 (66.491–113.187) | 1.641 (1.462–1.676) |
-| Binary buddy | 1.554 (1.550–1.571) | 13.270 (11.415–13.544) | 22.456 (22.211–22.964) | 2.066 (1.988–2.073) | 0.882 (0.874–0.895) |
-| Boost sequential fit | 2.098 (1.697–2.330) | 24.484 (23.303–25.478) | 33.950 (24.996–36.304) | 1.400 (1.153–1.563) | 0.836 (0.713–0.914) |
-| Lightning | 0.767 (0.644–0.867) | 14.845 (13.914–15.193) | 24.232 (21.963–24.566) | 1.886 (1.594–2.244) | 0.531 (0.474–0.625) |
-| Boost tree best fit | 0.929 (0.814–1.134) | 24.079 (22.960–24.826) | 25.247 (23.885–30.317) | 0.980 (0.824–1.237) | 0.474 (0.412–0.596) |
-
-The next two tables time just the last phase, after verification. The first uses 600-byte objects and the second uses 23-byte objects.
-
-| Allocator | 1 → 1 | 8 → 8 ↓ | 16 → 16 |
-| --- | ---: | ---: | ---: |
-| Cxlalloc | 39.608 (38.511–40.139) | 142.377 (130.815–149.130) | 136.797 (68.911–150.126) |
-| Nested Slot Boxes | 29.414 (29.179–29.985) | 139.003 (123.585–151.144) | 82.613 (72.169–100.035) |
-| nOS-V | 17.565 (17.271–18.228) | 66.977 (55.687–71.864) | 79.888 (47.368–92.126) |
-| Binary buddy | 11.643 (11.270–11.679) | 3.123 (3.030–3.186) | 2.206 (2.186–2.245) |
-| Lightning | 4.147 (4.096–4.180) | 2.848 (2.147–3.330) | 2.029 (1.673–2.230) |
-| Boost tree best fit | 14.042 (13.322–14.614) | 1.118 (0.862–2.262) | 0.939 (0.799–1.399) |
-| Boost sequential fit | 18.534 (17.908–19.802) | 0.392 (0.332–0.467) | 1.410 (1.074–1.633) |
-
-| Allocator | 1 → 1 | 8 → 8 ↓ | 16 → 16 |
-| --- | ---: | ---: | ---: |
-| Nested Slot Boxes | 31.107 (30.988–31.262) | 151.122 (124.658–169.120) | 90.055 (73.987–121.092) |
-| nOS-V | 62.684 (62.269–66.221) | 76.171 (73.870–79.666) | 82.388 (68.071–99.568) |
-| Cxlalloc | 46.755 (46.090–48.207) | 58.467 (54.981–65.320) | 76.534 (62.405–81.047) |
-| Binary buddy | 13.768 (13.692–13.896) | 3.301 (3.213–3.342) | 2.525 (2.488–2.579) |
-| Lightning | 4.707 (4.569–4.782) | 2.515 (1.662–2.853) | 2.096 (1.514–3.111) |
-| Boost tree best fit | 32.614 (32.330–32.767) | 1.004 (0.966–1.373) | 0.982 (0.830–1.173) |
-| Boost sequential fit | 56.593 (55.562–58.425) | 0.583 (0.465–1.020) | 1.634 (1.379–2.113) |
-
-At 8 → 8, Nested Slot Boxes leads on 23-byte release alone. The complete transfer reaches 22.489 million objects per second for Nested Slot Boxes and 32.012 for Cxlalloc. Each allocator retains its own ownership, synchronization and first-touch costs. The timings cannot isolate a single mechanism.
-
-### Thread controls
-
-The four process heaps cannot directly release objects from another process's heap. We run identical phases in separate producer and consumer threads. The runner starts each trial with a clean preload selection and checks which library supplies both `malloc` and `free`. The nested implementation uses the same process-shared Head as above.
-
-| Allocator | Mixed, 1 → 1 | Mixed, 16 → 16 ↓ | 600 bytes, 1 → 1 |
-| --- | ---: | ---: | ---: |
-| jemalloc | 2.708 (2.685–2.728) | 10.022 (8.595–11.191) | 4.170 (4.094–4.230) |
-| Nested Slot Boxes | 2.274 (2.226–2.296) | 6.300 (6.076–6.633) | 2.279 (2.262–2.296) |
-| gperftools TCMalloc | 3.136 (3.081–3.200) | 5.893 (5.546–6.126) | 3.666 (3.509–3.728) |
-| glibc malloc | 2.283 (2.251–2.299) | 4.006 (3.834–4.100) | 2.867 (2.802–2.909) |
-| Microsoft mimalloc | 4.895 (4.809–5.028) | 1.699 (1.641–1.872) | 6.903 (6.850–7.017) |
-
-The Microsoft allocator led both 1 → 1 columns. jemalloc led on mixed 16 → 16. TCMalloc here is the minimal library shipped by [gperftools](https://github.com/gperftools/gperftools), a separate implementation from [Google TCMalloc](https://github.com/google/tcmalloc).
+| Allocator | Mixed 1 | 8 | 16 ↓ | 23 B 1 | 8 | 16 | 600 B 1 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| jemalloc | 2.634 | 10.443 | 10.102 | 14.125 | 48.597 | 38.518 | 4.032 | 14.951 | 14.156 |
+| Nested Slot Boxes | 2.065 | 4.741 | 5.270 | 7.139 | 12.815 | 15.336 | 2.066 | 5.961 | 6.084 |
+| TCMalloc | 3.044 | 5.709 | 4.184 | 21.262 | 7.782 | 6.383 | 3.476 | 3.921 | 3.658 |
+| glibc malloc | 2.177 | 4.128 | 3.007 | 16.441 | 56.863 | 37.518 | 2.718 | 5.859 | 4.517 |
+| mimalloc | 4.711 | 5.141 | 2.120 | 24.563 | 36.934 | 35.392 | 6.343 | 7.078 | 3.176 |
 
 ## Key and value cache tensor bodies
 
@@ -886,53 +750,53 @@ This untimed test counts matching starting positions during one refill. Each sam
 
 The three columns request **32,768**, **32,256** and **28,672** replacements. Cells give median matching counts over three runs. Parentheses give the minimum and maximum when they differ. All requests succeeded. A low count says nothing by itself about leaks, resident memory or how long reuse takes.
 
-### Process results
+Median matching starts over three repeats. Rows descend by the one-in-64 retention result, with ties by name.
 
-**600 bytes**
+### 23 bytes
 
-| Allocator | None kept | Keep 1 in 64 ↓ | Keep 1 in 8 |
-| --- | ---: | ---: | ---: |
-| Binary buddy | 32,768 | 32,256 | 28,672 |
-| Boost sequential fit | 32,768 | 32,256 | 28,672 |
-| Boost tree best fit | 32,768 | 32,256 | 28,672 |
-| Lightning | 32,768 | 32,256 | 28,672 |
-| Nested Slot Boxes | 32,768 | 32,256 | 28,672 |
-| nOS-V | 32,768 | 32,256 | 28,672 |
-| Cxlalloc | 32,724 | 5,076 | 0 |
-
-**23 bytes**
+**Separate processes**
 
 | Allocator | None kept | Keep 1 in 64 ↓ | Keep 1 in 8 |
 | --- | ---: | ---: | ---: |
 | Binary buddy | 32,768 | 32,256 | 28,672 |
-| Boost sequential fit | 32,768 | 32,256 | 28,672 |
-| Boost tree best fit | 32,768 | 32,256 | 28,672 |
+| Boost sequential | 32,768 | 32,256 | 28,672 |
+| Boost tree | 32,768 | 32,256 | 28,672 |
 | Lightning | 32,768 | 32,256 | 28,672 |
 | Nested Slot Boxes | 32,768 | 32,256 | 28,672 |
 | nOS-V | 32,768 | 32,256 | 28,672 |
 | Cxlalloc | 32,760 | 0 | 0 |
 
-Cxlalloc uses [size classes](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/size/small.rs#L39-L68) and a [remote release counter](https://github.com/nwtnni/cxlalloc/blob/eba659a27ebd580cc72069dfb0bce625ef0580ca/cxlalloc/src/heap.rs#L369-L407). A 32,768-byte slab holds 54 blocks of 600 bytes. The batch fills 606 slabs with 44 objects left in a partial slab. The 512 survivors at stride 64 occupy distinct full slabs. The other (606 − 512) × 54 = 5,076 positions account for the observed 15.74% reuse. At stride 8 every full slab retains an object. A 23-byte request occupies 24 bytes, so both strides leave survivors in every full slab. The experiment leaves the thread-local allocator and default recovery intact.
-
-### Thread results
-
-**600 bytes**
+**Threads in one process**
 
 | Allocator | None kept | Keep 1 in 64 ↓ | Keep 1 in 8 |
 | --- | ---: | ---: | ---: |
-| gperftools TCMalloc | 31,940 | 32,256 | 28,672 |
 | Nested Slot Boxes | 32,768 | 32,256 | 28,672 |
-| Microsoft mimalloc | 32,542 (32,541–32,543) | 32,032 (32,031–32,032) | 28,473 (28,473–28,474) |
+| TCMalloc | 4,128 | 32,246 | 28,662 |
+| mimalloc | 28,518 | 28,070 | 24,961 |
 | glibc malloc | 0 | 0 | 0 |
 | jemalloc | 0 | 0 | 0 |
 
-**23 bytes**
+### 600 bytes
+
+**Separate processes**
+
+| Allocator | None kept | Keep 1 in 64 ↓ | Keep 1 in 8 |
+| --- | ---: | ---: | ---: |
+| Binary buddy | 32,768 | 32,256 | 28,672 |
+| Boost sequential | 32,768 | 32,256 | 28,672 |
+| Boost tree | 32,768 | 32,256 | 28,672 |
+| Lightning | 32,768 | 32,256 | 28,672 |
+| Nested Slot Boxes | 32,768 | 32,256 | 28,672 |
+| nOS-V | 32,768 | 32,256 | 28,672 |
+| Cxlalloc | 32,724 | 5,076 | 0 |
+
+**Threads in one process**
 
 | Allocator | None kept | Keep 1 in 64 ↓ | Keep 1 in 8 |
 | --- | ---: | ---: | ---: |
 | Nested Slot Boxes | 32,768 | 32,256 | 28,672 |
-| gperftools TCMalloc | 3,872 | 32,246 | 28,662 |
-| Microsoft mimalloc | 28,522 (28,506–28,522) | 28,072 (28,060–28,074) | 24,953 (24,948–24,960) |
+| TCMalloc | 31,952 | 32,256 | 28,672 |
+| mimalloc | 32,542 | 32,033 | 28,474 |
 | glibc malloc | 0 | 0 | 0 |
 | jemalloc | 0 | 0 | 0 |
 

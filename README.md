@@ -40,17 +40,17 @@ These general-purpose heaps serve ordinary single-process programs, including mu
 
 **When do tensor sizes fit exactly?** With 64 slots per box, one slot spans $8 \times 64^n$ bytes for $n=0,1,2,\ldots$ up to the root. A buffer that occupies 1 through 63 whole slots at its chosen level needs no padding. For example, a tensor of shape `[16384, 4096]` with two bytes per element occupies exactly one 128 MiB slot. Adding one row requests just 8 KiB more but requires a second 128 MiB slot. Removing one row from another tensor leaves it in its original slot.
 
-In the [changing-shape experiment](benchmark/README.md#a-constant-number-of-bytes-with-changing-tensor-shapes), we repeated this change across 24 pairs in an 8 GiB logical pool. Each completed pair kept total demand at 6 GiB. Four of seven slot counts failed on pair 17. In the [full decoder replay](benchmark/README.md#dynamic-tensor-allocation-and-release), Cxlalloc led the shared allocators. Use the sizes that coexist in your application and the order in which they change hands to choose a design.
+In the [changing-shape experiment](benchmark/README.md#a-constant-number-of-bytes-with-changing-tensor-shapes), we repeated this change across 24 pairs in an 8 GiB logical pool. Each completed pair kept total demand at 6 GiB. Four of seven slot counts failed on pair 17. In the [full decoder replay](benchmark/README.md#dynamic-tensor-allocation-and-release), Cxlalloc led at one and sixteen processes. At eight, it did not complete every timing run. Use the sizes that coexist in your application and the order in which they change hands to choose a design.
 
 ## What happens when a few objects stay live?
 
 Two processes take turns writing the same volume of data. A third checks the contents and frees short-lived objects. If the survivors are scattered, a new writer may have to touch more pages even though the live payload stays fixed.
 
-![With a 128 MiB process-group limit, peak charge after eight mixed refills was 17.29 MiB for Nested Slot Boxes and 48.08 MiB for Cxlalloc under random retention. Prefix retention narrowed the gap.](doc/overleaf/extra/page-reuse.svg)
+![With a 128 MiB process-group limit, peak charge after eight mixed refills was 17.40 MiB for Nested Slot Boxes and 47.88 MiB for Cxlalloc under random retention. Prefix retention narrowed the gap.](doc/overleaf/extra/page-reuse.svg)
 
-In a separate **32 MiB** Linux process-group test with random survivors, Nested Slot Boxes, binary buddy and both Boost policies completed all 24 trials. Cxlalloc and Lightning completed none. Keeping the same number of survivors at the front of each size group let Cxlalloc complete all 24. Both Boost policies used less peak memory than Nested Slot Boxes.
+In a separate **32 MiB** Linux process-group test with random survivors, Nested Slot Boxes, binary buddy and both Boost policies completed all 24 trials. Cxlalloc and Lightning completed none. Keeping the same number of survivors at the front of each size group let Cxlalloc complete all 24. The Linux limit does not transfer directly to other operating systems.
 
-In the [six-allocator timing study](benchmark/README.md#repeated-refill-under-a-fixed-budget) on the same host, the median mixed random refill cost was **207.98 ns per replacement** for Nested Slot Boxes and **376.54 ns** for Cxlalloc. Cxlalloc spent less time allocating and freeing. The difference came from writing the replacements. The prefix control reversed the timing order. These staged handoffs measure a different workload from [parallel fresh allocation](benchmark/README.md#shared-processes).
+In the [six-allocator timing study](benchmark/README.md#repeated-refill-under-a-fixed-budget) on the same host, the median mixed random refill cost was **237.04 ns per replacement** for Nested Slot Boxes and **299.30 ns** for Cxlalloc. Cxlalloc spent less time allocating and freeing. The difference came from writing the replacements. The prefix control reversed the timing order. On the M4, even the random-survivor comparison favored Cxlalloc by median refill time. These staged handoffs measure a different workload from [parallel fresh allocation](benchmark/README.md#allocation-through-release).
 
 ## How a nested slot box works
 
@@ -214,6 +214,8 @@ With the option enabled, `nestedslotboxmalloc_live_count(head, level, slots)` re
 With fanout N on a 64-bit system the extra bytes are `8 × (N − 1) × floor(60 / log2(N))`. This costs 5,040 bytes at 64 slots and 14,280 at 256. A fixed Head therefore leaves fewer records. Every enabled placement policy updates the counts.
 
 Only `NESTEDSLOTBOXMALLOC_LIVE_WEIGHTED_FIT` uses those counts to rank runs. For an allocation of s slots, it weights the loss of capacity for each size m by the number of live objects of that size at the target level. It prefers the lowest loss, breaking ties by the sibling best-fit rule. The weights never exclude a hole. This policy is experimental. Long-lived objects can dominate their bins even when few replacements of that size arrive.
+
+In the [live histogram experiment](benchmark/README.md#can-the-live-histogram-guide-placement), the ordinary and counted shortest-run rules each completed 140 of 140 serial traces on both hosts. Weighting by live counts completed 92. Counting alone reduced median paired eight-process throughput by 8.5% on the Core i9 and 6.1% on the M4. The histogram remains opt-in.
 
 ## Share an object safely
 

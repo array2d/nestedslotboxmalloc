@@ -1,6 +1,6 @@
 # Nested Slot Boxes documentation
 
-[Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Cost in Shared Memory Allocation](overleaf/main.tex) asks which fanout a shared allocator should use when objects change size. The [fanout study](../benchmark/README.md#choosing-a-fanout) separates direct descent, search across candidate boxes, space lost at box boundaries and cross-process reuse. The paper and GitHub share one set of TikZ sources. The SVG previews in [extra](overleaf/extra/) are generated files.
+[Nested Slot Boxes: Balancing Tree Depth and Bitmap Search Across Object Size Distributions and Placement Policies](overleaf/main.tex) asks how placement decisions change which future requests can still fit. The [capacity margin](overleaf/sections/03-model.tex) uses known future demand. The [live histogram](../benchmark/README.md#can-the-live-histogram-guide-placement) tests what can be inferred from current occupancy. The [fanout study](../benchmark/README.md#choosing-a-fanout) separates direct descent, search across candidate boxes, space lost at box boundaries and cross-process reuse. The paper uses TikZ. The [SVG previews](overleaf/extra/) show the same data.
 
 ## Reading paths
 
@@ -25,7 +25,7 @@ The same offset can reappear, a different offset can occupy a previously written
 
 ![Median peak group charge during the initial fill and eight refills](overleaf/extra/page-reuse.svg)
 
-The curves come from the first twelve 128 MiB trials per configuration. The dotted 32 MiB line marks the budget used in a separate experiment. A trial with a smaller limit can end before a point on the plotted line. See [the graph source](overleaf/page-reuse.tex).
+The curves come from the first twelve 128 MiB trials per configuration. The dotted 32 MiB reference in the paper marks the budget used in a separate experiment. A trial with a smaller limit can end before a point on the plotted line. See [the graph source](overleaf/page-reuse.tex).
 
 ## How the Head stores leaves
 

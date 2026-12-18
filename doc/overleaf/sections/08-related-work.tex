@@ -17,7 +17,7 @@ Allocator or index & Workload to consider & Evidence and tradeoff\\
 Binary buddy & Aligned requests near powers of two & Splitting and merging preserve alignment. A request just above a power of two nearly doubles its charge~\cite{buddy}.\\
 Boost sequential fit & Small live sets with short free lists & It covered the fewest payload pages in the staged refill (Table~\ref{table:six}), but timed out under rotation (Table~\ref{table:comparison}).\\
 Boost tree best fit & Mixed lengths near a fixed capacity limit & Shared trees sustained a larger live set than boxes. A request must fit within one partition (Table~\ref{table:sustained}).\\
-Cxlalloc & Repeated sizes with short lifetimes and local reuse & It led the decoder replay. Thread-owned slabs can restrict a new owner's reach (Table~\ref{table:dynamic}, Figure~\ref{figure:owners}).\\
+Cxlalloc & Repeated sizes with short lifetimes and local reuse & It led the one- and sixteen-process decoder replays. Both eight-process assignments had an incomplete trial. Thread-owned slabs can restrict a new owner's reach (Table~\ref{table:dynamic}, Figure~\ref{figure:owners}).\\
 Flat bitmap & Repeated small requests or fixed cache units & Partitioning helped short rotations. Longer histories left gaps too short for the next run (Section~\ref{section:flatcontrol}).\\
 Lightning & Applications that require logged allocation & Logging is part of the tested buddy design~\cite{lightning}. We did not evaluate recovery, and wide replays had abnormal exits (Table~\ref{table:dynamic}).\\
 Nested Slot Boxes & Cross-process handoff of buffers that fit whole slots & No worker reserves free slots. A change in tensor shape can still exhaust boxes at constant live demand (Figure~\ref{figure:shapes}).\\
